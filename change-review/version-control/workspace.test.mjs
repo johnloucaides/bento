@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {makeWorkspace} from './workspace.mjs';
+if(!globalThis.crypto)Object.defineProperty(globalThis,'crypto',{value:webcrypto});
+const doc=title=>({format:'bento/slides',version:1,docId:'deck',title,slides:[{id:'s1'}]});
+test('working changes are never silently overwritten',async()=>{
+  const w=makeWorkspace();await w.init(doc('a'));w.createBranch('experiment',doc('a'));
+  assert.throws(()=>w.checkout('experiment',doc('dirty')),/Commit/);
+  assert.equal(w.active(),'main');
+  assert.deepEqual(w.checkout('experiment',doc('dirty'),{discard:true}),doc('a'));
+  await w.commit(doc('b'),'edit');assert.deepEqual(w.checkout('main',doc('b')),doc('a'));
+  const p=w.review('experiment',doc('a'));
+  const result=await w.merge(p,Object.fromEntries(p.changes.map(c=>[c.id,'accept'])),doc('a'),'merge');
+  assert.deepEqual(result,doc('b'));
+  const prior=w.history().find(c=>!c.parents.length);
+  assert.deepEqual(await w.restore(prior.id,result,'restore'),doc('a'));
+});
+test('sidecar import requires matching clean HTML and can retry',async()=>{
+  const w=makeWorkspace();await w.init(doc('a'));w.createBranch('experiment',doc('a'));w.checkout('experiment',doc('a'));
+  await w.commit(doc('b'),'edit');
+  assert.throws(()=>w.exportWorkspace(doc('dirty')),/Commit/);
+  const a=w.exportWorkspace(doc('b')),fresh=makeWorkspace();
+  await assert.rejects(fresh.importWorkspace(a,doc('a')),/matching/);
+  assert.equal(fresh.active(),undefined);
+  await fresh.importWorkspace(a,doc('b'));assert.equal(fresh.active(),'experiment');
+  assert.deepEqual(fresh.checkout('main',doc('b')),doc('a'));
+});
+
+test('portable PR exchange preserves divergent target and excludes unrelated branches',async()=>{
+  const author=makeWorkspace();await author.init(doc('a'));
+  const baseline=author.exportWorkspace(doc('a'));
+  author.createBranch('proposal',doc('a'));author.createBranch('private',doc('a'));
+  author.checkout('private',doc('a'));await author.commit(doc('private content'),'private');
+  author.checkout('proposal',doc('private content'));await author.commit(doc('b'),'propose');
+  const bundle=author.exportProposal('proposal',doc('b'));
+  assert.equal(JSON.stringify(bundle).includes('private content'),false);
+  const reviewer=makeWorkspace();await reviewer.importWorkspace(baseline,doc('a'));
+  await reviewer.commit(doc('ours'),'our edit');
+  const old=reviewer.branches().main;
+  await reviewer.importProposal(bundle,'incoming',doc('ours'));
+  assert.equal(reviewer.branches().main,old);assert.equal(reviewer.active(),'main');
+  const p=reviewer.review('incoming',doc('ours'));assert.equal(p.changes.length,1);assert.equal(p.changes[0].conflict,true);
+  const result=await reviewer.merge(p,{[p.changes[0].id]:'accept'},doc('ours'),'accept');
+  assert.deepEqual(result,doc('b'));
+});
+test('invalid portable proposal is atomic, cannot overwrite branch or import unrelated root',async()=>{
+  const w=makeWorkspace();await w.init(doc('a'));w.createBranch('feature',doc('a'));
+  w.checkout('feature',doc('a'));await w.commit(doc('b'),'edit');
+  const bundle=w.exportProposal('feature',doc('b'));
+  const before=w.branches();
+  await assert.rejects(w.importProposal(bundle,'main',doc('b')),/already exists/);
+  const bad=JSON.parse(JSON.stringify(bundle));bad.head='0'.repeat(64);
+  await assert.rejects(w.importProposal(bad,'incoming',doc('b')),/head/);
+  const foreign=makeWorkspace();await foreign.init(doc('different'));
+  await assert.rejects(w.importProposal(foreign.exportProposal('main',doc('different')),'incoming',doc('b')),/unrelated/);
+  assert.deepEqual(w.branches(),before);
+  await w.importProposal(bundle,'incoming',doc('b'));
+  assert.equal(w.branches().incoming,before.feature);
+});

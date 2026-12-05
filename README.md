@@ -115,6 +115,10 @@ npm run build:single   # → dist-single/Bento_Slides.bento.html (the product)
 locally so the signing key never leaves the maintainer's machine — see
 [docs/RELEASING.md](docs/RELEASING.md).
 
+## Optional Change Tracking and Review build
+
+The [Change Tracking and Review profile](change-review/README.md) adds offline revisions, branches, portable proposals, and selective accept/reject review. This is a separate candidate build, not a feature of the stock release. See its qualification status and history privacy limitations.
+
 ## Where to read more
 
 - [CLAUDE.md](CLAUDE.md) — the deep architecture + development guide (also what
