@@ -7,4 +7,4 @@ The guest runs locally. Start it explicitly, then type `uname -s` and `id`.
 
 ## Reset
 
-Leaving the slide destroys the guest. Return and start a fresh session.
+Closing or resetting the lab destroys the guest. Minimize it to return to the slide without resetting; the guest also has a session timeout.
