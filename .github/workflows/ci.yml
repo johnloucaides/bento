@@ -103,3 +103,23 @@ jobs:
           BENTO_CHECK_CACHE: ${{ runner.temp }}/bento-check-cache
           BENTO_BROWSER_DIR: ${{ runner.temp }}/bento-browser
         run: node scripts/check.mjs --affected HEAD^1 --logs "$RUNNER_TEMP/check-logs"
+
+  linux-bento-qualification:
+    # Fork feature qualification: real guest build is too heavy for Quick check.
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/linux-in-bento'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, boot and qualify Linux in Bento
+        run: |
+          set -o pipefail
+          mkdir -p linux-evidence
+          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --progress=plain --target artifacts --output type=local,dest=linux-evidence/artifacts -f linux-bento/Dockerfile linux-bento 2>&1 | tee linux-evidence/build.log
+      - name: Preserve qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-bento-qualification
+          path: linux-evidence/
+          retention-days: 7
