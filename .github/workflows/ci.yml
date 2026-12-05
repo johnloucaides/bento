@@ -123,3 +123,53 @@ jobs:
           name: linux-bento-qualification
           path: linux-evidence/
           retention-days: 7
+
+  change-review-qualification:
+    # Fork-specific full feature check; keep one GitHub workflow and preserve the required validate job.
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/change-tracking-review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Unit regressions
+        run: |
+          node --test change-review/version-control/*.test.mjs
+          node change-review/converter.test.mjs
+      - name: Install qualification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pandoc python3-jsonschema python3-venv
+          python3 -m venv /tmp/bento-review-qa
+          /tmp/bento-review-qa/bin/pip install playwright==1.56.0
+          /tmp/bento-review-qa/bin/python -m playwright install --with-deps chromium
+      - name: Acquire exact fork revision and dependencies
+        run: |
+          git init -q /tmp/bento-review-source
+          git -C /tmp/bento-review-source remote add origin https://github.com/johnloucaides/bento.git
+          git -C /tmp/bento-review-source fetch --depth 1 origin aa5b6405a9c4e61964825abd2071f6aa3c35e2f1
+          git -C /tmp/bento-review-source checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/bento-review-source rev-parse HEAD)" = aa5b6405a9c4e61964825abd2071f6aa3c35e2f1
+          (cd /tmp/bento-review-source/slides && npm ci --no-audit --no-fund)
+      - name: Build native candidate and generate test deck
+        run: |
+          mkdir -p evidence
+          bash change-review/hardening/build-review-shell.sh /tmp/bento-review-source /tmp/bento-review-shell
+          node change-review/build.mjs change-review/example.md /tmp/bento-review-shell/Bento_Slides.bento.html evidence/example.bento.html 8dd71a70-3263-4b02-9a11-28f3d518f128 /tmp/bento-review-shell/shell-pin.json
+      - name: Real browser qualification
+        run: |
+          CHROME="$(/tmp/bento-review-qa/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          rc=0
+          /tmp/bento-review-qa/bin/python change-review/version-control/verify-browser.py evidence/example.bento.html evidence/version-qa --chromium "$CHROME" || rc=1
+          /tmp/bento-review-qa/bin/python change-review/verify-browser.py evidence/example.bento.html evidence/ordinary-qa --chromium "$CHROME" || rc=1
+          exit "$rc"
+      - name: Preserve qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: change-review-qualification
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 7
