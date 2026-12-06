@@ -32,6 +32,7 @@
 import 'fake-indexeddb/auto'
 import { configureApp } from '../kernel/src/app.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
+import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
 import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder } from '../kernel/src/autosave.ts'
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
@@ -220,6 +221,129 @@ console.log('\nasset-delta recovery payload (not yet connected to persistence)')
   const safe = recoveryDelta(hostile)!
   ok(Object.hasOwn(safe.put, '__proto__') && JSON.parse(materializeRecovery(safe.manifest, safe.put)!).assets.__proto__ === 'asset',
     'special asset keys stay own data, not prototype setters')
+}
+
+
+console.log('\natomic recovery journal storage (experimental, separate database)')
+{
+  const name = EXPECTED_DB + '-journal-test'
+  const openJournal = (): Promise<IDBDatabase> => new Promise((res, rej) => {
+    const q = indexedDB.open(name, 1)
+    q.onupgradeneeded = () => createRecoveryJournalStores(q.result)
+    q.onsuccess = () => res(q.result)
+    q.onerror = () => rej(q.error)
+  })
+  let db = await openJournal()
+  const peer = await openJournal()
+  let sealed = false
+  const seal = () => sealed
+  const doc = { docId: 'journal-a', title: 'original', assets: { a: 'A'.repeat(1_000_000), b: 'B'.repeat(1_000_000) } }
+  const other = { docId: 'journal-b', title: 'other', assets: { a: 'other asset' } }
+  const read = () => readRecoveryJournal(db, doc.docId, seal)
+  const write = (expected: string | null, next = doc, previous: Readonly<Record<string, string>> = {}) =>
+    commitRecoveryJournal(db, doc.docId, expected, recoveryDelta(next, previous)!, seal)
+  const original = await write(null)
+  ok(original.kind === 'stored', 'initial snapshot committed')
+  if (original.kind !== 'stored') throw Error('initial journal write failed')
+  ok((await commitRecoveryJournal(db, other.docId, null, recoveryDelta(other)!, seal)).kind === 'stored', 'separate document stored')
+  const base = await read()
+  if (base.kind !== 'stored') throw Error('initial read failed')
+  ok(base.assets.a === doc.assets.a && base.assets.b === doc.assets.b, 'read returns committed asset generation')
+  const before = base.assets
+  const nativePut = IDBObjectStore.prototype.put
+  let mediaPuts = 0
+  let mediaChars = 0
+  IDBObjectStore.prototype.put = function(value, key) {
+    if (this.name === 'recovery-assets') { mediaPuts++; mediaChars += value.value.length }
+    return nativePut.call(this, value, key)
+  }
+  let generation = base.generation
+  try {
+    for (let i = 0; i < 8; i++) {
+      doc.title = 'edit ' + i
+      const result = await write(generation, doc, before)
+      if (result.kind !== 'stored') throw Error('metadata update failed: ' + result.kind)
+      generation = result.generation
+    }
+    ok(mediaPuts === 0 && mediaChars === 0, 'eight committed metadata edits write zero unchanged asset records')
+    doc.assets.a = 'replacement'
+    const result = await write(generation, doc, before)
+    if (result.kind !== 'stored') throw Error('asset replacement failed')
+    generation = result.generation
+    ok(mediaPuts === 1 && mediaChars === 'replacement'.length, 'only the replacement asset record is written')
+  } finally { IDBObjectStore.prototype.put = nativePut }
+  db.close()
+  db = await openJournal()
+  const reopened = await read()
+  if (reopened.kind !== 'stored') throw Error('reopen failed')
+  ok(reopened.generation === generation && JSON.parse(materializeRecovery(reopened.manifest, reopened.assets)!).title === 'edit 7' &&
+    reopened.assets.a === 'replacement' && reopened.assets.b === before.b, 'reopen restores latest coherent generation')
+  // Two tabs prepared independent changes from the SAME base; exactly one can win.
+  const left = { ...doc, title: 'left', assets: { ...doc.assets, a: 'left' } }
+  const right = { ...doc, title: 'right', assets: { ...doc.assets, a: 'right' } }
+  const [l, r] = await Promise.all([
+    write(generation, left, reopened.assets),
+    commitRecoveryJournal(peer, doc.docId, generation, recoveryDelta(right, reopened.assets)!, seal),
+  ])
+  ok([l.kind, r.kind].sort().join() === 'conflict,stored', 'concurrent stale writer is rejected, exactly one commit wins')
+  const winner = await read()
+  if (winner.kind !== 'stored') throw Error('winner read failed')
+  const winningDoc = JSON.parse(materializeRecovery(winner.manifest, winner.assets)!)
+  ok(winningDoc.title === winningDoc.assets.a && ['left', 'right'].includes(winningDoc.title), 'winning metadata and asset value are from the same transaction')
+  // Simulate a failure AFTER the manifest request succeeds but BEFORE the
+  // transaction commits. No false success, and previous content survives.
+  IDBObjectStore.prototype.put = function(value, key) {
+    const req = nativePut.call(this, value, key)
+    if (this.name === 'recovery-manifests') {
+      const tx = this.transaction
+      req.addEventListener('success', () => tx.abort(), { once: true })
+    }
+    return req
+  }
+  try {
+    const aborted = await write(winner.generation, { ...doc, title: 'interrupted', assets: { ...doc.assets, a: 'interrupted' } }, winner.assets)
+    ok(aborted.kind === 'failed', 'interrupted transaction does not acknowledge a backup')
+  } finally { IDBObjectStore.prototype.put = nativePut }
+  const afterAbort = await read()
+  ok(afterAbort.kind === 'stored' && afterAbort.generation === winner.generation && afterAbort.assets.a === winner.assets.a,
+    'interrupted update rolls back manifest AND replacement bytes')
+  // A malformed delta must not commit a manifest with missing assets.
+  const bad = recoveryDelta(doc, winner.assets)!
+  bad.manifest.assetKeys = ['missing']
+  ok((await commitRecoveryJournal(db, doc.docId, winner.generation, bad, seal)).kind === 'invalid', 'inconsistent asset key set rejected')
+  // Flip the seal after scheduling, before the queued transaction executes.
+  const pending = write(winner.generation, doc, winner.assets)
+  sealed = true
+  ok((await pending).kind === 'sealed', 'pending write rechecks seal inside transaction')
+  ok((await read()).kind === 'sealed', 'sealed read refuses content')
+  ok((await write(winner.generation, doc, winner.assets)).kind === 'sealed', 'sealed write refuses content')
+  const purged = await purgeRecoveryJournal(db, doc.docId)
+  ok(purged.kind === 'stored', 'purge transaction completes while sealed')
+  sealed = false
+  const cleared = await read()
+  ok(cleared.kind === 'empty' && cleared.generation !== null, 'purge removes assets and manifest content, retains only generation fence')
+  ok((await write(winner.generation, doc, winner.assets)).kind === 'conflict', 'delayed writer cannot resurrect purged content')
+  ok((await write(null)).kind === 'conflict', 'delayed first-write cannot bypass purge fence')
+  const otherRead = await readRecoveryJournal(peer, other.docId, seal)
+  ok(otherRead.kind === 'stored' && otherRead.assets.a === 'other asset', 'purge leaves unrelated documents untouched')
+  const rowCount = await new Promise<number>((res, rej) => {
+    const q = db.transaction('recovery-assets').objectStore('recovery-assets').index('docId').count(doc.docId)
+    q.onsuccess = () => res(q.result)
+    q.onerror = () => rej(q.error)
+  })
+  ok(rowCount === 0, 'no plaintext asset records remain for purged document')
+  // Orphan content is detected and scoped purge removes it too.
+  await new Promise<void>((res, rej) => {
+    const t = db.transaction('recovery-assets', 'readwrite')
+    t.objectStore('recovery-assets').put({ docId: doc.docId, key: 'orphan', value: 'ORPHAN-PLAINTEXT' })
+    t.oncomplete = () => res()
+    t.onabort = () => rej(t.error)
+  })
+  ok((await read()).kind === 'corrupt', 'orphan assets cannot be offered as a coherent snapshot')
+  await purgeRecoveryJournal(db, doc.docId)
+  ok((await read()).kind === 'empty', 'purge removes orphan assets')
+  db.close()
+  peer.close()
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
