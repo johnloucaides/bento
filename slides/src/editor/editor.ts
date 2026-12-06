@@ -16,6 +16,7 @@ import type { InPlaceOutcome } from '../update'
 import { APP_VERSION, applyUpdate, applyUpdateInPlace, autoCheckEnabled, canUpdateInPlace, checkForUpdates, compareVersions, offlineEnabled, sandboxed, setAutoCheck, setOffline } from '../update'
 import { CHART_PRESETS } from '../charts'
 import { cssColor, renderSlide, renderThumbnail } from '../render'
+import { ThumbnailChanges } from './thumbchanges'
 import { openExportImagesDialog } from './exportimages'
 import { adoptComponents, components, detach, mainsLost, makeComponent, promoteCopy, resetOverrides } from '../components'
 import { goToMain, selectedComponent } from './inspector/component'
@@ -207,6 +208,7 @@ export class Editor {
   /** Name of a deck opened by DROP when no writable handle came with it. */
   private openedAs?: string
   private thumbTimer = 0
+  private readonly thumbChanges = new ThumbnailChanges()
   /** The slide the list last scrolled into view (highlightSidebar). */
   private thumbRevealed = -1
   private presenting = false
@@ -2264,6 +2266,7 @@ export class Editor {
     this.thumbs.appendChild(add)
     this.sidebar.scrollTop = scroll
     this.highlightSidebar()
+    this.thumbChanges.reset(this.store.doc, Math.max(96, this.panelW.left - 52), offlineEnabled())
   }
 
   // --- layouts ---------------------------------------------------------------
@@ -2505,11 +2508,17 @@ export class Editor {
       const thumbs = this.sidebar.querySelectorAll<HTMLElement>('.ed-thumb')
       if (thumbs.length !== this.store.doc.slides.length) return this.rebuildSidebar()
       const base = Math.max(96, this.panelW.left - 52)
+      const changes = this.thumbChanges.scan(this.store.doc, base, offlineEnabled())
+      if (changes.rebuild) return this.rebuildSidebar()
+      const dirty = new Set(changes.dirty)
       thumbs.forEach((item) => {
-        const slide = this.store.doc.slides[Number(item.dataset.index)]
+        const index = Number(item.dataset.index)
+        const slide = this.store.doc.slides[index]
         if (!slide) return
-        const w = slide.stateOf ? Math.round(base * 0.84) : base
-        item.querySelector('.bento-thumb-surface')?.replaceWith(renderThumbnail(slide, this.store.doc, w))
+        if (dirty.has(index)) {
+          const w = slide.stateOf ? Math.round(base * 0.84) : base
+          item.querySelector('.bento-thumb-surface')?.replaceWith(renderThumbnail(slide, this.store.doc, w))
+        }
         // comment badge tracks doc-level changes too (comments emit 'doc')
         const open = slide.comments?.some((c) => !c.resolved)
         const badge = item.querySelector('.ed-thumb-cmt')
@@ -4857,6 +4866,7 @@ export class Editor {
       // silently forgets itself on reload has to say so — it used to show
       // "on" over a setting that had never been stored.
       const stuck = setOffline(offCb.checked)
+      this.scheduleThumbs()
       if (offCb.checked) {
         if (this.session) disconnectOnline(this.session)
       } else {
