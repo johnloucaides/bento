@@ -58,7 +58,8 @@ const later = <T>(r: { result?: T; onsuccess?: () => void }, v: T) => { setTimeo
             delete: (k: string) => { idb.delete(`${s}:${k}`); return later({}, undefined) },
           }),
         }
-        setTimeout(() => t.oncomplete?.(), 0)
+        // Request callbacks run before transaction completion, as in IndexedDB.
+        setTimeout(() => setTimeout(() => t.oncomplete?.(), 0), 0)
         return t
       },
     }
