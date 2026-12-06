@@ -167,3 +167,36 @@ are still needed. No relay dispatch, capability or editor activation yet.
 Next: capability negotiation and stable chunk layout in the kernel, with
 explicit unsupported/refusal/conflict handling; then browser/large-deck
 qualification and seal coordination before enabling incremental writes.
+
+## Phase 5d.3b: stable kernel chunk layout and transfer client
+
+The new recovery-chunks.ts plans the exact existing Snapshot wire shape (an
+outer JSON object containing a content-only document JSON string). Metadata,
+asset keys, and individual asset values occupy separate bounded chunks.
+Unchanged asset values reuse their previously acknowledged chunk indices; no
+JSON encoding or UTF-8 encoding of those values occurs. Only use a base for
+the same document and matching host generation. New/replaced values are
+encoded independently, preserving JSON escaping, Unicode, and legacy parsing.
+The base retains immutable strings and chunk indices, not encoded media bytes.
+The planner rejects unsupported shape and size instead of truncating data.
+
+The transport-neutral recovery-transfer.ts runs one sequential bounded
+transfer, checks a supplied seal predicate before each stage/commit, aborts
+uncommitted staging, and only returns a new base on successful commit. It
+returns distinct conflict, unsupported, refused, unanswered and sealed
+outcomes. An ambiguous failure requires re-probing, not automatic fallback.
+A seal transition after commit is sent needs independent host protection.
+No production host transport is connected or advertised in this PR.
+
+The existing autosave rig integrates the planner/client with the actual
+extension IndexedDB adapter (fake IndexedDB), verifying legacy JSON decoding,
+Unicode and escapes, reordered/add/remove/replace assets, stale generation,
+abort and explicit outcomes. A separate 1,487-slide / approximately 141 MB
+fixture verifies the initial bounded plan and under 7 MB changed bytes, with
+zero unchanged asset serialization. This is not actual browser disk I/O.
+
+Next: wire a separately negotiated relay/worker/client capability and qualify
+it in a packaged browser rig, including 141 MB transfer, quota/refusal and
+old-shell reads/purge. Resolve independent host seal authorization and
+cross-tab coordination before enabling editor autosave. Version history
+checkpoints still require full JSON and remain a separate optimization.
