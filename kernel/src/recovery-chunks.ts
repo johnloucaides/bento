@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+//
+// Stable chunks for the existing opaque DocStore Snapshot JSON wire format.
+// Split metadata from each asset, so changing metadata or inserting an asset
+// cannot shift every later chunk. The host reconstructs ordinary JSON bytes;
+// frozen shells continue to parse the same snapshot shape. No I/O here.
+import type { KernelDoc } from './doc.ts'
+
+export const RECOVERY_CHUNK_BYTES = 3 * 1024 * 1024
+export const RECOVERY_MAX_BYTES = 256 * 1024 * 1024
+export const RECOVERY_MAX_CHUNKS = 4096
+type Part = { size: number } | { reuse: number }
+type AssetBase = { value: string; indices: number[]; sizes: number[] }
+export interface RecoveryChunkBase {
+  docId: string
+  generation: string
+  assets: ReadonlyMap<string, AssetBase>
+  sizes: readonly number[]
+}
+export interface RecoveryChunkPlan {
+  docId: string
+  expected: string | null
+  parts: Part[]
+  sizes: number[]
+  /** Only new chunks, keyed by their destination index. */
+  fresh: ReadonlyMap<number, Uint8Array>
+  /** Share immutable asset strings, not their encoded byte arrays. */
+  accept(generation: string): RecoveryChunkBase
+}
+
+const encoder = new TextEncoder()
+
+/** Capture synchronously before any await. Reject unsupported/oversize shapes
+ * rather than silently losing content. The caller must check the seal before
+ * capture, and use the base only when its generation matches host status. */
+export function planRecoveryChunks(
+  doc: KernelDoc, at: number, expected: string | null,
+  base?: RecoveryChunkBase,
+): RecoveryChunkPlan | null {
+  const { collab: _collab, assets, ...metadata } = doc as KernelDoc & {
+    collab?: unknown; assets?: unknown
+  }
+  if (!Number.isFinite(at) || typeof doc.docId !== 'string' || typeof doc.title !== 'string') return null
+  if (assets !== undefined && (
+    assets === null || typeof assets !== 'object' || Array.isArray(assets) ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(assets)) ||
+    Object.values(assets).some(v => typeof v !== 'string')
+  )) return null
+  const previous = base?.docId === doc.docId && base.generation === expected ? base : undefined
+  const parts: Part[] = []
+  const sizes: number[] = []
+  const fresh = new Map<number, Uint8Array>()
+  const next = new Map<string, AssetBase>()
+  let total = 0
+  function add(part: Part, size: number, bytes?: Uint8Array): boolean {
+    if (size > RECOVERY_CHUNK_BYTES || parts.length >= RECOVERY_MAX_CHUNKS ||
+      total + size > RECOVERY_MAX_BYTES) return false
+    if (bytes) fresh.set(parts.length, bytes)
+    parts.push(part); sizes.push(size); total += size
+    return true
+  }
+  function append(text: string): { indices: number[]; sizes: number[] } | null {
+    // Encode bounded UTF-16 slices; do not split surrogate pairs. Encode
+    // conservatively so each UTF-8 chunk stays below the host's byte limit.
+    const indices: number[] = [], lengths: number[] = []
+    for (let i = 0; i < text.length;) {
+      let end = Math.min(text.length, i + Math.floor(RECOVERY_CHUNK_BYTES / 3))
+      if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--
+      const bytes = encoder.encode(text.slice(i, end))
+      indices.push(parts.length); lengths.push(bytes.length)
+      if (!add({ size: bytes.length }, bytes.length, bytes)) return null
+      i = end
+    }
+    return { indices, sizes: lengths }
+  }
+  // Snapshot.json is itself a JSON string. Quote fragments twice, without
+  // the surrounding quotes on the outer string. This is exactly what the
+  // old JSON.parse(snapshot).json reader expects.
+  const escaped = (text: string) => JSON.stringify(text).slice(1, -1)
+  try {
+    const header = JSON.stringify({ docId: doc.docId, at, title: doc.title }).slice(0, -1) + ',"json":"'
+    const meta = JSON.stringify(metadata)
+    if (!append(header + escaped(assets === undefined ? meta : meta.slice(0, -1) + ',"assets":{'))) return null
+    if (assets !== undefined) {
+      for (const [key, value] of Object.entries(assets as Record<string, string>)) {
+        if (!append(escaped((next.size ? ',' : '') + JSON.stringify(key) + ':'))) return null
+        const old = previous?.assets.get(key)
+        if (old?.value === value && old.indices.length === old.sizes.length &&
+          old.indices.every((index, i) => Number.isInteger(index) && index >= 0 && previous?.sizes[index] === old.sizes[i])) {
+          const indices: number[] = []
+          for (let i = 0; i < old.indices.length; i++) {
+            indices.push(parts.length)
+            if (!add({ reuse: old.indices[i] }, old.sizes[i])) return null
+          }
+          next.set(key, { value, indices, sizes: [...old.sizes] })
+        } else {
+          // Changed values alone are quoted and encoded. JSON.stringify(value)
+          // produces exact inner JSON escaping, including lone surrogates.
+          if (value.length > RECOVERY_MAX_BYTES - total) return null
+          const added = append(escaped(JSON.stringify(value)))
+          if (!added) return null
+          next.set(key, { value, ...added })
+        }
+      }
+      if (!append(escaped('}}'))) return null
+    }
+    if (!append('"}')) return null
+  } catch { return null }
+  return { docId: doc.docId, expected, parts, sizes, fresh,
+    accept: generation => ({ docId: doc.docId, generation, assets: next, sizes: [...sizes] }) }
+}
