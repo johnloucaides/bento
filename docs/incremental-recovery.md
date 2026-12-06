@@ -79,3 +79,40 @@ compatibility semantics and explicit capability negotiation; cover old shell
 get/delete, stale and concurrent writes, host size/quota policy, native browser
 transactions, and host isolation. Keep legacy-only fallback on unsupported hosts
 and never fall back from a refusing host into shared-origin storage.
+
+## Phase 5d.1: host recovery transaction and purge prerequisite
+
+The extension already owns the file-path partition that frozen shells use
+through the existing recovery get/set/delete protocol. Preserve those public
+names and existing value formats. Before introducing reused asset/chunk
+records, make the host's legacy deletion remove every chunk and transfer
+marker of the selected name, including orphaned and incomplete transfers.
+The production IndexedDB adapter now executes put, commit, set and delete as
+single readwrite transactions; deleting ranges does not retrieve media bytes.
+A commit needs a live transfer marker, and a noninitial chunk cannot create a
+transfer after deletion. Existing legacy reads and the 64 MiB cap are unchanged.
+The autosave rig exercises the real extension adapter with fake IndexedDB,
+including concurrent commit/delete, failure rollback and partition isolation.
+
+Remaining host delta work (do not advertise capability until implemented):
+1. Add negotiated generation-bound begin/stage/commit operations for recovery
+   only, with a bounded chunk budget and explicit conflict/refusal outcomes.
+   Bind every staged transfer to the host's current recovery generation,
+   including a durable content-free deletion fence. A legacy first-chunk
+   request arriving *after* purge cannot be distinguished from a fresh write;
+   legacy operations are not proof of cross-tab seal coordination.
+2. Reuse immutable media/chunk records without reading or rewriting their
+   bytes. Commit manifest references and changes atomically in the same
+   path-derived partition. Keep legacy get/delete and full replacement
+   semantics; ensure move/carry and GC understand reused records and cannot
+   race commit or purge. Do not permit arbitrary paths or member-key deltas.
+3. Negotiate capabilities in the current relay and kernel; maintain legacy
+   fallback only on unsupported hosts, never on refusal. Raise recovery-only
+   limits with quota/resource policy and transfer bounds; leave member-key
+   limits intact. Qualify initial 141 MB transfer, warmed metadata-only
+   checkpoints, reopening with old shells, abort, purge, quota, move, GC and
+   real browser operation before activation.
+
+This prerequisite does not enable host incremental writes or remove the
+current 64 MiB recovery cap. No end-to-end incremental persistence performance
+is claimed.
