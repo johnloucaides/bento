@@ -147,3 +147,23 @@ connect relay/kernel with bounded transfers, stable chunk layout that avoids
 serializing unchanged media, conflict handling and explicit unsupported vs
 refused semantics. Test actual browser persistence, old clients, and a 141 MB
 initial transfer. Do not expose the delta operations before these gates.
+
+## Phase 5d.3a: host lifecycle concurrency and key-only collection
+
+Before exposing the delta protocol, carry rechecks selected manifest and
+recorded file hash evidence in the atomic move transaction, rejects a target
+with its own committed or pending recovery or deletion fence, and moves the
+provenance record with the content. Source deletion cancels pending legacy and
+delta transfers. The external filesystem/grant probes remain outside the
+transaction; storage changes during those probes invalidate the selection.
+GC rechecks selected manifest generations and timestamps before deletion and
+preserves a live pending delta. Legacy and reusable chunk orphan sweeps use
+key-only scans and recheck references in the mutation transaction, avoiding
+loading media to perform cleanup. Legacy head/chunk reads are also transaction
+consistent. Tests simulate the lifecycle races with the actual adapter and
+fake IndexedDB. Production browser and external filesystem race qualification
+are still needed. No relay dispatch, capability or editor activation yet.
+
+Next: capability negotiation and stable chunk layout in the kernel, with
+explicit unsupported/refusal/conflict handling; then browser/large-deck
+qualification and seal coordination before enabling incremental writes.
