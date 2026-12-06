@@ -42,8 +42,9 @@ export function recoveryDelta(doc: KernelDoc, previous: Readonly<Assets> = {}): 
   }
 }
 
-/** Materialize only a complete committed generation. Missing, extra or
- * mismatched assets must fail closed instead of returning a damaged deck. */
+/** Materialize a complete committed generation. Missing/extra keys or invalid
+ * value types fail closed. Same-key stale values cannot be detected here:
+ * atomic generation binding is a requirement of the persistence adapter. */
 export function materializeRecovery(manifest: RecoveryManifest, assets: Readonly<Assets>): string | null {
   try {
     const metadata = JSON.parse(manifest.metadata) as Record<string, unknown>
