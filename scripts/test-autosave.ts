@@ -758,5 +758,62 @@ console.log('\n141 MB synthetic deck stable chunk plan')
   } finally { JSON.stringify = original }
 }
 
+
+console.log('\nextension host: durable recovery seal latch')
+{
+  const dbName = EXPECTED_DB + '-host-seal-test'
+  const db = hostStore.idbAdapter(dbName)
+  let seq = 0
+  const path = '/docs/sealed.bento.html', other = '/docs/other.bento.html'
+  const deps = { db, now: () => Date.now(), txid: () => 'seal-test-' + String(++seq).padStart(8, '0'),
+    gone: async () => 'unknown', fileBlockHash: async () => null }
+  const enc = (s: string) => hostStore.toB64(new TextEncoder().encode(s))
+  const put = (p, name, text) => hostStore.set(p, { name, data: enc(text) }, deps)
+  const legacy = await put(path, 'recovery', 'legacy')
+  ok(legacy.ok && (await put(path, 'memberkey', 'identity')).ok && (await put(other, 'recovery', 'other')).ok,
+    'legacy recovery and unrelated data stored before seal')
+  const base = await hostStore.recoveryStatus(path, {}, deps)
+  const init = await hostStore.beginRecovery(path, { expected: base.generation, parts: [{ size: 7 }] }, deps)
+  await hostStore.stageRecovery(path, { tx: init.tx, i: 0, data: enc('current') }, deps)
+  const committed = await hostStore.commitRecovery(path, { tx: init.tx }, deps)
+  ok(committed.ok, 'delta snapshot committed')
+  const pending = await hostStore.beginRecovery(path, { expected: committed.generation, parts: [{ size: 4 }] }, deps)
+  await hostStore.stageRecovery(path, { tx: pending.tx, i: 0, data: enc('next') }, deps)
+  const legacyTx = 'old-tab-0001'
+  await hostStore.put(path, { name: 'recovery', tx: legacyTx, i: 0, data: enc('old tab') }, deps)
+  // Seal and commit are queued through the same IndexedDB store. Whatever
+  // wins first, after the seal acknowledges there must be no recovery bytes.
+  const [latched] = await Promise.all([
+    hostStore.sealRecovery(path, { sealed: true }, deps),
+    hostStore.commitRecovery(path, { tx: pending.tx }, deps),
+  ])
+  ok(latched.ok && !(await hostStore.get(path, { name: 'recovery' }, deps)).found,
+    'atomic seal removes recovery even with a competing commit')
+  const sep = String.fromCharCode(0)
+  for (const kind of ['c', 't', 'r']) {
+    const prefix = [kind, path, 'recovery', ''].join(sep)
+    ok((await db.range(prefix, prefix + '\uffff')).length === 0, 'sealed purge removes ' + kind + ' records')
+  }
+  ok(await db.get(['q', path, 'recovery'].join(sep)) === null, 'sealed purge removes pending delta manifest')
+  ok((await hostStore.recoveryStatus(path, {}, deps)).reason === 'sealed', 'sealed status refuses recovery')
+  ok((await hostStore.beginRecovery(path, { expected: null, parts: [{ size: 1 }] }, deps)).reason === 'sealed',
+    'new delta begin refused after seal')
+  ok((await hostStore.stageRecovery(path, { tx: pending.tx, i: 0, data: enc('late') }, deps)).reason === 'sealed' &&
+    (await hostStore.commitRecovery(path, { tx: pending.tx }, deps)).reason === 'sealed', 'late delta stage and commit refused')
+  ok((await hostStore.put(path, { name: 'recovery', tx: legacyTx, i: 0, data: enc('late first') }, deps)).reason === 'sealed' &&
+    (await hostStore.commit(path, { name: 'recovery', tx: legacyTx, n: 1 }, deps)).reason === 'sealed',
+    'old tab first chunk and commit refused after seal')
+  ok((await put(path, 'recovery', 'legacy late')).reason === 'sealed', 'legacy single-message recovery refused')
+  ok((await hostStore.sealRecovery(path, { sealed: false }, deps)).reason === 'bad request', 'page cannot clear seal')
+  await hostStore.remove(path, { name: 'recovery' }, deps)
+  await hostStore.gc(deps)
+  const restarted = { ...deps, db: hostStore.idbAdapter(dbName) }
+  ok((await hostStore.recoveryStatus(path, {}, restarted)).reason === 'sealed' &&
+    (await hostStore.set(path, { name: 'recovery', data: enc('after restart') }, restarted)).reason === 'sealed',
+    'seal survives adapter restart, legacy delete and GC')
+  ok((await hostStore.get(path, { name: 'memberkey' }, deps)).found &&
+    (await hostStore.get(other, { name: 'recovery' }, deps)).found, 'seal leaves member key and other file recovery intact')
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
