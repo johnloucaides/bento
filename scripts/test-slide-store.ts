@@ -164,5 +164,81 @@ console.log('\nexternal mutation reconciliation')
   ok(currentEvents === 1 && selectionEvents === 1, 'whole-deck replacement emits current and selection exactly once')
 }
 
+
+console.log('\nasset-sharing undo checkpoints')
+
+{
+  const store = makeStore(['a', 'b'])
+  const picture = 'data:image/png;base64,' + 'A'.repeat(100_000)
+  const video = 'data:video/mp4;base64,' + 'B'.repeat(100_000)
+  const original = { picture, video }
+  store.doc.assets = original
+  const before = JSON.parse(JSON.stringify(store.doc))
+  store.commit(() => {
+    store.doc.assets!.picture = 'replacement'
+    delete store.doc.assets!.video
+    store.doc.assets!.font = 'data:font/woff2;base64,Zm9udA=='
+    store.slide.name = 'edited'
+  })
+  const after = JSON.parse(JSON.stringify(store.doc))
+  const same = (a: unknown, b: unknown) => JSON.stringify(a, (_k, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
+    === JSON.stringify(b, (_k, v) =>
+      v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
+  for (let i = 0; i < 3; i++) {
+    store.undo()
+    ok(same(store.doc, before), 'undo restores media replacement, deletion, addition and metadata')
+    ok(store.doc.assets !== original, 'undo installs an independent asset dictionary')
+    store.redo()
+    ok(same(store.doc, after), 'redo restores the edited deck exactly')
+  }
+  store.undo()
+  store.commit(() => { store.doc.assets!.picture = 'new branch' })
+  store.redo()
+  ok(store.doc.assets!.picture === 'new branch', 'a new edit invalidates redo')
+  store.undo()
+  ok(same(store.doc, before), 'mutating a restored asset map does not corrupt history')
+}
+
+{
+  const store = makeStore(['a'])
+  delete store.doc.assets
+  store.commit(() => { store.doc.assets = {} })
+  store.undo()
+  ok(!Object.hasOwn(store.doc, 'assets'), 'undo preserves absence of assets')
+  store.redo()
+  ok(!!store.doc.assets && Object.keys(store.doc.assets).length === 0, 'redo preserves an explicitly empty asset map')
+  store.checkpoint()
+  store.doc.assets!.one = 'first'
+  store.touch()
+  store.doc.assets!.one = 'second'
+  store.touch()
+  store.undo()
+  ok(Object.keys(store.doc.assets!).length === 0, 'grouped in-place edits undo together')
+  store.redo()
+  ok(store.doc.assets!.one === 'second', 'grouped in-place edits redo together')
+}
+
+{
+  const store = makeStore(['a'])
+  store.doc.assets = { old: 'old asset' }
+  const replacement = newDoc()
+  replacement.slides = [emptySlide({ id: 'replacement' })]
+  replacement.assets = { next: 'new asset' }
+  store.replaceDoc(replacement)
+  const liveId = store.doc.docId
+  const liveCollab = { room: 'live', key: 'live-key', on: false } as NonNullable<typeof store.doc.collab>
+  store.doc.collab = liveCollab
+  store.doc.readonly = true
+  store.undo()
+  ok(store.slide.id === 'a' && store.doc.assets?.old === 'old asset', 'undo of document replacement restores original media')
+  ok(store.doc.docId === liveId && store.doc.collab === liveCollab && store.doc.readonly === true, 'undo retains live identity, credentials and read-only mode')
+  store.redo()
+  ok(store.slide.id === 'replacement' && store.doc.assets?.next === 'new asset', 'redo of document replacement restores replacement media')
+  ok(store.doc.docId === liveId && store.doc.collab === liveCollab, 'redo retains live identity and credentials')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
