@@ -39,7 +39,7 @@ import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, emb
 import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
-import { addVersion, clearRecovery, clearVersions, docContentKey, getRecovery, listVersions, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
+import { addVersion, checkpointRecovery, clearRecovery, clearVersions, docContentKey, getRecovery, listVersions, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
 import { freshGroups, insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from './clipboard'
 import { estimatedFrames, fencedElements, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
@@ -3198,8 +3198,9 @@ export class Editor {
     if (!isBodySealed()) {
       // only true if it REALLY stored — see putRecovery; no IndexedDB (Safari
       // private browsing, some file:// contexts) must not read as "backed up"
-      snapshotted = await putRecovery(doc)
-      if (Date.now() - this.lastVersionAt > 120_000) { this.lastVersionAt = Date.now(); await addVersion(doc) }
+      const version = Date.now() - this.lastVersionAt > 120_000
+      if (version) this.lastVersionAt = Date.now()
+      snapshotted = await checkpointRecovery(doc, version)
     }
     // Silent file write-back once we hold a writable handle (Chrome/Edge).
     // Through the save queue: it waits behind a ⌘S already writing, writes a
@@ -3837,7 +3838,7 @@ export class Editor {
       const doc = this.store.doc
       Editor.whenIdle(() => {
         // record a recovery baseline + a version checkpoint at each manual save
-        if (!isBodySealed()) { void putRecovery(doc); void addVersion(doc); this.lastVersionAt = Date.now() }
+        if (!isBodySealed()) { void checkpointRecovery(doc, true); this.lastVersionAt = Date.now() }
         // A save from the WEB changes what this page is: the deck now lives in a
         // file, and this URL will hand out a fresh starter next time. Said here,
         // persistently, so the next visit is not a surprise — and deliberately
