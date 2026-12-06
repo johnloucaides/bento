@@ -19,6 +19,7 @@ export type RecoveryTransferResult =
   | { kind: 'sealed' | 'conflict' | 'unsupported' | 'refused' | 'unanswered' }
 
 function refused(reason: string): RecoveryTransferResult {
+  if (reason === 'sealed') return { kind: 'sealed' }
   if (reason === 'conflict' || reason === 'gone' || reason === 'superseded') return { kind: 'conflict' }
   if (reason === 'unsupported') return { kind: 'unsupported' }
   if (reason === 'timeout') return { kind: 'unanswered' }
