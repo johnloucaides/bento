@@ -82,6 +82,15 @@ const cKey = (path, name, tx, i) => `c${S}${path}${S}${name}${S}${tx}${S}${Strin
 const cPrefix = (path, name, tx) => `c${S}${path}${S}${name}${S}${tx ?? ''}`
 const END = '￿'
 
+// Internal, not yet exposed over the relay. Only recovery may use this format.
+export const MAX_RECOVERY_VALUE = 256 * 1024 * 1024
+const MAX_RECOVERY_CHUNKS = 4096
+const recoveryName = 'recovery'
+const fenceKey = path => `f${S}${path}${S}${recoveryName}`
+const pendingKey = path => `q${S}${path}${S}${recoveryName}`
+const refKey = (path, ref) => `r${S}${path}${S}${recoveryName}${S}${ref.tx}${S}${String(ref.i).padStart(6, '0')}`
+const refPrefix = path => `r${S}${path}${S}${recoveryName}${S}`
+
 export const toB64 = (u8) => {
   let s = ''
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
@@ -105,7 +114,7 @@ export async function get(path, p, deps) {
   const m = await deps.db.get(mKey(path, p.name))
   if (!m) return { ok: true, found: false }
   if (m.n === 1) {
-    const c = await deps.db.get(cKey(path, p.name, m.tx, 0))
+    const c = await deps.db.get(m.refs ? refKey(path, m.refs[0]) : cKey(path, p.name, m.tx, 0))
     if (c == null) return { ok: false, reason: 'missing chunk' }
     return { ok: true, found: true, size: m.size, inline: c }
   }
@@ -117,7 +126,7 @@ export async function chunk(path, p, deps) {
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0) return { ok: false, reason: 'bad request' }
   const m = await deps.db.get(mKey(path, p.name))
   if (!m || m.tx !== p.tx || p.i >= m.n) return { ok: false, reason: 'gone' } // replaced mid-read: the caller starts over
-  const c = await deps.db.get(cKey(path, p.name, p.tx, p.i))
+  const c = await deps.db.get(m.refs ? refKey(path, m.refs[p.i]) : cKey(path, p.name, p.tx, p.i))
   return c == null ? { ok: false, reason: 'missing chunk' } : { ok: true, data: c }
 }
 
@@ -178,9 +187,15 @@ async function commitChunks(path, p, deps) {
     await dropTx(path, p.name, p.tx, deps)
     return { ok: false, reason: 'superseded' }
   }
-  await deps.db.put(mKey(path, p.name), { tx: p.tx, n: p.n, size, at: deps.now() })
+  await deps.db.put(mKey(path, p.name), { tx: p.tx, n: p.n, size, at: deps.now(),
+    ...(p.name === recoveryName ? { generation: deps.txid() } : {}) })
   await deps.db.del(tk)
-  if (old && old.tx !== p.tx) await dropTx(path, p.name, old.tx, deps)
+  if (p.name === recoveryName) {
+    // Legacy full replacement invalidates a pending delta and retires all
+    // referenced chunks. Internal delta writes require the real adapter.
+    await clearRecoveryRefs(path, deps.db)
+  }
+  if (old && old.tx !== p.tx && !old.refs) await dropTx(path, p.name, old.tx, deps)
   return { ok: true }
 }
 
@@ -218,8 +233,20 @@ export async function remove(path, p, deps) {
       if (d.db.deleteRange) await d.db.deleteRange(lo, `${lo}${END}`)
       else for (const [k] of await d.db.range(lo, `${lo}${END}`)) await d.db.del(k)
     }
+    if (name === recoveryName) {
+      await clearRecoveryRefs(path, d.db)
+      // A durable empty generation, including when no recovery was present.
+      await d.db.put(fenceKey(path), d.txid())
+    }
     return { ok: true }
   })
+}
+
+async function clearRecoveryRefs(path, db) {
+  const lo = refPrefix(path)
+  if (db.deleteRange) await db.deleteRange(lo, lo + END)
+  else for (const [k] of await db.range(lo, lo + END)) await db.del(k)
+  await db.del(pendingKey(path))
 }
 
 async function dropTx(path, name, tx, deps) {
@@ -227,6 +254,138 @@ async function dropTx(path, name, tx, deps) {
   if (deps.db.deleteRange) await deps.db.deleteRange(`${lo}${S}`, `${lo}${S}${END}`)
   else for (const [k] of await deps.db.range(`${lo}${S}`, `${lo}${S}${END}`)) await deps.db.del(k)
   await deps.db.del(`t${S}${path}${S}${name}${S}${tx}`)
+}
+
+// ---------------------------------------------------------------- internal recovery delta protocol
+//
+// The page will ultimately negotiate this separately. For now no message
+// dispatch calls these exports. All keys are derived from the trusted path;
+// manifests refer only to chunks written in that same partition. An initial
+// full transfer uses the same protocol as subsequent delta transfers. Legacy
+// heads have no reusable references and require an initial full transfer.
+
+async function recoveryHead(path, db) {
+  const head = await db.get(mKey(path, recoveryName))
+  const generation = head?.generation ?? head?.tx ?? await db.get(fenceKey(path)) ?? null
+  return { head, generation }
+}
+
+function internalRecovery(path, deps, fn) {
+  if (!path) return Promise.resolve({ ok: false, reason: 'not a document' })
+  if (!deps.db.atomic) return Promise.resolve({ ok: false, reason: 'unsupported' })
+  return deps.db.atomic(fn)
+}
+
+/** Read only a generation and its ordered chunk lengths, never the bytes. */
+export function recoveryStatus(path, _p, deps) {
+  return internalRecovery(path, deps, async db => {
+    const { head, generation } = await recoveryHead(path, db)
+    return { ok: true, generation, sizes: head?.refs?.map(r => r.size) ?? null }
+  })
+}
+
+async function cancelPending(path, db, pending) {
+  if (!pending) return
+  for (const ref of pending.refs) if (ref.tx === pending.tx) await db.del(refKey(path, ref))
+  await db.del(pendingKey(path))
+}
+
+/** Expected generation is mandatory, even for the initial null generation.
+ * Each part is either { reuse: oldIndex } or { size: byteLength }. Only the
+ * currently committed generation can supply reusable chunks. A new begin
+ * from the same base supersedes a previous staged transfer. */
+export function beginRecovery(path, p, deps) {
+  return internalRecovery(path, deps, async db => {
+    if (!p || !Object.hasOwn(p, 'expected') ||
+      !(p.expected === null || typeof p.expected === 'string') ||
+      !Array.isArray(p.parts) || p.parts.length < 1 || p.parts.length > MAX_RECOVERY_CHUNKS)
+      return { ok: false, reason: 'bad request' }
+    const { head, generation } = await recoveryHead(path, db)
+    if (generation !== p.expected) return { ok: false, reason: 'conflict' }
+    const tx = deps.txid()
+    if (!validTx(tx)) throw Error('invalid host transaction id')
+    const refs = []
+    let size = 0
+    for (let i = 0; i < p.parts.length; i++) {
+      const part = p.parts[i]
+      if (!part || typeof part !== 'object') return { ok: false, reason: 'bad request' }
+      let ref
+      if (Object.hasOwn(part, 'reuse')) {
+        if (Object.hasOwn(part, 'size') || !Number.isInteger(part.reuse) ||
+          part.reuse < 0 || !head?.refs?.[part.reuse]) return { ok: false, reason: 'bad reuse' }
+        ref = head.refs[part.reuse]
+      } else {
+        if (!Number.isInteger(part.size) || part.size < 0 || part.size > CHUNK)
+          return { ok: false, reason: 'bad size' }
+        ref = { tx, i, size: part.size }
+      }
+      refs.push(ref)
+      size += ref.size
+      if (size > MAX_RECOVERY_VALUE) return { ok: false, reason: 'too large' }
+    }
+    await cancelPending(path, db, await db.get(pendingKey(path)))
+    await db.put(pendingKey(path), { tx, expected: generation, refs, size, received: [], at: deps.now() })
+    return { ok: true, tx, size }
+  })
+}
+
+/** Validate payload and exact length once, then store only the changed chunk.
+ * No asset is visible through legacy get until commit. */
+export function stageRecovery(path, p, deps) {
+  return internalRecovery(path, deps, async db => {
+    if (!validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0 || typeof p?.data !== 'string')
+      return { ok: false, reason: 'bad request' }
+    const pending = await db.get(pendingKey(path))
+    if (!pending || pending.tx !== p.tx) return { ok: false, reason: 'gone' }
+    if ((await recoveryHead(path, db)).generation !== pending.expected)
+      return { ok: false, reason: 'conflict' }
+    const ref = pending.refs[p.i]
+    if (!ref || ref.tx !== pending.tx || ref.i !== p.i) return { ok: false, reason: 'bad chunk' }
+    if (p.data.length > Math.ceil(CHUNK / 3) * 4 || p.data.length % 4 ||
+      /[^A-Za-z0-9+/=]/.test(p.data) || /=[^=]|={3}/.test(p.data) ||
+      b64Len(p.data) !== ref.size) return { ok: false, reason: 'bad size' }
+    await db.put(refKey(path, ref), p.data)
+    if (!pending.received.includes(p.i)) pending.received.push(p.i)
+    pending.at = deps.now()
+    await db.put(pendingKey(path), pending)
+    return { ok: true }
+  })
+}
+
+/** CAS and publish the ordered chunk references. Unchanged bytes are neither
+ * read nor written by this transaction. Retire only references not needed by
+ * the new head. A stale or incomplete transfer cannot replace the old head. */
+export function commitRecovery(path, p, deps) {
+  return internalRecovery(path, deps, async db => {
+    if (!validTx(p?.tx)) return { ok: false, reason: 'bad request' }
+    const pending = await db.get(pendingKey(path))
+    if (!pending || pending.tx !== p.tx) return { ok: false, reason: 'gone' }
+    const { head, generation } = await recoveryHead(path, db)
+    if (generation !== pending.expected) return { ok: false, reason: 'conflict' }
+    const received = new Set(pending.received)
+    if (pending.refs.some((r, i) => r.tx === pending.tx && !received.has(i)))
+      return { ok: false, reason: 'incomplete' }
+    const keep = new Set(pending.refs.map(r => refKey(path, r)))
+    await db.put(mKey(path, recoveryName), {
+      tx: pending.tx, generation: pending.tx, refs: pending.refs,
+      n: pending.refs.length, size: pending.size, at: deps.now(),
+    })
+    await db.del(pendingKey(path))
+    if (head?.refs) {
+      for (const key of new Set(head.refs.map(r => refKey(path, r)))) if (!keep.has(key)) await db.del(key)
+    } else if (head) await dropTx(path, recoveryName, head.tx, { ...deps, db })
+    return { ok: true, generation: pending.tx }
+  })
+}
+
+/** Explicit cancel only affects that staged generation. */
+export function abortRecovery(path, p, deps) {
+  return internalRecovery(path, deps, async db => {
+    const pending = await db.get(pendingKey(path))
+    if (!pending || pending.tx !== p?.tx) return { ok: false, reason: 'gone' }
+    await cancelPending(path, db, pending)
+    return { ok: true }
+  })
 }
 
 // ---------------------------------------------------------------- moved files
@@ -270,16 +429,38 @@ export async function recordSaved(path, html, deps) {
 
 /** Move one entry (manifest + chunks) from one partition to another; the old one is deleted. */
 async function moveEntry(from, to, name, deps) {
+  return mutate(deps, d => moveEntryAtomic(from, to, name, d))
+}
+
+async function moveEntryAtomic(from, to, name, deps) {
   const m = await deps.db.get(mKey(from, name))
-  if (!m) return false
+  if (!m || await deps.db.get(mKey(to, name))) return false
+  if (m.refs) {
+    // Move only a complete generation. Deduplicate repeated references.
+    const refs = new Map(m.refs.map(r => [refKey(from, r), r]))
+    for (const key of refs.keys()) if (await deps.db.get(key) == null) return false
+    await clearRecoveryRefs(to, deps.db)
+    for (const [key, ref] of refs) await deps.db.put(refKey(to, ref), await deps.db.get(key))
+    await deps.db.put(mKey(to, name), { ...m, generation: deps.txid(), at: deps.now() })
+    await deps.db.del(mKey(from, name))
+    await clearRecoveryRefs(from, deps.db)
+    await deps.db.put(fenceKey(from), deps.txid())
+    return true
+  }
   for (let i = 0; i < m.n; i++) {
     const c = await deps.db.get(cKey(from, name, m.tx, i))
     if (c == null) return false
   }
   for (let i = 0; i < m.n; i++) await deps.db.put(cKey(to, name, m.tx, i), await deps.db.get(cKey(from, name, m.tx, i)))
-  await deps.db.put(mKey(to, name), { ...m, at: deps.now() })
+  await deps.db.put(mKey(to, name), { ...m, at: deps.now(),
+    ...(name === recoveryName ? { generation: deps.txid() } : {}) })
   await deps.db.del(mKey(from, name))
   await dropTx(from, name, m.tx, deps)
+  if (name === recoveryName) {
+    await clearRecoveryRefs(from, deps.db)
+    await clearRecoveryRefs(to, deps.db)
+    await deps.db.put(fenceKey(from), deps.txid())
+  }
   return true
 }
 
@@ -391,6 +572,17 @@ export async function gc(deps) {
       const m = await deps.db.get(mKey(path, name))
       if (!m || m.tx !== tx) await dropTx(path, name, tx, deps)
     }
+  }
+  // Delta staging is bounded to one transfer per path. Recheck inside the
+  // mutation transaction so a concurrently refreshed transfer is not removed.
+  for (const [key, pending] of await deps.db.range(`q${S}`, `q${S}${END}`)) {
+    if ((pending?.at ?? 0) >= now - STALE_TX_MS) continue
+    const path = key.split(S)[1]
+    await mutate(deps, async d => {
+      const live = await d.db.get(pendingKey(path))
+      if (live && live.tx === pending.tx && live.at < now - STALE_TX_MS)
+        await cancelPending(path, d.db, live)
+    })
   }
   return dropped
 }

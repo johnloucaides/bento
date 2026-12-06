@@ -450,5 +450,110 @@ console.log('\nextension host: atomic recovery transfer and legacy purge')
     'concurrent commit and purge cannot leave committed or staged bytes')
 }
 
+
+console.log('\nextension host: generation-bound reusable recovery chunks')
+{
+  const db = hostStore.idbAdapter(EXPECTED_DB + '-host-delta-test')
+  let clock = Date.now(), seq = 0
+  const deps = { db, now: () => ++clock, txid: () => 'delta-test-' + String(++seq).padStart(8, '0'),
+    gone: async () => 'unknown', fileBlockHash: async () => null }
+  const path = '/docs/delta.bento.html', other = '/docs/other.bento.html'
+  const enc = (v: string) => hostStore.toB64(new TextEncoder().encode(v))
+  const dec = (v: string) => new TextDecoder().decode(hostStore.fromB64(v))
+  const status = () => hostStore.recoveryStatus(path, {}, deps)
+  const begin = (expected, parts) => hostStore.beginRecovery(path, { expected, parts }, deps)
+  const stage = (tx, i, v) => hostStore.stageRecovery(path, { tx, i, data: enc(v) }, deps)
+  const commit = tx => hostStore.commitRecovery(path, { tx }, deps)
+  const read = async (p = path) => {
+    const m = await hostStore.get(p, { name: 'recovery' }, deps)
+    if (!m.found) return null
+    if (m.inline !== undefined) return dec(m.inline)
+    const chunks = []
+    for (let i = 0; i < m.n; i++) {
+      const c = await hostStore.chunk(p, { name: 'recovery', tx: m.tx, i }, deps)
+      if (!c.ok) throw Error('legacy chunk read failed: ' + c.reason)
+      chunks.push(dec(c.data))
+    }
+    return chunks.join('')
+  }
+  const mediaA = 'A'.repeat(1_000_000), mediaB = 'B'.repeat(1_000_000)
+  const initial = await begin(null, [{ size: 4 }, { size: mediaA.length }, { size: mediaB.length }])
+  ok(initial.ok && initial.size === 2_000_004, 'initial full transfer reserves a bounded manifest')
+  ok((await stage(initial.tx, 0, 'meta')).ok, 'metadata staged')
+  ok((await commit(initial.tx)).reason === 'incomplete' && await read() === null, 'partial transfer is invisible')
+  ok((await stage(initial.tx, 1, mediaA)).ok && (await stage(initial.tx, 2, mediaB)).ok, 'initial media staged')
+  const first = await commit(initial.tx)
+  ok(first.ok && await read() === 'meta' + mediaA + mediaB, 'legacy byte reader reconstructs exact initial value')
+  const st = await status()
+  ok(st.generation === first.generation && st.sizes.join() === '4,1000000,1000000', 'status exposes generation and lengths only')
+  let generation = first.generation
+  let refPuts = 0, refReads = 0, refChars = 0
+  const nativePut = IDBObjectStore.prototype.put, nativeGet = IDBObjectStore.prototype.get
+  IDBObjectStore.prototype.put = function(value, key) {
+    if (typeof key === 'string' && key.startsWith('r' + String.fromCharCode(0))) { refPuts++; refChars += value.length }
+    return nativePut.call(this, value, key)
+  }
+  IDBObjectStore.prototype.get = function(key) {
+    if (typeof key === 'string' && key.startsWith('r' + String.fromCharCode(0))) refReads++
+    return nativeGet.call(this, key)
+  }
+  try {
+    for (let i = 0; i < 8; i++) {
+      const next = await begin(generation, [{ size: 4 }, { reuse: 1 }, { reuse: 2 }])
+      if (!next.ok || !(await stage(next.tx, 0, 'edit')).ok) throw Error('delta staging failed')
+      const result = await commit(next.tx)
+      if (!result.ok) throw Error('delta commit failed')
+      generation = result.generation
+    }
+    ok(refPuts === 8 && refChars === 64 && refReads === 0,
+      'eight metadata edits write only eight 4-byte chunks (64 base64 chars), zero reads or writes of unchanged media')
+  } finally { IDBObjectStore.prototype.put = nativePut; IDBObjectStore.prototype.get = nativeGet }
+  ok(await read() === 'edit' + mediaA + mediaB, 'legacy get/chunk still returns complete updated value')
+  ok((await begin(first.generation, [{ size: 1 }])).reason === 'conflict', 'stale expected generation rejected')
+  ok((await begin(generation, [{ reuse: 99 }])).reason === 'bad reuse', 'invalid reuse index rejected')
+  ok((await begin(generation, Array.from({ length: 90 }, () => ({ size: hostStore.CHUNK })))).reason === 'too large',
+    'recovery byte budget enforced')
+  const replacement = await begin(generation, [{ size: 3 }, { reuse: 2 }])
+  ok((await stage(replacement.tx, 0, 'bad!')).reason === 'bad size', 'wrong staged byte length rejected')
+  ok((await stage(replacement.tx, 1, 'x')).reason === 'bad chunk', 'reused chunk cannot be overwritten')
+  ok((await stage(replacement.tx, 0, 'new')).ok, 'replacement metadata staged')
+  const replaced = await commit(replacement.tx)
+  ok(replaced.ok && await read() === 'new' + mediaB, 'replacement and deletion publish coherent value')
+  const prefix = ['r', path, 'recovery', ''].join(String.fromCharCode(0))
+  ok((await db.range(prefix, prefix + '\uffff')).length === 2, 'unreferenced media and obsolete metadata reclaimed')
+  const pending = await begin(replaced.generation, [{ size: 4 }, { reuse: 1 }])
+  await stage(pending.tx, 0, 'wait')
+  ok((await hostStore.abortRecovery(path, { tx: pending.tx }, deps)).ok && await read() === 'new' + mediaB,
+    'abort preserves committed generation')
+  const competing = await begin(replaced.generation, [{ size: 4 }])
+  const newer = await begin(replaced.generation, [{ size: 4 }])
+  ok((await stage(competing.tx, 0, 'late')).reason === 'gone', 'new begin cancels prior staged generation')
+  await stage(newer.tx, 0, 'next')
+  const gone = await hostStore.remove(path, { name: 'recovery' }, deps)
+  ok(gone.ok && await read() === null && (await db.range(prefix, prefix + '\uffff')).length === 0,
+    'legacy deletion purges committed and staged reusable chunks')
+  ok((await commit(newer.tx)).reason === 'gone' && (await begin(replaced.generation, [{ size: 1 }])).reason === 'conflict' &&
+    (await begin(null, [{ size: 1 }])).reason === 'conflict', 'purge generation fence rejects delayed initial and stale writers')
+  const empty = await status()
+  const fresh = await begin(empty.generation, [{ size: 3 }])
+  await stage(fresh.tx, 0, 'abc')
+  ok((await commit(fresh.tx)).ok && await read() === 'abc', 'explicit new generation can recover after deletion')
+  const freshStatus = await status()
+  const cancelled = await begin(freshStatus.generation, [{ size: 3 }])
+  await stage(cancelled.tx, 0, 'old')
+  ok((await hostStore.set(path, { name: 'recovery', data: enc('legacy') }, deps)).ok &&
+    await read() === 'legacy' && (await commit(cancelled.tx)).reason === 'gone',
+    'legacy full replacement retires delta data and cancels pending transfer')
+  ok((await db.range(prefix, prefix + '\uffff')).length === 0, 'legacy full replacement leaves no reusable chunk records')
+  ok((await hostStore.beginRecovery(other, { expected: null, parts: [{ reuse: 0 }] }, deps)).reason === 'bad reuse',
+    'reusable references cannot name a different partition')
+  // Expiry checks inside a transaction, including a transfer without a head.
+  const stale = await hostStore.beginRecovery(other, { expected: null, parts: [{ size: 3 }] }, deps)
+  await hostStore.stageRecovery(other, { tx: stale.tx, i: 0, data: enc('old') }, deps)
+  clock += 2 * 3600 * 1000
+  await hostStore.gc(deps)
+  ok((await hostStore.commitRecovery(other, { tx: stale.tx }, deps)).reason === 'gone', 'expired staged transfer swept')
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

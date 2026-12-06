@@ -116,3 +116,34 @@ Remaining host delta work (do not advertise capability until implemented):
 This prerequisite does not enable host incremental writes or remove the
 current 64 MiB recovery cap. No end-to-end incremental persistence performance
 is claimed.
+
+## Phase 5d.2: generation-bound host chunk reuse
+
+The extension now has internal recoveryStatus/beginRecovery/stageRecovery/
+commitRecovery/abortRecovery functions, not registered in message dispatch.
+Status returns generation and ordered chunk lengths, without media. Begin
+requires the exact committed generation (including the durable empty fence
+left by delete) and a bounded plan of new lengths or old chunk indices.
+Stage stores only new chunks; commit atomically publishes their ordered refs
+and retires unreferenced records. Only the same trusted file-path partition
+can supply reused refs. One pending transfer per path; expiry cancels it.
+Legacy reads reconstruct the ordinary opaque byte value; legacy replacement
+and deletion remove reusable records and pending state. Move implementation
+copies referenced chunks inside the storage transaction and fences the source.
+The experimental limit is 256 MiB and 4096 chunks, with existing legacy limits
+unchanged. Resource/quota and real browser qualification remain required.
+
+Tests use the actual extension IndexedDB adapter with fake IndexedDB: eight
+metadata updates change 32 bytes (64 base64 characters), zero unchanged-media
+record reads/writes, legacy byte reconstruction, bounded plan, replacement,
+abort, concurrent staging cancellation, deletion fencing, partition isolation,
+legacy full replacement and stale staging expiry. This is host-primitive
+qualification, not an editor performance measurement.
+
+Before activation: qualify the move/carry and GC races against delta and legacy
+writes; prevent stale first legacy writes after seal transitions (the old
+protocol cannot distinguish them from a fresh write); negotiate capability and
+connect relay/kernel with bounded transfers, stable chunk layout that avoids
+serializing unchanged media, conflict handling and explicit unsupported vs
+refused semantics. Test actual browser persistence, old clients, and a 141 MB
+initial transfer. Do not expose the delta operations before these gates.
