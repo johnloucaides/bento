@@ -200,3 +200,28 @@ it in a packaged browser rig, including 141 MB transfer, quota/refusal and
 old-shell reads/purge. Resolve independent host seal authorization and
 cross-tab coordination before enabling editor autosave. Version history
 checkpoints still require full JSON and remain a separate optimization.
+
+## Phase 5d.3c: negotiated browser transport (experimental, inactive)
+
+The kernel ExtensionBackend now provides a bounded, validated recovery transport.
+Selection requires the explicit recovery-delta-v1 capability; the ordinary
+store capability, native hosts and MessagePort hosts are not sufficient.
+The extension relay converts only bounded new Uint8Array chunks to base64;
+all recovery operations go through the existing sender-derived path boundary.
+The worker dispatch is fail-closed: production dependencies do not enable the
+experimentalRecovery flag, and no page payload can set it. No production host
+advertises recovery-delta-v1. The existing recovery get/delete and memberkey
+operations remain unchanged.
+
+The webext store rig exercises the real kernel client, actual relay code and
+worker dispatch in a simulated message environment with an explicitly opted-in
+test adapter. It verifies negotiation, default refusal, sender isolation, initial
+and incremental transfer, legacy read/delete, stale generation and bounds.
+The real IndexedDB adapter is exercised separately in test-autosave.ts.
+
+Remaining before activation: host-independent seal authorization and cross-tab
+coordination (including old-shell writes), packaged browser/extension integration
+with real IndexedDB, quota/refusal and initial 141 MB transfer. Integrate the
+negotiated client into autosave with generation-cache invalidation, no fallback
+after ambiguous or refused writes, and a version-history strategy. No actual
+editor recovery improvement is claimed by this phase alone.
