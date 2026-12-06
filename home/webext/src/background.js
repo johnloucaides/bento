@@ -383,7 +383,28 @@ export function ensureCarried(path, deps = docstoreDeps()) {
   return carried.get(path)
 }
 
+// Experimental transport: disabled in production until host-side seal
+// authorization and browser qualification are complete. The test adapter
+// must explicitly opt in; no page payload can enable it.
+const RECOVERY_OPS = Object.freeze({
+  'store.recovery.status': docstore.recoveryStatus,
+  'store.recovery.begin': docstore.beginRecovery,
+  'store.recovery.stage': docstore.stageRecovery,
+  'store.recovery.commit': docstore.commitRecovery,
+  'store.recovery.abort': docstore.abortRecovery,
+})
+
 export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
+  if (Object.hasOwn(RECOVERY_OPS, op)) {
+    if (deps.experimentalRecovery !== true) return { ok: false, reason: 'unsupported' }
+    const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+    if (!path) return { ok: false, reason: 'not a document' }
+    // No page-controlled name or path. Only the existing recovery partition.
+    if (payload?.name !== undefined || payload?.path !== undefined)
+      return { ok: false, reason: 'bad request' }
+    await ensureCarried(path, deps)
+    return RECOVERY_OPS[op](path, payload ?? {}, deps)
+  }
   const fn = STORE_OPS[op]
   if (!fn) return { ok: false, reason: 'unknown op' }
   // Top frame only, here too: the content scripts never run in a sub-frame,
