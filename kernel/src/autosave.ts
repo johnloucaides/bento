@@ -17,7 +17,9 @@
 
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
-import { docStore, getJSON, setJSON } from './docstore.ts'
+import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, type DocStore, type RecoveryTransport } from './docstore.ts'
+import { planRecoveryChunks, type RecoveryChunkBase } from './recovery-chunks.ts'
+import { transferRecoveryChunks } from './recovery-transfer.ts'
 import { isBodySealed, noteStoreRefusal } from './save.ts'
 
 /**
@@ -262,9 +264,66 @@ function capture(doc: KernelDoc): Snapshot {
   return { docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) }
 }
 
+// One acknowledged base for this page's host partition. Never retain encoded
+// asset bytes across checkpoints. A generation probe precedes each transfer;
+// an unknown, changed or mismatched generation forces a complete new plan.
+// No host currently advertises this capability in production.
+let deltaBase: { store: DocStore; base: RecoveryChunkBase } | undefined
+let deltaBusy = false
+let deltaEpoch = 0
+
+function invalidateDelta(): void {
+  deltaBase = undefined
+  deltaEpoch++
+}
+
+async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore, transport: RecoveryTransport): Promise<boolean> {
+  // A single page has only one host recovery partition. Do not allow an older
+  // asynchronous checkpoint to overwrite a newer local capture. The next
+  // normal autosave cycle can retry an overlapping request.
+  if (deltaBusy || isBodySealed()) return false
+  deltaBusy = true
+  const epoch = deltaEpoch
+  const docId = doc.docId
+  const cancelled = () => isBodySealed() || deltaEpoch !== epoch ||
+    docStore() !== store || doc.docId !== docId
+  try {
+    const status = await transport.status()
+    if (cancelled() || !status.ok) { invalidateDelta(); return false }
+    const cached = deltaBase?.store === store ? deltaBase.base : undefined
+    const base = cached?.docId === docId && cached.generation === status.generation &&
+      status.sizes !== null && cached.sizes.length === status.sizes.length &&
+      cached.sizes.every((n, i) => n === status.sizes![i]) ? cached : undefined
+    // Capture at one instant after the probe. Do not await between the
+    // recovery plan and a paired full version snapshot.
+    const at = Date.now()
+    const plan = planRecoveryChunks(doc, at, status.generation, base)
+    if (!plan || cancelled()) { invalidateDelta(); return false }
+    const snap = version ? { docId, at, title: doc.title, json: contentOnly(doc) } : undefined
+    const result = await transferRecoveryChunks(transport, plan, cancelled)
+    if (cancelled() || result.kind !== 'stored') { invalidateDelta(); return false }
+    deltaBase = { store, base: result.base }
+    // As with legacy host writes, never fall back to shared-origin recovery.
+    // Do not write a paired plaintext version after an unacknowledged or sealed
+    // host transfer. Full version history is unchanged on non-delta hosts.
+    await tx(RECOVERY, 'readwrite', s => s.delete(docId))
+    if (cancelled()) { invalidateDelta(); return false }
+    if (snap) await addCapturedVersion(snap)
+    if (cancelled()) { invalidateDelta(); return false }
+    return true
+  } catch {
+    invalidateDelta()
+    return false
+  } finally { deltaBusy = false }
+}
+
 export async function putRecovery(doc: KernelDoc): Promise<boolean> {
-  if (sealedRefusal()) return false
-  if (docStore() && recoveryRefused.has(doc.docId)) return false
+  if (sealedRefusal()) { invalidateDelta(); return false }
+  const store = docStore()
+  if (store && recoveryRefused.has(doc.docId)) return false
+  const transport = negotiatedRecoveryTransport(store)
+  if (store && transport) return checkpointDelta(doc, false, store, transport)
+  invalidateDelta()
   return putCapturedRecovery(capture(doc))
 }
 
@@ -332,6 +391,7 @@ export function recoveryLooksOlder(snap: Snapshot, doc: { modified?: string | nu
 }
 
 export async function clearRecovery(docId: string): Promise<void> {
+  invalidateDelta()
   const ds = docStore()
   if (ds) {
     try {
@@ -396,8 +456,12 @@ export async function addVersion(doc: KernelDoc): Promise<void> {
  * The existing record format, host isolation and independent write outcomes
  * stay unchanged. No cross-edit media cache or separate plaintext database. */
 export async function checkpointRecovery(doc: KernelDoc, version: boolean): Promise<boolean> {
-  if (sealedRefusal()) return false
+  if (sealedRefusal()) { invalidateDelta(); return false }
   if (!version) return putRecovery(doc)
+  const store = docStore()
+  const transport = negotiatedRecoveryTransport(store)
+  if (store && transport) return checkpointDelta(doc, true, store, transport)
+  invalidateDelta()
   const snap = capture(doc)
   const stored = await putCapturedRecovery(snap)
   if (!isBodySealed()) await addCapturedVersion(snap)
