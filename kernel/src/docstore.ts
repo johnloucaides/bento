@@ -24,6 +24,8 @@
 // MessagePort instead: docstoreport.ts.
 
 import { PortBackend, isPortLike } from './docstoreport.ts'
+import type { RecoveryChunkTransport } from './recovery-transfer.ts'
+import { RECOVERY_CHUNK_BYTES, RECOVERY_MAX_BYTES, RECOVERY_MAX_CHUNKS } from './recovery-chunks.ts'
 
 export type DocStoreName = 'recovery' | 'memberkey'
 
@@ -72,7 +74,16 @@ const CH = '__bento_tray__'
 const ID_PREFIX = 'bento-docstore-'
 let seq = 0
 
-type HostResult = { ok?: boolean; reason?: string; bytes?: unknown; names?: unknown } | undefined
+type HostResult = { ok?: boolean; reason?: string; bytes?: unknown; names?: unknown;
+  generation?: unknown; sizes?: unknown; tx?: unknown; size?: unknown } | undefined
+export type RecoveryStatus = { ok: true; generation: string | null; sizes: number[] | null } |
+  { ok: false; reason: string }
+export interface RecoveryTransport extends RecoveryChunkTransport {
+  status(): Promise<RecoveryStatus>
+}
+const hostFailure = (r: HostResult): { ok: false; reason: string } =>
+  ({ ok: false, reason: typeof r?.reason === 'string' ? r.reason : 'timeout' })
+const validGeneration = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v)
 const TIMEOUT = 'timeout'
 
 /** The extension-backed store. One round trip per call; a host that never
@@ -103,6 +114,45 @@ export class ExtensionBackend implements DocStore {
       window.addEventListener('message', onMessage)
       window.postMessage({ [CH]: true, dir: 'req', id, op, payload }, '*')
     })
+  }
+
+  /** Explicitly negotiated experimental recovery transport. Existing callers
+   * still use ordinary get/set/delete. Never infer support from 'store'. */
+  recoveryTransport(): RecoveryTransport {
+    return {
+      status: async () => {
+        const r = await this.ask('store.recovery.status', {}, this.t.small)
+        if (!r?.ok) return hostFailure(r)
+        if (!(r.generation === null || validGeneration(r.generation)) ||
+          !(r.sizes === null || (Array.isArray(r.sizes) && r.sizes.length <= RECOVERY_MAX_CHUNKS &&
+            r.sizes.every(n => Number.isInteger(n) && n >= 0 && n <= RECOVERY_CHUNK_BYTES) &&
+            r.sizes.reduce((a, b) => a + b, 0) <= RECOVERY_MAX_BYTES)))
+          return { ok: false, reason: 'invalid response' }
+        return { ok: true, generation: r.generation, sizes: r.sizes }
+      },
+      begin: async (expected, parts) => {
+        const r = await this.ask('store.recovery.begin', { expected, parts }, this.t.small)
+        if (!r?.ok) return hostFailure(r)
+        if (!validGeneration(r.tx) || typeof r.size !== 'number' || !Number.isInteger(r.size) ||
+          r.size < 0 || r.size > RECOVERY_MAX_BYTES) return { ok: false, reason: 'invalid response' }
+        return { ok: true, tx: r.tx, size: r.size }
+      },
+      stage: async (tx, i, bytes) => {
+        if (bytes.length > RECOVERY_CHUNK_BYTES) return { ok: false, reason: 'chunk too large' }
+        const r = await this.ask('store.recovery.stage', { tx, i, bytes }, this.t.setBase + this.t.setPerChunk)
+        return r?.ok === true ? { ok: true } : hostFailure(r)
+      },
+      commit: async tx => {
+        const r = await this.ask('store.recovery.commit', { tx }, this.t.setBase)
+        if (!r?.ok) return hostFailure(r)
+        return validGeneration(r.generation) && r.generation === tx
+          ? { ok: true, generation: r.generation } : { ok: false, reason: 'invalid response' }
+      },
+      abort: async tx => {
+        const r = await this.ask('store.recovery.abort', { tx }, this.t.small)
+        return r?.ok === true ? { ok: true } : hostFailure(r)
+      },
+    }
   }
 
   async get(name: DocStoreName): Promise<Uint8Array | null> {
@@ -160,6 +210,14 @@ export function docStore(): DocStore | null {
     Array.isArray(host?.ops) && host.ops.includes('store')
   cached = can ? new ExtensionBackend() : null
   return cached
+}
+
+/** No legacy/native/port host is opted in implicitly. Production extension
+ * does not announce this capability yet. Probe status after selection. */
+export function negotiatedRecoveryTransport(store: DocStore | null): RecoveryTransport | null {
+  const host = (globalThis as { __bentoHost?: { ops?: readonly string[] } }).__bentoHost
+  return store instanceof ExtensionBackend && Array.isArray(host?.ops) &&
+    host.ops.includes('recovery-delta-v1') ? store.recoveryTransport() : null
 }
 
 /** Forget the decision above. For rigs that toggle the host between cases. */

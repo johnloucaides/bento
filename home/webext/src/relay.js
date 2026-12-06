@@ -118,6 +118,15 @@ const fromB64 = (b64) => {
 const ask = (op, payload) => chrome.runtime.sendMessage({ op, payload })
 
 async function storeRequest(op, payload) {
+  if (op === 'store.recovery.status') return ask(op, {})
+  if (op === 'store.recovery.begin') return ask(op, { expected: payload?.expected, parts: payload?.parts })
+  if (op === 'store.recovery.stage') {
+    const bytes = payload?.bytes
+    if (!(bytes instanceof Uint8Array)) return { ok: false, reason: 'bytes must be a Uint8Array' }
+    if (bytes.length > STORE_CHUNK) return { ok: false, reason: 'chunk too large' }
+    return ask(op, { tx: payload.tx, i: payload.i, data: toB64(bytes) })
+  }
+  if (op === 'store.recovery.commit' || op === 'store.recovery.abort') return ask(op, { tx: payload?.tx })
   if (op === 'store.set') {
     const bytes = payload?.bytes
     if (!(bytes instanceof Uint8Array)) return { ok: false, reason: 'bytes must be a Uint8Array' }
