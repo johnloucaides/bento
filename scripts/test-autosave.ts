@@ -31,6 +31,7 @@
 
 import 'fake-indexeddb/auto'
 import { configureApp } from '../kernel/src/app.ts'
+import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder } from '../kernel/src/autosave.ts'
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
@@ -169,6 +170,56 @@ ok(after.length === 4, `adding one version gives 4, not 7 — the legacy rows we
   ok(recoveryLooksOlder(snap(123), iso('not a date')) === false, 'an unparseable modified → say nothing')
   ok(recoveryLooksOlder(snap(200), { modified: 100 }) === false && recoveryLooksOlder(snap(100), { modified: 200 }) === true,
     'a numeric modified is compared directly (both-ms path)')
+}
+
+
+console.log('\nasset-delta recovery payload (not yet connected to persistence)')
+{
+  const doc = { docId: 'large-journal', title: 'large deck', collab: { key: 'PRIVATE-KEY' },
+    slides: Array.from({ length: 1487 }, (_, i) => ({ id: 's' + i, html: 'x'.repeat(4000) })),
+    assets: Object.fromEntries(Array.from({ length: 135 }, (_, i) => ['asset-' + i,
+      'data:image/png;base64,' + 'A'.repeat(999_976) + String(i).padStart(4, '0')])),
+  }
+  const initial = recoveryDelta(doc)!
+  const persisted = { ...initial.put }
+  const baseBytes = Object.values(persisted).reduce((n, v) => n + v.length, 0)
+  ok(baseBytes >= 135_000_000, 'baseline contains 135 MB of immutable asset strings')
+  ok(!initial.manifest.metadata.includes('PRIVATE-KEY'), 'no collaboration secrets in recovery metadata')
+  const start = performance.now()
+  let mediaWrites = 0, metadataWrites = 0
+  for (let i = 0; i < 8; i++) {
+    doc.slides[i].html = 'edit ' + i
+    const delta = recoveryDelta(doc, persisted)!
+    mediaWrites += Object.values(delta.put).reduce((n, v) => n + v.length, 0)
+    metadataWrites += delta.manifest.metadata.length
+    ok(delta.remove.length === 0, 'ordinary edit does not remove assets')
+  }
+  console.log('  measured: eight payload plans, ' + mediaWrites + ' asset characters to write, ' +
+    metadataWrites + ' metadata characters, ' + (performance.now() - start).toFixed(1) + ' ms')
+  ok(mediaWrites === 0, 'eight ordinary edits write zero unchanged media in the proposed journal')
+  doc.assets['asset-0'] = 'replacement'
+  delete doc.assets['asset-1']
+  doc.assets['new'] = 'new media'
+  const delta = recoveryDelta(doc, persisted)!
+  ok(Object.keys(delta.put).join() === 'asset-0,new' && delta.remove.join() === 'asset-1', 'only additions, replacements and deletions are written')
+  for (const key of delta.remove) delete persisted[key]
+  Object.assign(persisted, delta.put)
+  const restored = materializeRecovery(delta.manifest, persisted)
+  const { collab: _collab, ...expected } = doc
+  ok(restored !== null && JSON.stringify(JSON.parse(restored)) === JSON.stringify(expected), 'restoration reconstructs full content without collaboration secrets')
+  ok(materializeRecovery(delta.manifest, {}) === null, 'missing asset generation is rejected')
+  ok(materializeRecovery(delta.manifest, { ...persisted, extra: 'unexpected' }) === null, 'extra asset generation is rejected')
+  ok(materializeRecovery({ ...delta.manifest, docId: 'wrong' }, persisted) === null, 'wrong document identity is rejected')
+  ok(materializeRecovery({ ...delta.manifest, metadata: '{' }, persisted) === null, 'corrupt metadata is rejected')
+  const absent = recoveryDelta({ docId: 'a', title: 'absent' })!
+  const empty = recoveryDelta({ docId: 'b', title: 'empty', assets: {} } as any)!
+  ok(!Object.hasOwn(JSON.parse(materializeRecovery(absent.manifest, {})!), 'assets'), 'absent asset field stays absent')
+  ok(Object.hasOwn(JSON.parse(materializeRecovery(empty.manifest, {})!), 'assets'), 'empty asset dictionary stays present')
+  ok(recoveryDelta({ docId: 'c', title: 'unsupported', assets: { bad: 1 } } as any) === null, 'unsupported asset shape falls back to full snapshot')
+  const hostile = JSON.parse('{"docId":"d","title":"keys","assets":{"__proto__":"asset","constructor":"another"}}')
+  const safe = recoveryDelta(hostile)!
+  ok(Object.hasOwn(safe.put, '__proto__') && JSON.parse(materializeRecovery(safe.manifest, safe.put)!).assets.__proto__ === 'asset',
+    'special asset keys stay own data, not prototype setters')
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
