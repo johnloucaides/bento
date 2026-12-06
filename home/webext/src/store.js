@@ -121,24 +121,47 @@ export async function chunk(path, p, deps) {
   return c == null ? { ok: false, reason: 'missing chunk' } : { ok: true, data: c }
 }
 
+/** The production adapter groups each mutation in one IndexedDB transaction.
+ * In-memory legacy rigs may omit atomic; new recovery operations require it. */
+function mutate(deps, fn) {
+  return deps.db.atomic ? deps.db.atomic(db => fn({ ...deps, db })) : fn(deps)
+}
+
 /** One chunk of a transfer. Nothing is visible until `commit`. */
 export async function put(path, p, deps) {
+  return mutate(deps, d => putChunk(path, p, d))
+}
+
+async function putChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0 || typeof p?.data !== 'string') return { ok: false, reason: 'bad request' }
   if (b64Len(p.data) > CHUNK) return { ok: false, reason: 'chunk too large' }
   if (p.i * CHUNK >= MAX_VALUE) return { ok: false, reason: 'too large' }
-  await deps.db.put(cKey(path, p.name, p.tx, p.i), p.data)
-  // `start` (first chunk) orders transfers for commit; `at` (latest chunk) is for the stale sweep
+  // A later chunk must belong to an existing transfer. In particular a
+  // delete of recovery cancels every staged transfer, not just its head.
   const tk = `t${S}${path}${S}${p.name}${S}${p.tx}`
   const t = await deps.db.get(tk)
+  if (!t && p.i !== 0) return { ok: false, reason: 'gone' }
+  await deps.db.put(cKey(path, p.name, p.tx, p.i), p.data)
+  // `start` (first chunk) orders transfers; `at` is for the stale sweep.
   await deps.db.put(tk, { start: t?.start ?? deps.now(), at: deps.now() })
   return { ok: true }
 }
 
 /** Make a transfer the value of `name`: every chunk present, then one manifest write. */
 export async function commit(path, p, deps) {
+  return mutate(deps, d => commitChunks(path, p, d))
+}
+
+async function commitChunks(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.n) || p.n < 1) return { ok: false, reason: 'bad request' }
+  // Refuse unbounded iteration and commits of cancelled/never-started
+  // transfers. Old relay clients still send the same put/commit messages.
+  if (p.n > Math.ceil(MAX_VALUE / CHUNK)) return { ok: false, reason: 'too large' }
+  const tk = `t${S}${path}${S}${p.name}${S}${p.tx}`
+  const transfer = await deps.db.get(tk)
+  if (!transfer) return { ok: false, reason: 'incomplete' }
   let size = 0
   for (let i = 0; i < p.n; i++) {
     const c = await deps.db.get(cKey(path, p.name, p.tx, i))
@@ -150,13 +173,13 @@ export async function commit(path, p, deps) {
   // A LATE transfer — one that began before the value now committed, e.g. a
   // write the page gave up waiting for and has since sent again — must not
   // replace the newer value. Refused, and its chunks dropped; the newer one stands.
-  const begun = (await deps.db.get(`t${S}${path}${S}${p.name}${S}${p.tx}`))?.start
+  const begun = transfer.start
   if (old && old.tx !== p.tx && begun != null && (old.at ?? 0) > begun) {
     await dropTx(path, p.name, p.tx, deps)
     return { ok: false, reason: 'superseded' }
   }
   await deps.db.put(mKey(path, p.name), { tx: p.tx, n: p.n, size, at: deps.now() })
-  await deps.db.del(`t${S}${path}${S}${p.name}${S}${p.tx}`)
+  await deps.db.del(tk)
   if (old && old.tx !== p.tx) await dropTx(path, p.name, old.tx, deps)
   return { ok: true }
 }
@@ -167,8 +190,10 @@ export async function set(path, p, deps) {
   if (!validName(p?.name) || typeof p?.data !== 'string') return { ok: false, reason: 'bad request' }
   if (b64Len(p.data) > CHUNK) return { ok: false, reason: 'chunk too large' }
   const tx = deps.txid()
-  const r = await put(path, { name: p.name, tx, i: 0, data: p.data }, deps)
-  return r.ok ? commit(path, { name: p.name, tx, n: 1 }, deps) : r
+  return mutate(deps, async d => {
+    const r = await putChunk(path, { name: p.name, tx, i: 0, data: p.data }, d)
+    return r.ok ? commitChunks(path, { name: p.name, tx, n: 1 }, d) : r
+  })
 }
 
 export async function list(path, p, deps) {
@@ -183,10 +208,18 @@ export async function list(path, p, deps) {
 export async function remove(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name)) return { ok: false, reason: 'bad name' }
-  const m = await deps.db.get(mKey(path, p.name))
-  await deps.db.del(mKey(path, p.name))
-  if (m) await dropTx(path, p.name, m.tx, deps)
-  return { ok: true }
+  return mutate(deps, async d => {
+    const name = p.name
+    await d.db.del(mKey(path, name))
+    // Delete all committed, staged and orphan chunks for this exact name,
+    // even if no manifest exists. Key-only scans avoid reading large media.
+    for (const kind of ['c', 't']) {
+      const lo = `${kind}${S}${path}${S}${name}${S}`
+      if (d.db.deleteRange) await d.db.deleteRange(lo, `${lo}${END}`)
+      else for (const [k] of await d.db.range(lo, `${lo}${END}`)) await d.db.del(k)
+    }
+    return { ok: true }
+  })
 }
 
 async function dropTx(path, name, tx, deps) {
@@ -376,11 +409,49 @@ export function idbAdapter(dbName = 'bento-docstore') {
     return new Promise((res, rej) => {
       const t = d.transaction('kv', mode)
       const out = fn(t.objectStore('kv'))
-      t.oncomplete = () => res(out?.result ?? out?.value)
-      t.onerror = () => rej(t.error)
+      t.oncomplete = () => { const v = out?.result ?? out?.value; d.close(); res(v) }
+      t.onerror = t.onabort = () => { d.close(); rej(t.error ?? Error('transaction aborted')) }
+    })
+  }
+  // One readwrite transaction for a host mutation. Callback may await
+  // only this transaction's own requests, never external work. Success is
+  // reported at transaction completion, not at a request's success.
+  const atomic = async fn => {
+    const d = await open()
+    return new Promise((res, rej) => {
+      let t
+      try { t = d.transaction('kv', 'readwrite') }
+      catch (err) { d.close(); rej(err); return }
+      const s = t.objectStore('kv')
+      const request = r => new Promise((yes, no) => {
+        r.onsuccess = () => yes(r.result ?? null)
+        r.onerror = () => no(r.error)
+      })
+      const range = (lo, hi) => new Promise((yes, no) => {
+        const out = []
+        const r = s.openCursor(IDBKeyRange.bound(lo, hi))
+        r.onsuccess = () => { const c = r.result; if (c) { out.push([c.key, c.value]); c.continue() } else yes(out) }
+        r.onerror = () => no(r.error)
+      })
+      const db = {
+        get: k => request(s.get(k)),
+        put: (k, v) => request(s.put(v, k)),
+        del: k => request(s.delete(k)),
+        range,
+        deleteRange: (lo, hi) => request(s.delete(IDBKeyRange.bound(lo, hi))),
+      }
+      let result, failure
+      t.oncomplete = () => { d.close(); res(result) }
+      t.onabort = () => { d.close(); rej(failure ?? t.error ?? Error('transaction aborted')) }
+      t.onerror = () => { /* request error aborts; acknowledge only on completion */ }
+      Promise.resolve().then(() => fn(db)).then(v => { result = v }, err => {
+        failure = err
+        try { t.abort() } catch { d.close(); rej(err) }
+      })
     })
   }
   return {
+    atomic,
     get: (k) => tx('readonly', (s) => s.get(k)).then((v) => v ?? null),
     put: (k, v) => tx('readwrite', (s) => { s.put(v, k) }),
     del: (k) => tx('readwrite', (s) => { s.delete(k) }),
@@ -389,8 +460,8 @@ export function idbAdapter(dbName = 'bento-docstore') {
       return new Promise((res, rej) => {
         const out = []
         const req = d.transaction('kv', 'readonly').objectStore('kv').openCursor(IDBKeyRange.bound(lo, hi))
-        req.onsuccess = () => { const c = req.result; if (c) { out.push([c.key, c.value]); c.continue() } else res(out) }
-        req.onerror = () => rej(req.error)
+        req.onsuccess = () => { const c = req.result; if (c) { out.push([c.key, c.value]); c.continue() } else { d.close(); res(out) } }
+        req.onerror = () => { d.close(); rej(req.error) }
       })
     },
   }
