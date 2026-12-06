@@ -5,6 +5,7 @@
 
 import { emptySlide, newDoc, defaultText } from '../slides/src/model.ts'
 import { Store } from '../slides/src/store.ts'
+import { ThumbnailChanges } from '../slides/src/editor/thumbchanges.ts'
 
 let checks = 0
 let failures = 0
@@ -238,6 +239,54 @@ console.log('\nasset-sharing undo checkpoints')
   store.redo()
   ok(store.slide.id === 'replacement' && store.doc.assets?.next === 'new asset', 'redo of document replacement restores replacement media')
   ok(store.doc.docId === liveId && store.doc.collab === liveCollab, 'redo retains live identity and credentials')
+}
+
+
+console.log('\nincremental thumbnail invalidation on 1,487 slides')
+{
+  const store = makeStore(Array.from({ length: 1487 }, (_, i) => 's' + i))
+  const doc = store.doc
+  doc.slides.forEach((s, i) => s.elements.push(defaultText({ id: 't' + i, html: '<p>original</p>' })))
+  doc.assets = { picture: 'data:image/png;base64,' + 'A'.repeat(100_000) }
+  const tracker = new ThumbnailChanges()
+  const scan = () => tracker.scan(doc, 180, false)
+  tracker.reset(doc, 180, false)
+  ok(scan().dirty.length === 0, 'unchanged 1487-slide deck regenerates zero previews')
+  doc.slides[471].elements[0].x += 5
+  const one = scan()
+  ok(!one.rebuild && one.dirty.join() === '471', 'ordinary edit invalidates exactly 1 of 1487 thumbnails')
+  console.log('  render count: baseline 1487, candidate ' + one.dirty.length)
+  doc.slides[1].elements[0].y += 4
+  doc.slides[900].elements[0].x += 10
+  ok(scan().dirty.join() === '1,900', 'in-place edits on other slides are detected')
+  doc.slides[471].notes = 'notes only'
+  ok(scan().dirty.length === 0, 'notes-only change leaves visual previews intact')
+  doc.assets.picture = 'data:image/png;base64,' + 'B'.repeat(100_000)
+  ok(scan().dirty.length === 1487, 'replacing shared asset invalidates all dependent previews conservatively')
+  delete doc.assets.picture
+  ok(scan().dirty.length === 1487, 'deleting shared asset invalidates previews')
+  doc.theme.fontFamily = 'serif'
+  ok(scan().dirty.length === 1487, 'theme change invalidates previews')
+  doc.title = 'changed title'
+  ok(scan().dirty.length === 1487, 'document fields invalidate previews')
+  ok(tracker.scan(doc, 200, false).dirty.length === 1487, 'width change invalidates previews')
+  ok(tracker.scan(doc, 200, true).dirty.length === 1487, 'offline mode change invalidates previews')
+  tracker.reset(doc, 180, false)
+  doc.slides[5].hidden = true
+  ok(scan().rebuild, 'visibility/numbering change rebuilds index-bound sidebar controls')
+  tracker.reset(doc, 180, false)
+  const moved = doc.slides.pop()!
+  doc.slides.unshift(moved)
+  ok(scan().rebuild, 'reordering rebuilds sidebar controls even with same slide count')
+  tracker.reset(doc, 180, false)
+  doc.slides[0].elements = [defaultText({ html: '<p>{{time}}</p>' })]
+  ok(scan().dirty.join() === '0', 'dynamic clock field change detected')
+  ok(scan().dirty.join() === '0', 'clock fields retain refresh-on-edit semantics')
+  doc.slides[0].elements = [defaultText({ html: '<p>' + 'a'.repeat(5000) + '</p>' })]
+  scan()
+  doc.slides[0].elements = [defaultText({ id: doc.slides[0].elements[0].id, html: '<p>' + 'b'.repeat(5000) + '</p>' })]
+  ok(scan().dirty.join() === '0', 'large inline strings are compared without including bytes in JSON fingerprint')
+  ok(scan().dirty.length === 0, 'unchanged large inline value does not trigger redraw')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

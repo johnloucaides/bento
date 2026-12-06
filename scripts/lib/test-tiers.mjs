@@ -62,6 +62,7 @@ export const ENTRIES = [
   { rig: 'test-check.mjs', tier: 'fast', why: 'the planner, tiers, cache and sweep gate, against a scratch repository' },
 
   // ---- the headless loads: one browser boot per app, when its shell is built
+  { rig: 'test-slides-sidebar-click-browser.mjs', tier: 'fast', why: 'slide-sidebar navigation and incremental thumbnail DOM identity regression; catches unnecessary whole-deck redraws in the packaged shell' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
   { rig: 'test-dash-gate-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for dash: boots behind its gate (2 s)' },

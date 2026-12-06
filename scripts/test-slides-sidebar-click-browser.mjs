@@ -145,6 +145,26 @@ try {
     const g = cur ? await geom(cur) : null
     ok(!!g && g.top >= g.visTop - 1 && g.bottom <= g.visBottom + 1, `after paging to ${cur} from the keyboard, its thumb is in view (${g ? `${g.top}–${g.bottom} within ${g.visTop}–${g.visBottom}` : 'no thumb'})`)
   }
+
+  console.log('\nordinary slide edit preserves unrelated thumbnail DOM')
+  {
+    await setUp('s01', 0)
+    const target = p.locator('.ed-stage-scale [data-el-id="t-s01"]').first()
+    await target.click()
+    await p.waitForFunction(() => window.bento.selection.includes('t-s01'))
+    const x = await p.evaluate(() => {
+      window.__thumbsBefore = [...document.querySelectorAll('.ed-sidebar .bento-thumb-surface')]
+      return window.bento.doc.slides[0].elements[0].x
+    })
+    await p.keyboard.press('ArrowRight')
+    await p.waitForFunction(x => window.bento.doc.slides[0].elements[0].x !== x, x)
+    await p.waitForFunction(() => document.querySelector('.ed-sidebar .bento-thumb-surface') !== window.__thumbsBefore[0])
+    const changed = await p.evaluate(() => {
+      const now = [...document.querySelectorAll('.ed-sidebar .bento-thumb-surface')]
+      return now.map((node, i) => node === window.__thumbsBefore[i] ? -1 : i).filter(i => i >= 0)
+    })
+    ok(changed.join() === '0', `one real canvas edit replaces only its thumbnail (changed: ${changed.join()})`)
+  }
   ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
 } finally {
   await browser.close()
