@@ -252,3 +252,32 @@ commits; it does not remove browser-origin snapshots or already delivered
 plaintext. No unseal mechanism is introduced here, and the test-only signal
 is not independent proof of the file's encryption state. Browser and quota
 qualification and editor cache integration remain outstanding.
+
+## Phase 5d.3e: negotiated autosave integration (inactive in production)
+
+The shared autosave entry points now select the incremental checkpoint path
+only if the existing host explicitly advertises recovery-delta-v1. One page
+holds one acknowledged base, scoped to the host object, document identity,
+generation and chunk lengths. The client probes before each checkpoint;
+unchanged media is reused only on an exact match. An overlap is declined until
+the next autosave cycle. Conflicts, refusal, timeout, clear, seal observation
+and host changes invalidate the cache; no fallback after a negotiated failure.
+The regular unsupported-host path remains unchanged. Capture occurs at one
+instant after the host probe; paired version snapshots retain full JSON but
+match the same captured revision and are written only after acknowledged delta
+recovery. No new persistent browser-origin copy is introduced.
+
+The autosave rig exercises this exact checkpoint entry point with a negotiated
+test host backed by the actual extension adapter (fake IndexedDB). It checks
+initial and metadata-only transfer, legacy recovery, paired versions, conflict
+and ambiguous-commit invalidation, refusal, overlap, clear during probe and
+absence of fallback writes. The feature remains disabled by the production
+worker and absent capability announcement.
+
+Before production activation: complete acknowledged seal/unseal authorization
+and stale-tab coordination, including frozen and external shell writers;
+qualify actual browser messaging/IndexedDB and quota with the 141 MB fixture;
+review browser-origin version protection and recovery purge races. A local
+cancel predicate alone cannot protect an already in-flight host commit. The
+new path still encodes all metadata and full version JSON when due. The
+standalone/no-host path still writes full recovery snapshots.
