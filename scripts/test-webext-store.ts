@@ -377,6 +377,14 @@ console.log('\n— experimental recovery transport: kernel, relay, worker')
     const deleted = await transport.status()
     ok(deleted.ok && deleted.generation !== second.base.generation && deleted.sizes === null, 'purge exposes a new empty generation')
     ok((await bg.storeOp('store.recovery.status', B, {}, d)).generation === null, 'other file partition does not see the generation')
+    ok((await bg.storeOp('store.recovery.seal', A, { sealed: true }, ordinary)).reason === 'unsupported',
+      'production worker refuses experimental seal operation')
+    ok((await bg.storeOp('store.recovery.seal', A, { sealed: true }, d)).ok, 'opted-in host latches seal')
+    ok((await transport.status()).ok === false && (await client.set('recovery', new Uint8Array([1]))) === 'refused',
+      'kernel legacy and delta paths both honor host seal')
+    ok((await bg.storeOp('store.recovery.seal', A, { sealed: false }, d)).reason === 'bad request',
+      'unsealed announcement cannot remove host protection')
+
   } finally {
     if (savedWindow === undefined) delete globals.window; else globals.window = savedWindow
     if (savedHost === undefined) delete globals.__bentoHost; else globals.__bentoHost = savedHost

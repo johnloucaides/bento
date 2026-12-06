@@ -119,6 +119,7 @@ const ask = (op, payload) => chrome.runtime.sendMessage({ op, payload })
 
 async function storeRequest(op, payload) {
   if (op === 'store.recovery.status') return ask(op, {})
+  if (op === 'store.recovery.seal') return ask(op, { sealed: payload?.sealed })
   if (op === 'store.recovery.begin') return ask(op, { expected: payload?.expected, parts: payload?.parts })
   if (op === 'store.recovery.stage') {
     const bytes = payload?.bytes

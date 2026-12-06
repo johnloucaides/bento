@@ -87,6 +87,8 @@ export const MAX_RECOVERY_VALUE = 256 * 1024 * 1024
 const MAX_RECOVERY_CHUNKS = 4096
 const recoveryName = 'recovery'
 const fenceKey = path => `f${S}${path}${S}${recoveryName}`
+const sealKey = path => `s${S}${path}${S}${recoveryName}`
+const recoverySealed = async (path, db) => (await db.get(sealKey(path))) != null
 const pendingKey = path => `q${S}${path}${S}${recoveryName}`
 const refKey = (path, ref) => `r${S}${path}${S}${recoveryName}${S}${ref.tx}${S}${String(ref.i).padStart(6, '0')}`
 const refPrefix = path => `r${S}${path}${S}${recoveryName}${S}`
@@ -115,6 +117,7 @@ export async function get(path, p, deps) {
 async function readHead(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name)) return { ok: false, reason: 'bad name' }
+  if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: true, found: false }
   const m = await deps.db.get(mKey(path, p.name))
   if (!m) return { ok: true, found: false }
   if (m.n === 1) {
@@ -132,6 +135,7 @@ export async function chunk(path, p, deps) {
 async function readChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0) return { ok: false, reason: 'bad request' }
+  if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   const m = await deps.db.get(mKey(path, p.name))
   if (!m || m.tx !== p.tx || p.i >= m.n) return { ok: false, reason: 'gone' } // replaced mid-read: the caller starts over
   const c = await deps.db.get(m.refs ? refKey(path, m.refs[p.i]) : cKey(path, p.name, p.tx, p.i))
@@ -152,6 +156,7 @@ export async function put(path, p, deps) {
 async function putChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0 || typeof p?.data !== 'string') return { ok: false, reason: 'bad request' }
+  if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   if (b64Len(p.data) > CHUNK) return { ok: false, reason: 'chunk too large' }
   if (p.i * CHUNK >= MAX_VALUE) return { ok: false, reason: 'too large' }
   // A later chunk must belong to an existing transfer. In particular a
@@ -173,6 +178,7 @@ export async function commit(path, p, deps) {
 async function commitChunks(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.n) || p.n < 1) return { ok: false, reason: 'bad request' }
+  if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   // Refuse unbounded iteration and commits of cancelled/never-started
   // transfers. Old relay clients still send the same put/commit messages.
   if (p.n > Math.ceil(MAX_VALUE / CHUNK)) return { ok: false, reason: 'too large' }
@@ -288,6 +294,7 @@ function internalRecovery(path, deps, fn) {
 /** Read only a generation and its ordered chunk lengths, never the bytes. */
 export function recoveryStatus(path, _p, deps) {
   return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
     const { head, generation } = await recoveryHead(path, db)
     return { ok: true, generation, sizes: head?.refs?.map(r => r.size) ?? null }
   })
@@ -305,6 +312,7 @@ async function cancelPending(path, db, pending) {
  * from the same base supersedes a previous staged transfer. */
 export function beginRecovery(path, p, deps) {
   return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
     if (!p || !Object.hasOwn(p, 'expected') ||
       !(p.expected === null || typeof p.expected === 'string') ||
       !Array.isArray(p.parts) || p.parts.length < 1 || p.parts.length > MAX_RECOVERY_CHUNKS)
@@ -342,6 +350,7 @@ export function beginRecovery(path, p, deps) {
  * No asset is visible through legacy get until commit. */
 export function stageRecovery(path, p, deps) {
   return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
     if (!validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0 || typeof p?.data !== 'string')
       return { ok: false, reason: 'bad request' }
     const pending = await db.get(pendingKey(path))
@@ -366,6 +375,7 @@ export function stageRecovery(path, p, deps) {
  * the new head. A stale or incomplete transfer cannot replace the old head. */
 export function commitRecovery(path, p, deps) {
   return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
     if (!validTx(p?.tx)) return { ok: false, reason: 'bad request' }
     const pending = await db.get(pendingKey(path))
     if (!pending || pending.tx !== p.tx) return { ok: false, reason: 'gone' }
@@ -393,6 +403,19 @@ export function abortRecovery(path, p, deps) {
     const pending = await db.get(pendingKey(path))
     if (!pending || pending.tx !== p?.tx) return { ok: false, reason: 'gone' }
     await cancelPending(path, db, pending)
+    return { ok: true }
+  })
+}
+
+/** Monotonic host-side seal latch. A page may only ask its own host to
+ * become more restrictive; it cannot clear the latch with an unsealed
+ * announcement. Purge and latch commit atomically. A fresh trusted unseal
+ * authorization protocol is intentionally not implemented yet. */
+export function sealRecovery(path, p, deps) {
+  if (p?.sealed !== true) return Promise.resolve({ ok: false, reason: 'bad request' })
+  return internalRecovery(path, deps, async db => {
+    await db.put(sealKey(path), { at: deps.now() })
+    await removeEntry(path, recoveryName, { ...deps, db })
     return { ok: true }
   })
 }
@@ -496,7 +519,8 @@ export async function carry(path, deps) {
     const current = await d.db.get(mKey(old, recoveryName))
     const source = await d.db.get(hKey(old))
     const own = await d.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)
-    if (own.length || await d.db.get(fenceKey(path)) || await d.db.get(pendingKey(path)))
+    if (own.length || await recoverySealed(path, d.db) || await recoverySealed(old, d.db) ||
+      await d.db.get(fenceKey(path)) || await d.db.get(pendingKey(path)))
       return { carried: null, why: 'has its own' }
     if (!current || !source || source.hash !== candidate.record.hash ||
       source.at !== candidate.record.at || current.tx !== candidate.rec.tx ||

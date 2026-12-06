@@ -225,3 +225,30 @@ with real IndexedDB, quota/refusal and initial 141 MB transfer. Integrate the
 negotiated client into autosave with generation-cache invalidation, no fallback
 after ambiguous or refused writes, and a version-history strategy. No actual
 editor recovery improvement is claimed by this phase alone.
+
+## Phase 5d.3d: durable host seal latch (experimental, inactive)
+
+The host has a content-free, per-path monotonic seal latch, committed in the
+same IndexedDB transaction as purging recovery manifests, committed chunks,
+staged chunks, orphaned reusable records, and transfer markers. Once latched,
+legacy get/chunk/put/commit/set and delta status/begin/stage/commit refuse
+recovery access; member keys and other paths are unaffected. Delete and GC
+cannot remove the latch. Carry checks both source and destination latches.
+An experimental worker/relay seal operation accepts only sealed:true and
+cannot be enabled by page payload. The production worker remains disabled;
+no capability is advertised and no editor calls it. A true announcement
+restricts only the sender's trusted path. False announcements cannot unlock.
+
+Tests cover the actual IndexedDB adapter with fake IndexedDB, concurrent
+commit and seal, late first legacy chunk and commit, single-message legacy
+write, restart, deletion and GC persistence, partition isolation and the
+experimental worker dispatch. Transfer client distinguishes sealed refusal.
+
+Activation is still blocked on a reliable, acknowledged seal transition
+before writes/encryption UI completion, trusted file evidence including files
+sealed by frozen shells or outside the host, and a trusted unseal policy that
+cannot be cleared by a stale tab. A latch protects host data only after it
+commits; it does not remove browser-origin snapshots or already delivered
+plaintext. No unseal mechanism is introduced here, and the test-only signal
+is not independent proof of the file's encryption state. Browser and quota
+qualification and editor cache integration remain outstanding.
