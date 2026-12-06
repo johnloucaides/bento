@@ -61,6 +61,17 @@ try {
   await p.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-sidebar .ed-thumb'), null, { timeout: 20000 })
   await p.waitForTimeout(800)
 
+  // Verify the rendered numbers independently of the implementation's loop.
+  const labels = await p.evaluate(() => Object.fromEntries(
+    [...document.querySelectorAll('.ed-sidebar .ed-thumb')].map(row => [
+      window.bento.doc.slides[Number(row.dataset.index)].id,
+      row.querySelector('.ed-thumb-num').textContent,
+    ])))
+  ok(labels.s01 === '1' && labels.s04 === '—' && labels.s05 === '4' &&
+    labels.s06 === '5' && labels.s07 === '6' && labels.s11 === '—' &&
+    labels.s12 === '10' && labels.s15 === '13',
+    'sidebar numbers skip hidden and state slides and continue correctly')
+
   const idx = (id) => slides.findIndex((s) => s.id === id)
   const geom = (id) => p.evaluate((i) => {
     const sb = document.querySelector('.ed-sidebar'), sr = sb.getBoundingClientRect()
