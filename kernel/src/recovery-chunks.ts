@@ -47,7 +47,8 @@ export function planRecoveryChunks(
     ![Object.prototype, null].includes(Object.getPrototypeOf(assets)) ||
     Object.values(assets).some(v => typeof v !== 'string')
   )) return null
-  const previous = base?.docId === doc.docId && base.generation === expected ? base : undefined
+  const docId = doc.docId
+  const previous = base?.docId === docId && base.generation === expected ? base : undefined
   const parts: Part[] = []
   const sizes: number[] = []
   const fresh = new Map<number, Uint8Array>()
@@ -107,6 +108,6 @@ export function planRecoveryChunks(
     }
     if (!append('"}')) return null
   } catch { return null }
-  return { docId: doc.docId, expected, parts, sizes, fresh,
-    accept: generation => ({ docId: doc.docId, generation, assets: next, sizes: [...sizes] }) }
+  return { docId, expected, parts, sizes, fresh,
+    accept: generation => ({ docId, generation, assets: next, sizes: [...sizes] }) }
 }
