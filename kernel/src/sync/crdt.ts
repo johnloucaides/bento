@@ -596,6 +596,10 @@ export interface ApplyResult {
 
 const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
 
+// The shadow shares immutable primitive leaves. Avoid encoding equal strings
+// (especially data URIs); fall back to the original JSON comparison otherwise.
+const sameJSON = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b)
+
 /**
  * The engine, shape-injected. Not exported as the app-facing name — see
  * `SyncState` below.
@@ -846,7 +850,7 @@ export class SyncEngine {
         const ba = (b[k] ?? {}) as Record<string, unknown>
         const aa = (a[k] ?? {}) as Record<string, unknown>
         for (const ak of new Set([...Object.keys(ba), ...Object.keys(aa)])) {
-          if (JSON.stringify(ba[ak]) === JSON.stringify(aa[ak])) continue
+          if (sameJSON(ba[ak], aa[ak])) continue
           // An asset too big to ride in an op is skipped here and travels as a
           // blob instead: the session uploads it and publishes a reference
           // under `blobs.<key>`, which IS small enough. Deletions still sync
@@ -857,7 +861,7 @@ export class SyncEngine {
         }
         continue
       }
-      if (JSON.stringify(b[k]) === JSON.stringify(a[k])) continue
+      if (sameJSON(b[k], a[k])) continue
       const o = push<SetOp>({ ...this.stamp(), op: 'set', k, v: clone(a[k]) })
       this.regs[`${DOC_NODE} ${k}`] = [o.l, o.a]
     }
@@ -916,7 +920,7 @@ export class SyncEngine {
       const ap = sl as unknown as Record<string, unknown>
       for (const k of new Set([...Object.keys(bp), ...Object.keys(ap)])) {
         if (k === this.S.children || k === 'id') continue
-        if (JSON.stringify(bp[k]) === JSON.stringify(ap[k])) continue
+        if (sameJSON(bp[k], ap[k])) continue
         // Text on a PARENT gets the same token RGA as text on a child. An app
         // whose text lives one level up (bento/type: a block IS the paragraph)
         // would otherwise get a last-writer-wins register here, and two people
@@ -966,7 +970,7 @@ export class SyncEngine {
         const ap = el as unknown as Record<string, unknown>
         for (const k of new Set([...Object.keys(bp), ...Object.keys(ap)])) {
           if (k === 'id') continue
-          if (JSON.stringify(bp[k]) === JSON.stringify(ap[k])) continue
+          if (sameJSON(bp[k], ap[k])) continue
           if (k === this.S.text && opts.text && typeof bp[this.S.text] === 'string' && typeof ap[this.S.text] === 'string') {
             const t = this.diffText(id, bp[this.S.text] as string, ap[this.S.text] as string)
             if (t) {
