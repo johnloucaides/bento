@@ -33,7 +33,7 @@ import 'fake-indexeddb/auto'
 import { configureApp } from '../kernel/src/app.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
-import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder } from '../kernel/src/autosave.ts'
+import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery } from '../kernel/src/autosave.ts'
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
 const EXPECTED_DB = `${APP}-autosave`
@@ -344,6 +344,58 @@ console.log('\natomic recovery journal storage (experimental, separate database)
   ok((await read()).kind === 'empty', 'purge removes orphan assets')
   db.close()
   peer.close()
+}
+
+
+console.log('\ncompatible recovery checkpoint: capture once and acknowledge commit')
+{
+  const doc = { docId: 'paired-recovery', title: 'first revision', assets: { large: 'A'.repeat(2_000_000) },
+    collab: { key: 'NEVER-STORE-THIS' } }
+  const original = JSON.stringify
+  const nativePut = IDBObjectStore.prototype.put
+  let captured = 0
+  JSON.stringify = ((value: unknown, ...args: unknown[]) => {
+    if (value && typeof value === 'object' && (value as any).docId === doc.docId && (value as any).assets) captured++
+    return Reflect.apply(original, JSON, [value, ...args])
+  }) as typeof JSON.stringify
+  IDBObjectStore.prototype.put = function(value, key) {
+    const req = nativePut.call(this, value, key)
+    if (this.name === 'recovery' && value.docId === doc.docId) {
+      // An edit after recovery capture must not leak into its paired version.
+      doc.title = 'later edit'
+      doc.assets.large = 'later asset'
+    }
+    return req
+  }
+  try {
+    ok(await checkpointRecovery(doc, true), 'combined checkpoint commits recovery')
+    ok(captured === 1, 'recovery and version capture JSON exactly once')
+  } finally {
+    JSON.stringify = original
+    IDBObjectStore.prototype.put = nativePut
+  }
+  const snap = await getRecovery(doc.docId)
+  const versions = await listVersions(doc.docId)
+  ok(!!snap && versions.length === 1 && snap.json === versions[0].json, 'both legacy-format records contain the exact same captured revision')
+  ok(!!snap && JSON.parse(snap.json).title === 'first revision' &&
+    JSON.parse(snap.json).assets.large.length === 2_000_000 && !snap.json.includes('NEVER-STORE-THIS'),
+    'paired snapshot excludes secrets and preserves captured media')
+  ok(await checkpointRecovery(doc, false), 'recovery-only checkpoint succeeds')
+  ok((await listVersions(doc.docId)).length === 1, 'recovery-only checkpoint adds no version')
+  const before = await getRecovery(doc.docId)
+  IDBObjectStore.prototype.put = function(value, key) {
+    const req = nativePut.call(this, value, key)
+    if (this.name === 'recovery' && value.docId === doc.docId) {
+      const tx = this.transaction
+      req.addEventListener('success', () => tx.abort(), { once: true })
+    }
+    return req
+  }
+  try {
+    doc.title = 'aborted write'
+    ok(!(await putRecovery(doc)), 'request success followed by abort does not report backed up')
+  } finally { IDBObjectStore.prototype.put = nativePut }
+  ok((await getRecovery(doc.docId))?.json === before?.json, 'aborted recovery preserves the previous complete snapshot')
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)

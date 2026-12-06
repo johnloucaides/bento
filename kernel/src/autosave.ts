@@ -196,9 +196,17 @@ function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) 
     return new Promise<T | null>((resolve) => {
       let t: IDBTransaction
       try { t = db.transaction(store, mode) } catch { resolve(null); return }
-      const req = fn(t.objectStore(store))
-      req.onsuccess = () => resolve(req.result as T)
+      let req: IDBRequest<T>
+      try { req = fn(t.objectStore(store)) } catch {
+        try { t.abort() } catch { /* already inactive */ }
+        resolve(null); return
+      }
+      let value: T | null = null
+      req.onsuccess = () => { value = req.result as T }
       req.onerror = () => resolve(null)
+      // A successful request can still roll back with its transaction.
+      t.oncomplete = () => resolve(value)
+      t.onabort = t.onerror = () => resolve(null)
     })
   })
 }
@@ -250,9 +258,18 @@ export function onRecoveryOff(fn: (docId: string, reason: string) => void): () =
   return () => { recoveryOffListeners.delete(fn) }
 }
 
+function capture(doc: KernelDoc): Snapshot {
+  return { docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) }
+}
+
 export async function putRecovery(doc: KernelDoc): Promise<boolean> {
   if (sealedRefusal()) return false
-  const snap: Snapshot = { docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) }
+  if (docStore() && recoveryRefused.has(doc.docId)) return false
+  return putCapturedRecovery(capture(doc))
+}
+
+async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
+  if (isBodySealed()) return false
   // Under a host with a per-document store (docstore.ts), the recovery copy
   // lives THERE — out of the storage origin every local file shares — and any
   // copy this origin still holds is removed. While that host is present the
@@ -261,21 +278,24 @@ export async function putRecovery(doc: KernelDoc): Promise<boolean> {
   // refuses (too large) turns recovery off for the document, said once.
   const ds = docStore()
   if (ds) {
-    if (recoveryRefused.has(doc.docId)) return false
+    if (recoveryRefused.has(snap.docId)) return false
     const out = await setJSON(ds, 'recovery', snap)
     if (out === 'stored') {
-      void tx(RECOVERY, 'readwrite', (s) => s.delete(doc.docId))
+      void tx(RECOVERY, 'readwrite', (s) => s.delete(snap.docId))
       return true
     }
     if (out === 'refused') {
-      recoveryRefused.add(doc.docId)
+      recoveryRefused.add(snap.docId)
       const reason = 'the extension declined to keep a recovery copy of this document'
       console.info('[bento] crash recovery is off for this document:', reason)
-      for (const fn of recoveryOffListeners) { try { fn(doc.docId, reason) } catch { /* a listener's problem */ } }
+      for (const fn of recoveryOffListeners) { try { fn(snap.docId, reason) } catch { /* a listener's problem */ } }
     }
     return false
   }
-  const key = await tx(RECOVERY, 'readwrite', (s) => s.put(snap))
+  const key = await tx(RECOVERY, 'readwrite', (s) => {
+    if (isBodySealed()) throw Error('body sealed before recovery write')
+    return s.put(snap)
+  })
   return key != null
 }
 
@@ -368,10 +388,31 @@ async function purgeLegacy(docId: string, store: typeof RECOVERY | typeof VERSIO
 
 export async function addVersion(doc: KernelDoc): Promise<void> {
   if (sealedRefusal()) return
-  await tx(VERSIONS, 'readwrite', (s) =>
-    s.add({ docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) } as Snapshot))
+  await addCapturedVersion(capture(doc))
+}
+
+/** Capture recovery and the periodic/manual version at one instant, rather
+ * than encoding all embedded assets twice (or capturing a later edit).
+ * The existing record format, host isolation and independent write outcomes
+ * stay unchanged. No cross-edit media cache or separate plaintext database. */
+export async function checkpointRecovery(doc: KernelDoc, version: boolean): Promise<boolean> {
+  if (sealedRefusal()) return false
+  if (!version) return putRecovery(doc)
+  const snap = capture(doc)
+  const stored = await putCapturedRecovery(snap)
+  if (!isBodySealed()) await addCapturedVersion(snap)
+  return stored
+}
+
+async function addCapturedVersion(snap: Snapshot): Promise<void> {
+  if (isBodySealed()) return
+  const key = await tx(VERSIONS, 'readwrite', (s) => {
+    if (isBodySealed()) throw Error('body sealed before version write')
+    return s.add(snap)
+  })
+  if (key == null || isBodySealed()) return
   // prune to the newest MAX_VERSIONS for this doc
-  const all = await versionsOf(doc.docId)
+  const all = await versionsOf(snap.docId)
   if (all.length > MAX_VERSIONS) {
     const doomed = all.slice(MAX_VERSIONS)
     await Promise.all(doomed.map((v) => tx(VERSIONS, 'readwrite', (s) => s.delete(v.id!))))
