@@ -224,7 +224,8 @@ export async function remove(path, p, deps) {
 
 async function dropTx(path, name, tx, deps) {
   const lo = cPrefix(path, name, tx)
-  for (const [k] of await deps.db.range(`${lo}${S}`, `${lo}${S}${END}`)) await deps.db.del(k)
+  if (deps.db.deleteRange) await deps.db.deleteRange(`${lo}${S}`, `${lo}${S}${END}`)
+  else for (const [k] of await deps.db.range(`${lo}${S}`, `${lo}${S}${END}`)) await deps.db.del(k)
   await deps.db.del(`t${S}${path}${S}${name}${S}${tx}`)
 }
 
