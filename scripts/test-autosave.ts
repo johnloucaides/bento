@@ -555,5 +555,91 @@ console.log('\nextension host: generation-bound reusable recovery chunks')
   ok((await hostStore.commitRecovery(other, { tx: stale.tx }, deps)).reason === 'gone', 'expired staged transfer swept')
 }
 
+
+console.log('\nextension host: carry and GC lifecycle races')
+{
+  const db = hostStore.idbAdapter(EXPECTED_DB + '-host-lifecycle-test')
+  const DAY = 86400000
+  let clock = Date.now(), seq = 0
+  const old = '/docs/old.bento.html', moved = '/docs/moved.bento.html'
+  const sep = String.fromCharCode(0)
+  const key = (...parts) => parts.join(sep)
+  const enc = (v: string) => hostStore.toB64(new TextEncoder().encode(v))
+  const dec = (v: string) => new TextDecoder().decode(hostStore.fromB64(v))
+  const deps = { db, now: () => clock, txid: () => 'lifecycle-' + String(++seq).padStart(8, '0'),
+    gone: async (p: string) => p === old ? 'gone' : 'unknown',
+    fileBlockHash: async (_p: string) => 'file-hash' }
+  const status = p => hostStore.recoveryStatus(p, {}, deps)
+  const update = async (p, expected, text) => {
+    const b = await hostStore.beginRecovery(p, { expected, parts: [{ size: text.length }] }, deps)
+    if (!b.ok) throw Error('begin failed: ' + b.reason)
+    if (!(await hostStore.stageRecovery(p, { tx: b.tx, i: 0, data: enc(text) }, deps)).ok) throw Error('stage failed')
+    const c = await hostStore.commitRecovery(p, { tx: b.tx }, deps)
+    if (!c.ok) throw Error('commit failed')
+    return c.generation
+  }
+  const read = async p => {
+    const h = await hostStore.get(p, { name: 'recovery' }, deps)
+    return h.found ? dec(h.inline) : null
+  }
+  await db.put(key('h', old), { hash: 'file-hash', at: clock })
+  const first = await update(old, null, 'old revision')
+  // Change the source during the asynchronous grant probe. The originally
+  // chosen generation must not authorize carrying a different generation.
+  let refreshed
+  const race = await hostStore.carry(moved, { ...deps, gone: async p => {
+    if (p === old) { clock++; refreshed = await update(old, first, 'new revision'); return 'gone' }
+    return 'unknown'
+  } })
+  ok(!race.carried && await read(old) === 'new revision' && await read(moved) === null,
+    'carry refuses a source generation changed during grant probe')
+  const staged = await hostStore.beginRecovery(old, { expected: refreshed, parts: [{ size: 4 }] }, deps)
+  await hostStore.stageRecovery(old, { tx: staged.tx, i: 0, data: enc('wait') }, deps)
+  const carried = await hostStore.carry(moved, deps)
+  ok(carried.carried === old && await read(moved) === 'new revision' && await read(old) === null,
+    'committed reusable recovery follows the moved file once')
+  ok((await hostStore.commitRecovery(old, { tx: staged.tx }, deps)).reason === 'gone' &&
+    (await hostStore.beginRecovery(old, { expected: refreshed, parts: [{ size: 1 }] }, deps)).reason === 'conflict',
+    'move cancels source staging and fences stale source writes')
+  ok((await db.range(key('r', old, 'recovery', ''), key('r', old, 'recovery', '') + '\uffff')).length === 0 &&
+    await db.get(key('h', old)) === null, 'move leaves no old reusable plaintext or provenance')
+  ok(!(await hostStore.carry('/docs/second.bento.html', deps)).carried, 'same source cannot carry twice')
+  // A destination purge during the grant check must not be undone by carry.
+  const source2 = '/docs/source2.bento.html', target2 = '/docs/target2.bento.html'
+  await db.put(key('h', source2), { hash: 'file-hash-2', at: clock })
+  await update(source2, null, 'private')
+  const purgedRace = await hostStore.carry(target2, { ...deps, fileBlockHash: async () => 'file-hash-2',
+    gone: async p => { if (p === source2) { await hostStore.remove(target2, { name: 'recovery' }, deps); return 'gone' } return 'unknown' } })
+  ok(!purgedRace.carried && await read(target2) === null && await read(source2) === 'private',
+    'carry cannot repopulate a destination purged during selection')
+  // Refresh an aged gone-file candidate during GC's grant probe.
+  const gpath = '/docs/gc.bento.html'
+  const g = await update(gpath, null, 'before gc')
+  clock += 10 * DAY
+  const sweep = await hostStore.gc({ ...deps, gone: async p => {
+    if (p === gpath) { await update(gpath, g, 'refreshed during gc'); return 'gone' }
+    return 'unknown'
+  } })
+  ok(!sweep.some(x => x.path === gpath) && await read(gpath) === 'refreshed during gc',
+    'GC preserves refreshed recovery')
+  // Orphans are key-scanned, not decoded/read; live and staged refs survive.
+  const current = await status(gpath)
+  const stage = await hostStore.beginRecovery(gpath, { expected: current.generation, parts: [{ size: 4 }] }, deps)
+  await hostStore.stageRecovery(gpath, { tx: stage.tx, i: 0, data: enc('next') }, deps)
+  const orphan = key('r', gpath, 'recovery', 'orphan-0000', '000000')
+  await db.put(orphan, enc('orphan'))
+  const nativeGet = IDBObjectStore.prototype.get
+  let reads = 0
+  IDBObjectStore.prototype.get = function(k) {
+    if (typeof k === 'string' && k.startsWith('r' + sep)) reads++
+    return nativeGet.call(this, k)
+  }
+  try { await hostStore.gc({ ...deps, gone: async () => 'unknown' }) }
+  finally { IDBObjectStore.prototype.get = nativeGet }
+  ok(reads === 0 && await db.get(orphan) === null, 'GC removes orphan reusable chunks without reading media values')
+  ok((await hostStore.commitRecovery(gpath, { tx: stage.tx }, deps)).ok && await read(gpath) === 'next',
+    'GC preserves live staging')
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
