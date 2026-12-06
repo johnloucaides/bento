@@ -392,6 +392,7 @@ const RECOVERY_OPS = Object.freeze({
   'store.recovery.stage': docstore.stageRecovery,
   'store.recovery.commit': docstore.commitRecovery,
   'store.recovery.abort': docstore.abortRecovery,
+  'store.recovery.seal': docstore.sealRecovery,
 })
 
 export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
