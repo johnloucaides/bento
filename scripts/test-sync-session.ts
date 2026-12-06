@@ -963,7 +963,14 @@ H('large-deck ordinary flush does not serialize or decode unchanged asset bytes'
     }
     return Reflect.apply(originalStringify, JSON, [value, ...rest]);
   }) as typeof JSON.stringify;
-  globalThis.atob = (value: string) => { decodedBytes += value.length; return originalAtob(value); };
+  // Count only the fixture's media payloads, not short key/proof base64
+  // decoded by unrelated asynchronous presence and credential minting.
+  let replacementDecodes = 0;
+  globalThis.atob = (value: string) => {
+    if (value.length >= 999_980) decodedBytes += value.length;
+    if (value.length === 1_000_000 && value.startsWith('BBBB')) replacementDecodes++;
+    return originalAtob(value);
+  };
   const start = performance.now();
   try {
     for (let i = 0; i < 8; i++) {
@@ -982,7 +989,7 @@ H('large-deck ordinary flush does not serialize or decode unchanged asset bytes'
     st.doc.assets!['asset-0'] = 'data:image/png;base64,' + 'B'.repeat(1_000_000);
     ss.flush();
     await settle();
-    ok(decodedBytes === 1_000_000, 'replacement validates only its new bytes once');
+    ok(decodedBytes === 1_000_000 && replacementDecodes === 1, `replacement validates only its new bytes once (media characters ${decodedBytes}, replacement decodes ${replacementDecodes})`);
     ok(st.doc.assets!['asset-0'] !== old, 'replacement remains in the live asset map');
     const shadow = (ss as unknown as { shadow: typeof doc }).shadow;
     ok(shadow.assets !== st.doc.assets && shadow.slides !== st.doc.slides, 'shadow containers are detached');
