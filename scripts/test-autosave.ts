@@ -30,13 +30,14 @@
 // second run neither duplicates the timeline nor resurrects deleted rows.
 
 import 'fake-indexeddb/auto'
+import { ExtensionBackend, resetDocStoreForTest, type RecoveryTransport } from '../kernel/src/docstore.ts'
 import { planRecoveryChunks, RECOVERY_CHUNK_BYTES } from '../kernel/src/recovery-chunks.ts'
 import { transferRecoveryChunks, type RecoveryChunkTransport } from '../kernel/src/recovery-transfer.ts'
 import * as hostStore from '../home/webext/src/store.js'
 import { configureApp } from '../kernel/src/app.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
-import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery } from '../kernel/src/autosave.ts'
+import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery, clearRecovery } from '../kernel/src/autosave.ts'
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
 const EXPECTED_DB = `${APP}-autosave`
@@ -813,6 +814,121 @@ console.log('\nextension host: durable recovery seal latch')
     'seal survives adapter restart, legacy delete and GC')
   ok((await hostStore.get(path, { name: 'memberkey' }, deps)).found &&
     (await hostStore.get(other, { name: 'recovery' }, deps)).found, 'seal leaves member key and other file recovery intact')
+}
+
+
+console.log('\nnegotiated autosave checkpoint integration')
+{
+  const db = hostStore.idbAdapter(EXPECTED_DB + '-autosave-integration-test')
+  const path = '/docs/auto.bento.html'
+  let seq = 0
+  const deps = { db, now: () => Date.now(), txid: () => 'autosave-int-' + String(++seq).padStart(8, '0') }
+  let sent = 0, legacyWrites = 0, probes = 0
+  let fail: string | null = null
+  let pause: Promise<void> | undefined
+  const transport: RecoveryTransport = {
+    status: async () => { probes++; if (pause) await pause
+      if (fail === 'status') throw Error('unanswered')
+      return hostStore.recoveryStatus(path, {}, deps) },
+    begin: (expected, parts) => fail === 'conflict' ? Promise.resolve({ ok: false, reason: 'conflict' }) :
+      hostStore.beginRecovery(path, { expected, parts }, deps),
+    stage: (tx, i, bytes) => { sent += bytes.length
+      return hostStore.stageRecovery(path, { tx, i, data: hostStore.toB64(bytes) }, deps) },
+    commit: async tx => {
+      if (fail === 'refused') return { ok: false, reason: 'quota' }
+      const r = await hostStore.commitRecovery(path, { tx }, deps)
+      if (fail === 'timeout') throw Error('reply lost after commit')
+      return r
+    },
+    abort: tx => hostStore.abortRecovery(path, { tx }, deps),
+  }
+  class TestHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+    async set() { legacyWrites++; return 'refused' as const }
+    async get(name: 'recovery' | 'memberkey') {
+      const h = await hostStore.get(path, { name }, deps)
+      if (!h.found) return null
+      if (h.inline !== undefined) return hostStore.fromB64(h.inline)
+      const all = new Uint8Array(h.size)
+      let at = 0
+      for (let i = 0; i < h.n; i++) {
+        const c = await hostStore.chunk(path, { name, tx: h.tx, i }, deps)
+        if (!c.ok) throw Error('missing chunk')
+        const bytes = hostStore.fromB64(c.data)
+        all.set(bytes, at); at += bytes.length
+      }
+      return all
+    }
+    async delete(name: 'recovery' | 'memberkey') { return (await hostStore.remove(path, { name }, deps)).ok }
+  }
+  const globals = globalThis as any
+  const previousHost = globals.__bentoHost
+  const host = new TestHost()
+  resetDocStoreForTest(host)
+  globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+  const doc = { docId: 'auto-delta-fixture', title: 'initial', assets: { media: 'A'.repeat(2_000_000) },
+    collab: { key: 'private' } }
+  try {
+    ok(await putRecovery(doc) && sent > 2_000_000, 'negotiated autosave commits full initial recovery')
+    sent = 0
+    doc.title = 'edit'
+    ok(await putRecovery(doc) && sent < 1000, 'ordinary autosave uses cached generation and transfers metadata only')
+    const snap = await getRecovery(doc.docId)
+    ok(!!snap && JSON.parse(snap.json).title === 'edit' && !snap.json.includes('private'), 'legacy reader sees updated snapshot without secrets')
+    sent = 0
+    doc.title = 'paired'
+    ok(await checkpointRecovery(doc, true) && sent < 1000, 'paired checkpoint keeps incremental host recovery')
+    const version = (await listVersions(doc.docId))[0]
+    const recovered = await getRecovery(doc.docId)
+    ok(!!version && !!recovered && version.at === recovered.at &&
+      JSON.stringify(JSON.parse(version.json)) === JSON.stringify(JSON.parse(recovered.json)), 'paired version matches committed recovery revision')
+    fail = 'conflict'
+    ok(!(await putRecovery(doc)), 'conflict is not acknowledged')
+    fail = null
+    sent = 0
+    ok(await putRecovery(doc) && sent > 2_000_000, 'conflict invalidates cached chunk references')
+    fail = 'timeout'
+    ok(!(await putRecovery(doc)), 'lost commit reply is not reported as saved')
+    fail = null
+    sent = 0
+    ok(await putRecovery(doc) && sent > 2_000_000, 'unknown commit outcome forces full fresh plan')
+    fail = 'refused'
+    const count = (await listVersions(doc.docId)).length
+    ok(!(await checkpointRecovery(doc, true)) && (await listVersions(doc.docId)).length === count,
+      'refusal does not write a paired plaintext version')
+    fail = null
+    let resume!: () => void
+    pause = new Promise<void>(r => { resume = r })
+    const pending = putRecovery(doc)
+    ok(!(await putRecovery(doc)), 'overlapping checkpoint cannot supersede local in-flight transfer')
+    await clearRecovery(doc.docId)
+    resume()
+    pause = undefined
+    ok(!(await pending) && !(await hostStore.get(path, { name: 'recovery' }, deps)).found,
+      'clear invalidates checkpoint awaiting host probe')
+    sent = 0
+    ok(await putRecovery(doc) && sent > 2_000_000, 'checkpoint after clear starts from full plan')
+    fail = 'status'
+    ok(!(await putRecovery(doc)), 'failed status does not write recovery')
+    fail = null
+    ok(legacyWrites === 0 && probes >= 9, 'negotiated failures never fall back to legacy transfer')
+    const local = await new Promise<any>((res, rej) => {
+      const openReq = indexedDB.open(EXPECTED_DB, 1)
+      openReq.onsuccess = () => {
+        const d = openReq.result
+        const t = d.transaction('recovery', 'readonly')
+        const req = t.objectStore('recovery').get(doc.docId)
+        req.onsuccess = () => res(req.result)
+        req.onerror = () => rej(req.error)
+        t.oncomplete = () => d.close()
+      }
+      openReq.onerror = () => rej(openReq.error)
+    })
+    ok(local === undefined, 'negotiated failures never fall back to shared-origin recovery')
+  } finally {
+    resetDocStoreForTest(null)
+    if (previousHost === undefined) delete globals.__bentoHost; else globals.__bentoHost = previousHost
+  }
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
