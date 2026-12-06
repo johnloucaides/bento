@@ -15,7 +15,7 @@ import { THEME_CHOICES, setTheme, themeChoice } from '../../../kernel/src/theme.
 import type { InPlaceOutcome } from '../update'
 import { APP_VERSION, applyUpdate, applyUpdateInPlace, autoCheckEnabled, canUpdateInPlace, checkForUpdates, compareVersions, offlineEnabled, sandboxed, setAutoCheck, setOffline } from '../update'
 import { CHART_PRESETS } from '../charts'
-import { cssColor, renderSlide, renderThumbnail } from '../render'
+import { cssColor, renderSlide, renderThumbnail, thumbnailFrame } from '../render'
 import { ThumbnailChanges } from './thumbchanges'
 import { openExportImagesDialog } from './exportimages'
 import { adoptComponents, components, detach, mainsLost, makeComponent, promoteCopy, resetOverrides } from '../components'
@@ -209,6 +209,7 @@ export class Editor {
   private openedAs?: string
   private thumbTimer = 0
   private readonly thumbChanges = new ThumbnailChanges()
+  private thumbObserver?: IntersectionObserver
   /** The slide the list last scrolled into view (highlightSidebar). */
   private thumbRevealed = -1
   private presenting = false
@@ -421,6 +422,8 @@ export class Editor {
     // with its DOM. build() runs again on every language switch, and each run
     // used to add another resize listener, another ResizeObserver and eight
     // outside-press listeners that kept the old bar alive and re-fitted it.
+    this.thumbObserver?.disconnect()
+    this.thumbObserver = undefined
     this.buildScope.abort()
     this.buildScope = new AbortController()
     for (const o of this.buildObservers) o.disconnect()
@@ -2154,13 +2157,15 @@ export class Editor {
 
   // --- sidebar -----------------------------------------------------------------
 
-  private makeThumb(slide: import('../model').Slide, i: number, isState: boolean): HTMLElement {
+  private makeThumb(slide: Slide, i: number, page: number, parentIndex: number, eager: boolean): HTMLElement {
+    const isState = !!slide.stateOf
     const item = div('ed-thumb')
     item.dataset.index = String(i)
+    item.dataset.slideId = slide.id
     item.draggable = !isState
     const num = div('ed-thumb-num')
     if (isState) {
-      const parentIdx = this.store.doc.slides.findIndex((s) => s.id === slide.stateOf)
+      const parentIdx = parentIndex
       num.textContent = slide.name ?? `⤷ ${parentIdx + 1}`
       num.title = t('Variant of slide {n} — opens when a linked element is clicked while presenting', { n: parentIdx + 1 })
     } else if (slide.hidden) {
@@ -2169,21 +2174,21 @@ export class Editor {
       // alone; with office-suite numbering it keeps one, struck through — the
       // same affordance PowerPoint uses. Either way it must be obvious at a
       // glance, because a slide you forgot you hid is found mid-presentation.
-      num.textContent = paginates(slide, this.store.doc) ? String(this.linearNumber(i)) : '—'
+      num.textContent = paginates(slide, this.store.doc) ? String(page) : '—'
       num.title = t('Hidden — skipped while presenting and left out of PDF export')
     } else if (slide.unnumbered) {
       // In the walk but not counted: the audience's page field shows the
       // previous slide's number on it, so that is what the sidebar shows too,
       // dimmed, with the marker that says why it is not the next number.
-      num.textContent = `${this.linearNumber(i)}·`
+      num.textContent = `${page}·`
       num.classList.add('ed-num-unnumbered')
       num.title = t('Unnumbered — in the show, continues the previous page number')
     } else {
-      num.textContent = String(this.linearNumber(i))
+      num.textContent = String(page)
     }
     // thumb width tracks the (resizable) sidebar; states render smaller
-    const base = Math.max(96, this.panelW.left - 52)
-    const surface = renderThumbnail(slide, this.store.doc, isState ? Math.round(base * 0.84) : base)
+    const w = this.thumbWidth(slide)
+    const surface = eager ? renderThumbnail(slide, this.store.doc, w) : thumbnailFrame(this.store.doc, w)
     if (slide.comments?.some((c) => !c.resolved)) {
       const badge = div('ed-thumb-cmt')
       badge.title = t('Open comments: {n}', { n: slide.comments.filter((c) => !c.resolved).length })
@@ -2214,9 +2219,39 @@ export class Editor {
     return item
   }
 
-  /** 1-based position among non-state slides (what the audience counts). */
-  private linearNumber(i: number): number {
-    return this.store.doc.slides.slice(0, i + 1).filter((s) => paginates(s, this.store.doc)).length
+  private thumbWidth(slide: Slide): number {
+    const base = Math.max(96, this.panelW.left - 52)
+    return slide.stateOf ? Math.round(base * 0.84) : base
+  }
+
+  /** Window expensive slide DOM, not the rows. Rows keep their exact geometry
+   * and native click/drag targets; scrolling a thumbnail away releases its
+   * media elements, and coming back renders the latest live slide. Small
+   * decks and browsers without IntersectionObserver retain eager rendering. */
+  private observeThumbs() {
+    const observer = new IntersectionObserver(entries => {
+      if (this.thumbObserver !== observer) return // an old sidebar was replaced
+      const near = (entry: IntersectionObserverEntry) =>
+        entry.isIntersecting && entry.boundingClientRect.height > 0 &&
+        this.sidebar.clientHeight > 0 && this.sidebar.clientWidth > 0
+      const update = (entry: IntersectionObserverEntry, mount: boolean) => {
+        const item = entry.target as HTMLElement
+        if (!this.thumbs.contains(item)) return
+        const slide = this.store.doc.slides[Number(item.dataset.index)]
+        if (!slide || slide.id !== item.dataset.slideId) return
+        const surface = item.querySelector<HTMLElement>('.bento-thumb-surface')
+        if (!surface || Boolean(surface.childElementCount) === mount) return
+        // Keep the source's drag image intact until the browser finishes drag.
+        if (!mount && item.classList.contains('dragging')) return
+        const w = this.thumbWidth(slide)
+        surface.replaceWith(mount ? renderThumbnail(slide, this.store.doc, w) : thumbnailFrame(this.store.doc, w))
+      }
+      // Release old previews before allocating the new viewport's previews.
+      for (const entry of entries) if (!near(entry)) update(entry, false)
+      for (const entry of entries) if (near(entry)) update(entry, true)
+    }, { root: this.sidebar, rootMargin: '320px 0px' })
+    this.thumbObserver = observer
+    this.thumbs.querySelectorAll('.ed-thumb').forEach(item => observer.observe(item))
   }
 
   /** Slides | Layers, in the same tab look as the inspector's. */
@@ -2249,12 +2284,19 @@ export class Editor {
     // States sit in doc order right after their parent and render nested —
     // smaller, indented, dimmed — so the structure reads at a glance.
     const scroll = this.sidebar.scrollTop
+    this.thumbObserver?.disconnect()
+    this.thumbObserver = undefined
     this.thumbs.innerHTML = ''
     const slides = this.store.doc.slides
+    const eager = slides.length <= 64 || typeof IntersectionObserver === 'undefined'
+    // Compute numbering once, not a prefix scan per row (quadratic on large decks).
+    const indices = new Map(slides.map((slide, i) => [slide.id, i]))
+    let page = 0
     slides.forEach((slide, i) => {
+      if (paginates(slide, this.store.doc)) page++
       // hover gap = insert here; never between a parent and its states
       if (!slide.stateOf) this.thumbs.appendChild(this.insertGap(i))
-      const item = this.makeThumb(slide, i, !!slide.stateOf)
+      const item = this.makeThumb(slide, i, page, indices.get(slide.stateOf ?? '') ?? -1, eager)
       if (slide.stateOf) item.classList.add('ed-thumb-state')
       if (slide.hidden) item.classList.add('ed-thumb-hidden')
       this.thumbs.appendChild(item)
@@ -2267,6 +2309,7 @@ export class Editor {
     this.sidebar.scrollTop = scroll
     this.highlightSidebar()
     this.thumbChanges.reset(this.store.doc, Math.max(96, this.panelW.left - 52), offlineEnabled())
+    if (!eager) this.observeThumbs()
   }
 
   // --- layouts ---------------------------------------------------------------
@@ -2407,7 +2450,13 @@ export class Editor {
       ev.dataTransfer!.effectAllowed = 'move'
       item.classList.add('dragging')
     })
-    item.addEventListener('dragend', () => { item.classList.remove('dragging'); this.dragFrom = null; this.showDropLine(null) })
+    item.addEventListener('dragend', () => {
+      item.classList.remove('dragging'); this.dragFrom = null; this.showDropLine(null)
+      if (this.thumbObserver && this.thumbs.contains(item)) {
+        this.thumbObserver.unobserve(item)
+        this.thumbObserver.observe(item)
+      }
+    })
   }
 
   /** The slides being dragged in the list (dataTransfer is unreadable during
@@ -2516,8 +2565,19 @@ export class Editor {
         const slide = this.store.doc.slides[index]
         if (!slide) return
         if (dirty.has(index)) {
-          const w = slide.stateOf ? Math.round(base * 0.84) : base
-          item.querySelector('.bento-thumb-surface')?.replaceWith(renderThumbnail(slide, this.store.doc, w))
+          const w = this.thumbWidth(slide)
+          const surface = item.querySelector<HTMLElement>('.bento-thumb-surface')
+          if (surface?.childElementCount) {
+            surface.replaceWith(renderThumbnail(slide, this.store.doc, w))
+          } else if (surface) {
+            // Size changes must reach every row; content changes must not
+            // instantiate an off-screen preview. The observer uses live data.
+            const h = `${this.store.doc.size.height * (w / this.store.doc.size.width)}px`
+            if (surface.style.width !== `${w}px` || surface.style.height !== h) {
+              surface.style.width = `${w}px`
+              surface.style.height = h
+            }
+          }
         }
         // comment badge tracks doc-level changes too (comments emit 'doc')
         const open = slide.comments?.some((c) => !c.resolved)
