@@ -309,5 +309,79 @@ console.log('\n— the relay: bytes in, bytes out, chunked above CHUNK')
   ok(manifest.content_scripts.filter((cs: any) => cs.js.join() !== 'src/tripwire-observe.js').every((cs: any) => cs.all_frames === false || cs.all_frames === undefined), 'content scripts that bridge the store stay top-frame only')
 }
 
+
+console.log('\n— experimental recovery transport: kernel, relay, worker')
+{
+  const { ExtensionBackend, negotiatedRecoveryTransport } = await import('../kernel/src/docstore.ts')
+  const { planRecoveryChunks } = await import('../kernel/src/recovery-chunks.ts')
+  const { transferRecoveryChunks } = await import('../kernel/src/recovery-transfer.ts')
+  // The production IndexedDB transaction adapter is exercised separately in
+  // test-autosave.ts. This rig verifies the actual message routing and codec.
+  const mem = memory()
+  const d = deps(Object.assign(mem, { atomic: async fn => fn(mem) }), { experimentalRecovery: true })
+  const ordinary = deps()
+  ok((await bg.storeOp('store.recovery.status', A, {}, ordinary)).reason === 'unsupported',
+    'production-default worker refuses experimental operations')
+  ok((await bg.storeOp('store.recovery.status', { ...A, frameId: 1 }, {}, d)).reason === 'not a document',
+    'experimental worker refuses subframes')
+  ok((await bg.storeOp('store.recovery.status', A, { path: B.url }, d)).reason === 'bad request',
+    'experimental worker refuses caller-chosen paths')
+  ok((await bg.storeOp('store.recovery.status', A, { name: 'memberkey' }, d)).reason === 'bad request',
+    'experimental worker refuses caller-chosen store names')
+  const listeners = new Set<any>()
+  const win: any = {
+    addEventListener: (_: string, fn: any) => listeners.add(fn),
+    removeEventListener: (_: string, fn: any) => listeners.delete(fn),
+    postMessage: (m: any) => {
+      const cloned = structuredClone(m)
+      setTimeout(() => { for (const fn of [...listeners]) fn({ data: cloned, source: win }) }, 0)
+    },
+  }
+  let stageBytes = 0
+  const chrome = { runtime: { sendMessage: async (m: any) => {
+    if (m.op === 'hello') return {}
+    if (m.op === 'store.recovery.stage') stageBytes += st.fromB64(m.payload.data).length
+    return bg.storeOp(m.op, A, m.payload, d)
+  } } }
+  const ctx = createContext({ window: win, chrome, btoa, atob, crypto, Uint8Array, String, console })
+  runInContext(readFileSync(join(SRC, 'src/relay.js'), 'utf8'), ctx)
+  const globals = globalThis as any
+  const savedWindow = globals.window, savedHost = globals.__bentoHost
+  globals.window = win
+  try {
+    const client = new ExtensionBackend({ firstProbe: 2000, small: 2000, setBase: 2000, setPerChunk: 2000 })
+    globals.__bentoHost = { ops: ['store'] }
+    ok(negotiatedRecoveryTransport(client) === null, 'old host capability does not opt into delta recovery')
+    globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+    const transport = negotiatedRecoveryTransport(client)!
+    const initial = await transport.status()
+    ok(initial.ok && initial.generation === null && initial.sizes === null, 'explicit capability probes empty generation through relay')
+    const doc = { docId: 'wire-fixture', title: 'before', assets: { media: 'A'.repeat(2_000_000) }, collab: { key: 'secret' } }
+    const p = planRecoveryChunks(doc, clock, null)!
+    const first = await transferRecoveryChunks(transport, p, () => false)
+    if (first.kind !== 'stored') throw Error('initial wire transfer failed: ' + first.kind)
+    const baselineBytes = stageBytes
+    doc.title = 'after'
+    stageBytes = 0
+    const second = await transferRecoveryChunks(transport, planRecoveryChunks(doc, clock + 1, first.base.generation, first.base)!, () => false)
+    if (second.kind !== 'stored') throw Error('delta wire transfer failed: ' + second.kind)
+    ok(baselineBytes > 2_000_000 && stageBytes < 1000, 'ordinary edit transfers metadata only through actual relay')
+    const bytes = await client.get('recovery')
+    const snap = JSON.parse(new TextDecoder().decode(bytes!))
+    const restored = JSON.parse(snap.json)
+    ok(restored.title === 'after' && restored.assets.media === doc.assets.media && !('collab' in restored),
+      'old get API reconstructs complete updated snapshot')
+    ok((await transport.begin(first.base.generation, [{ size: 1 }])).ok === false, 'stale generation refused through wire')
+    ok((await transport.stage('invalid-tx', 0, new Uint8Array(st.CHUNK + 1))).ok === false, 'oversize chunk rejected client-side')
+    ok(await client.delete('recovery') && await client.get('recovery') === null, 'legacy delete removes incremental recovery')
+    const deleted = await transport.status()
+    ok(deleted.ok && deleted.generation !== second.base.generation && deleted.sizes === null, 'purge exposes a new empty generation')
+    ok((await bg.storeOp('store.recovery.status', B, {}, d)).generation === null, 'other file partition does not see the generation')
+  } finally {
+    if (savedWindow === undefined) delete globals.window; else globals.window = savedWindow
+    if (savedHost === undefined) delete globals.__bentoHost; else globals.__bentoHost = savedHost
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
