@@ -30,6 +30,8 @@
 // second run neither duplicates the timeline nor resurrects deleted rows.
 
 import 'fake-indexeddb/auto'
+import { planRecoveryChunks, RECOVERY_CHUNK_BYTES } from '../kernel/src/recovery-chunks.ts'
+import { transferRecoveryChunks, type RecoveryChunkTransport } from '../kernel/src/recovery-transfer.ts'
 import * as hostStore from '../home/webext/src/store.js'
 import { configureApp } from '../kernel/src/app.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
@@ -639,6 +641,121 @@ console.log('\nextension host: carry and GC lifecycle races')
   ok(reads === 0 && await db.get(orphan) === null, 'GC removes orphan reusable chunks without reading media values')
   ok((await hostStore.commitRecovery(gpath, { tx: stage.tx }, deps)).ok && await read(gpath) === 'next',
     'GC preserves live staging')
+}
+
+
+console.log('\nstable editor recovery chunk layout and client')
+{
+  const doc = { docId: 'chunk-editor', title: 'quotes " and emoji 😃', collab: { key: 'PRIVATE' },
+    slides: [{ id: 's', html: 'line\nwith slash \\ and lone surrogate \ud800' }],
+    assets: { a: 'data:image/png;base64,' + 'A'.repeat(3_000_000),
+      b: 'quote " slash \\ emoji 😃 line\n lone \ud800', c: 'C'.repeat(2_000_000) } }
+  const db = hostStore.idbAdapter(EXPECTED_DB + '-editor-chunks-test')
+  let seq = 0
+  const path = '/docs/editor.bento.html'
+  const deps = { db, now: () => Date.now(), txid: () => 'editor-chunks-' + String(++seq).padStart(8, '0') }
+  let sent = 0, mediaSent = 0, aborts = 0, sealed = false
+  const transport: RecoveryChunkTransport = {
+    begin: (expected, parts) => hostStore.beginRecovery(path, { expected, parts }, deps),
+    stage: (tx, i, bytes) => { sent += bytes.length; if (bytes.length >= 500000) mediaSent += bytes.length
+      return hostStore.stageRecovery(path, { tx, i, data: hostStore.toB64(bytes) }, deps) },
+    commit: tx => hostStore.commitRecovery(path, { tx }, deps),
+    abort: tx => { aborts++; return hostStore.abortRecovery(path, { tx }, deps) },
+  }
+  const read = async () => {
+    const m = await hostStore.get(path, { name: 'recovery' }, deps)
+    if (!m.found) throw Error('missing recovery')
+    const chunks = []
+    if (m.inline !== undefined) chunks.push(hostStore.fromB64(m.inline))
+    else for (let i = 0; i < m.n; i++) {
+      const c = await hostStore.chunk(path, { name: 'recovery', tx: m.tx, i }, deps)
+      if (!c.ok) throw Error('missing chunk')
+      chunks.push(hostStore.fromB64(c.data))
+    }
+    const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0))
+    let pos = 0
+    for (const c of chunks) { all.set(c, pos); pos += c.length }
+    return JSON.parse(new TextDecoder().decode(all))
+  }
+  const at = Date.now()
+  const p = planRecoveryChunks(doc, at, null)!
+  const r = await transferRecoveryChunks(transport, p, () => sealed)
+  if (r.kind !== 'stored') throw Error('first transfer failed: ' + r.kind)
+  let base = r.base
+  const expected = ({ collab, ...content }) => content
+  const snapshot = await read()
+  ok(snapshot.at === at && snapshot.docId === doc.docId &&
+    JSON.stringify(JSON.parse(snapshot.json)) === JSON.stringify(expected(doc)), 'legacy double-JSON wire preserves all content, Unicode, escaping and omits collaboration state')
+  sent = mediaSent = 0
+  for (let i = 0; i < 8; i++) {
+    doc.slides[0].html = 'changed revision ' + i
+    const plan = planRecoveryChunks(doc, at + i + 1, base.generation, base)!
+    const result = await transferRecoveryChunks(transport, plan, () => sealed)
+    if (result.kind !== 'stored') throw Error('delta transfer failed: ' + result.kind)
+    base = result.base
+  }
+  ok(mediaSent === 0 && sent < 20000, 'eight editor-side metadata edits send no unchanged large asset payloads')
+  ok(JSON.stringify(JSON.parse((await read()).json)) === JSON.stringify(expected(doc)), 'legacy reader recovers latest edited revision')
+  const originalAssets = doc.assets
+  const changed = { ...doc, assets: { c: originalAssets.c, b: 'changed 😃', d: 'new' } }
+  const change = planRecoveryChunks(changed, at + 10, base.generation, base)!
+  const result = await transferRecoveryChunks(transport, change, () => sealed)
+  if (result.kind !== 'stored') throw Error('asset change failed')
+  base = result.base
+  ok(JSON.stringify(JSON.parse((await read()).json)) === JSON.stringify(expected(changed)), 'reordered, replaced, added and removed assets restore correctly')
+  const stale = planRecoveryChunks(changed, at + 11, r.base.generation, r.base)!
+  ok((await transferRecoveryChunks(transport, stale, () => sealed)).kind === 'conflict', 'stale base does not silently retry or fall back')
+  const noMatch = planRecoveryChunks(changed, at + 11, base.generation, r.base)!
+  ok(noMatch.parts.every(p => 'size' in p), 'base from a different generation cannot reuse chunks')
+  const sealPlan = planRecoveryChunks(changed, at + 12, base.generation, base)!
+  const sealing: RecoveryChunkTransport = { ...transport, stage: async (...args) => {
+    const out = await transport.stage(...args); sealed = true; return out
+  }}
+  ok((await transferRecoveryChunks(sealing, sealPlan, () => sealed)).kind === 'sealed' && aborts > 0,
+    'seal during transfer cancels staging without publishing')
+  sealed = false
+  ok(JSON.stringify(JSON.parse((await read()).json)) === JSON.stringify(expected(changed)), 'aborted transfer preserves committed snapshot')
+  ok((await transferRecoveryChunks({ ...transport, begin: async () => ({ ok: false, reason: 'unsupported' }) }, sealPlan, () => false)).kind === 'unsupported',
+    'unsupported transport distinguished from refusal')
+  ok((await transferRecoveryChunks({ ...transport, begin: async () => ({ ok: false, reason: 'too large' }) }, sealPlan, () => false)).kind === 'refused',
+    'host refusal does not become unsupported')
+  ok((await transferRecoveryChunks({ ...transport, begin: async () => { throw Error('timeout') } }, sealPlan, () => false)).kind === 'unanswered',
+    'ambiguous failure is not a successful write')
+  const absent = planRecoveryChunks({ docId: 'absent', title: 'A' }, at, null)!
+  const empty = planRecoveryChunks({ docId: 'empty', title: 'E', assets: {} } as any, at, null)!
+  const smallJSON = plan => JSON.parse(JSON.parse([...plan.fresh.values()].map(b => new TextDecoder().decode(b)).join('')).json)
+  ok(!Object.hasOwn(smallJSON(absent), 'assets') && Object.hasOwn(smallJSON(empty), 'assets'), 'absent and empty assets are distinct')
+  ok(planRecoveryChunks({ docId: 'bad', title: 'bad', assets: { x: 1 } } as any, at, null) === null, 'unsupported asset shape rejected')
+}
+console.log('\n141 MB synthetic deck stable chunk plan')
+{
+  const doc = { docId: 'large-chunks', title: 'big deck',
+    slides: Array.from({ length: 1487 }, (_, i) => ({ id: 's' + i, html: 'x'.repeat(4000) })),
+    assets: Object.fromEntries(Array.from({ length: 135 }, (_, i) => ['asset-' + i, 'A'.repeat(999_996) + String(i).padStart(4, '0')])) }
+  const start = performance.now()
+  const full = planRecoveryChunks(doc, 1, null)!
+  ok(!!full && full.sizes.reduce((a,b) => a+b,0) >= 140_000_000 && full.sizes.every(n => n <= RECOVERY_CHUNK_BYTES),
+    'large initial layout fits host limits and bounded messages')
+  const base = full.accept('large-base')
+  const initialBytes = full.sizes.reduce((a,b) => a+b,0)
+  // Instrument direct asset string serialization; ordinary edits must not
+  // stringify the unchanged values or materialize their encoded chunks.
+  const original = JSON.stringify
+  let mediaSerialized = 0
+  JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+    if (typeof value === 'string' && value.length >= 1_000_000 && value.startsWith('AAAA')) mediaSerialized += value.length
+    return Reflect.apply(original, JSON, [value, ...rest])
+  }) as typeof JSON.stringify
+  try {
+    doc.slides[0].html = 'new text'
+    const t = performance.now()
+    const delta = planRecoveryChunks(doc, 2, base.generation, base)!
+    const bytes = [...delta.fresh.values()].reduce((n,v) => n+v.length,0)
+    ok(bytes < 7_000_000 && mediaSerialized === 0 && delta.parts.some(p => 'reuse' in p),
+      'ordinary edit plans under 7 MB and serializes zero unchanged asset strings')
+    console.log('  measured: initial ' + initialBytes + ' bytes, delta ' + bytes + ' bytes, ' +
+      mediaSerialized + ' media chars serialized, delta plan ' + (performance.now()-t).toFixed(1) + ' ms; total fixture ' + (performance.now()-start).toFixed(1) + ' ms')
+  } finally { JSON.stringify = original }
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
