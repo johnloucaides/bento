@@ -30,6 +30,7 @@
 // second run neither duplicates the timeline nor resurrects deleted rows.
 
 import 'fake-indexeddb/auto'
+import * as hostStore from '../home/webext/src/store.js'
 import { configureApp } from '../kernel/src/app.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
@@ -396,6 +397,57 @@ console.log('\ncompatible recovery checkpoint: capture once and acknowledge comm
     ok(!(await putRecovery(doc)), 'request success followed by abort does not report backed up')
   } finally { IDBObjectStore.prototype.put = nativePut }
   ok((await getRecovery(doc.docId))?.json === before?.json, 'aborted recovery preserves the previous complete snapshot')
+}
+
+
+console.log('\nextension host: atomic recovery transfer and legacy purge')
+{
+  const db = hostStore.idbAdapter(EXPECTED_DB + '-host-atomic-test')
+  let clock = Date.now()
+  let seq = 0
+  const deps = { db, now: () => ++clock, txid: () => 'host-test-' + String(++seq).padStart(8, '0') }
+  const path = '/docs/A.bento.html', other = '/docs/B.bento.html'
+  const encode = (v: string) => hostStore.toB64(new TextEncoder().encode(v))
+  const read = async (path: string, name = 'recovery') => hostStore.get(path, { name }, deps)
+  const set = (path: string, name: string, v: string) => hostStore.set(path, { name, data: encode(v) }, deps)
+  ok((await set(path, 'recovery', 'old committed recovery')).ok, 'real host adapter commits initial recovery')
+  ok((await set(other, 'recovery', 'other document')).ok && (await set(path, 'memberkey', 'member key')).ok,
+    'other document and member key stored')
+  const tx = 'pending-host-0001'
+  ok((await hostStore.put(path, { name: 'recovery', tx, i: 0, data: encode('staged plaintext') }, deps)).ok,
+    'pending transfer staged but not committed')
+  const old = await read(path)
+  ok(old.found && new TextDecoder().decode(hostStore.fromB64(old.inline)) === 'old committed recovery',
+    'legacy read returns the committed value during transfer')
+  // Simulate abandoned chunk from a much older extension build.
+  const sep = String.fromCharCode(0)
+  const orphan = ['c', path, 'recovery', 'orphan-old-0001', '000000'].join(sep)
+  await db.put(orphan, encode('orphan plaintext'))
+  ok((await hostStore.remove(path, { name: 'recovery' }, deps)).ok, 'legacy delete commits atomically')
+  const prefix = kind => [kind, path, 'recovery', ''].join(sep)
+  ok(!(await read(path)).found && (await db.range(prefix('c'), prefix('c') + '\uffff')).length === 0 &&
+    (await db.range(prefix('t'), prefix('t') + '\uffff')).length === 0, 'no committed, pending or orphan plaintext chunks remain')
+  ok((await hostStore.put(path, { name: 'recovery', tx, i: 1, data: encode('late') }, deps)).reason === 'gone',
+    'late noninitial chunk cannot recreate a cancelled transfer')
+  ok(!(await hostStore.commit(path, { name: 'recovery', tx, n: 1 }, deps)).ok,
+    'late commit cannot resurrect deleted recovery')
+  ok((await read(other)).found && (await read(path, 'memberkey')).found, 'purge leaves other partitions and member keys untouched')
+  ok((await set(path, 'recovery', 'new recovery after unseal')).ok, 'fresh legacy transfer can start after deletion')
+  // Atomic adapter must roll back all writes on callback failure.
+  const key = 'rollback-probe'
+  let aborted = false
+  try {
+    await db.atomic(async tr => { await tr.put(key, 'not committed'); throw Error('interrupt') })
+  } catch { aborted = true }
+  ok(aborted && await db.get(key) === null, 'failed host transaction rolls back writes and rejects')
+  const race = 'pending-host-0002'
+  await hostStore.put(path, { name: 'recovery', tx: race, i: 0, data: encode('racing commit') }, deps)
+  await Promise.all([
+    hostStore.commit(path, { name: 'recovery', tx: race, n: 1 }, deps),
+    hostStore.remove(path, { name: 'recovery' }, deps),
+  ])
+  ok(!(await read(path)).found && (await db.range(prefix('c'), prefix('c') + '\uffff')).length === 0,
+    'concurrent commit and purge cannot leave committed or staged bytes')
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
