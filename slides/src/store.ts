@@ -3,6 +3,7 @@
 import { inLinearFlow } from './model'
 import type { BentoDoc, Slide, SlideElement } from './model'
 import { FROM_LIVE } from './restoregate'
+import { captureHistoryDoc, restoreHistoryDoc, type HistoryDoc } from './history'
 
 export type StoreEvent =
   | 'doc'        // any document mutation
@@ -21,7 +22,7 @@ export type ViewSnapshot = {
 }
 
 type HistoryEntry = {
-  doc: string
+  doc: HistoryDoc
   view: ViewSnapshot
 }
 
@@ -104,7 +105,7 @@ export class Store {
 
   /** Snapshot current doc state onto the undo stack. Call BEFORE a mutation. */
   checkpoint() {
-    this.undoStack.push({ doc: JSON.stringify(this.doc), view: this.captureView() })
+    this.undoStack.push({ doc: captureHistoryDoc(this.doc), view: this.captureView() })
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
     this.redoStack.length = 0
   }
@@ -179,9 +180,9 @@ export class Store {
     const entry = from.pop()
     if (!entry) return
     const before = this.captureView()
-    to.push({ doc: JSON.stringify(this.doc), view: before })
+    to.push({ doc: captureHistoryDoc(this.doc), view: before })
     const live = this.doc // identity/capability is the open file's, not undoable
-    this.doc = JSON.parse(entry.doc)
+    this.doc = restoreHistoryDoc(entry.doc)
     // Undo/redo move CONTENT, never identity: keep the live docId, collab and
     // read-only mode (restoregate's FROM_LIVE) rather than the snapshot's, so
     // Cmd-Z can't flip sharing back on, resurrect a pre-"Duplicate as new deck"
