@@ -386,7 +386,7 @@ export function assetsToOffload(
 export class SyncSession {
   readonly actor: string
   state!: SyncEngine
-  private shadow = ''
+  private shadow!: SyncDoc
   private docId = ''
   private log: Op[] = []
   private transports: Transport[] = []
@@ -511,7 +511,8 @@ export class SyncSession {
       this.state = new this.host.engine(this.actor)
     }
     this.state.adopt(doc)
-    this.shadow = JSON.stringify(doc)
+    this.captureShadow(doc)
+    this.assetInfo.clear()
     this.log = []
     this.peersMap.clear()
     this.proofs.reset()
@@ -620,6 +621,7 @@ export class SyncSession {
   private offloadHold = new Map<string, { at: number; n: number }>()
   /** the room the holds above were earned in */
   private offloadRoom: string | null = null
+  private assetInfo = new Map<string, { value: string; size: number | null }>()
   /** How long one upload (HEAD + PUT) may take before it is aborted. Generous:
    *  an 8 MB asset on a slow link must still finish. An instance field so a rig
    *  can shorten it. */
@@ -628,9 +630,21 @@ export class SyncSession {
   private async offloadPass() {
     const doc = this.store.doc
     const assets = doc.assets ?? {}
-    const entries = Object.entries(assets)
-      .filter(([k, v]) => typeof v === 'string' && !doc.blobs?.[k])
-      .map(([k, v]) => ({ key: k, len: (v as string).length, offloadable: dataUriToBytes(v as string) !== null }))
+    const candidates = Object.entries(assets).filter(([k, v]) => typeof v === 'string' && !doc.blobs?.[k])
+    const keys = new Set(candidates.map(([k]) => k))
+    for (const k of this.assetInfo.keys()) if (!keys.has(k)) this.assetInfo.delete(k)
+    const entries = candidates.map(([key, value]) => {
+      let info = this.assetInfo.get(key)
+      if (!info || info.value !== value) {
+        // Decode only on addition/replacement, not once per ordinary edit.
+        // Cache lengths, not byte arrays, and never retain removed assets.
+        let size: number | null = null
+        try { size = dataUriToBytes(value)?.bytes.length ?? null } catch { /* malformed data URI */ }
+        info = { value, size }
+        this.assetInfo.set(key, info)
+      }
+      return { key, len: value.length, offloadable: info.size !== null }
+    })
     const picks = assetsToOffload(entries, BLOB_INLINE_MAX, INLINE_TOTAL_MAX)
     if (!picks.size) return
     const src = this.blobSource()
@@ -655,15 +669,17 @@ export class SyncSession {
       this.offloadRoom = creds.room
     }
     for (const k of picks) {
-      const parsed = dataUriToBytes(assets[k] as string)
-      if (!parsed) continue // offloadable was true, but be defensive
-      if (encodedSize(parsed.bytes.length) > MAX_BLOB) {
+      const info = this.assetInfo.get(k)
+      if (!info || info.value !== assets[k] || info.size === null) continue
+      if (encodedSize(info.size) > MAX_BLOB) {
         this.notify('blob-too-large', k)
         continue
       }
       if (!creds) continue // no relay yet; retry on the next edit
       const hold = this.offloadHold.get(k)
       if (hold && Date.now() < hold.at) continue
+      const parsed = dataUriToBytes(info.value)
+      if (!parsed) continue
       // ABORTED, not merely raced: a PUT that never answers (a half-open socket
       // after sleep or a network change) would otherwise hold the single-flight
       // latch for the rest of the session, and a timer that only stopped
@@ -765,9 +781,17 @@ export class SyncSession {
     try { (this as unknown as { noticeFn?: (c: string, d?: string) => void }).noticeFn?.(code, detail) } catch { /* none */ }
   }
 
+  /** The differ needs detached containers, not a second serialized deck.
+   * The engine's outbound projection excludes credentials, persisted registers
+   * and other fields it never diffs. Immutable strings (including assets) stay
+   * shared. The live model is plain JSON, as required by documentvalue.copy. */
+  private captureShadow(doc: SyncDoc) {
+    this.shadow = copy(this.state.outboundDoc(doc))
+  }
+
   flush() {
     if (this.applying) return
-    const before = JSON.parse(this.shadow) as SyncDoc
+    const before = this.shadow
     let ops: Op[]
     try {
       ops = this.state.diff(before, this.store.doc, { text: true })
@@ -775,7 +799,7 @@ export class SyncSession {
       this.recoverFromDiffFailure(err)
       return
     }
-    this.shadow = JSON.stringify(this.store.doc)
+    this.captureShadow(this.store.doc)
     // Any large asset the differ just skipped needs its bytes offloaded; the
     // resulting reference syncs on the next flush like an ordinary change.
     void this.offloadAssets()
@@ -808,7 +832,7 @@ export class SyncSession {
    */
   private recoverFromDiffFailure(err: unknown) {
     console.error('[bento-sync] diff failed; recovering via snapshot', err)
-    this.shadow = JSON.stringify(this.store.doc)
+    this.captureShadow(this.store.doc)
     this.forkPending = true
     this.carriesForkState = true
     try {
@@ -922,7 +946,7 @@ export class SyncSession {
       this.applying = true
     }
     const selChanged = this.host.clampView(view)
-    this.shadow = JSON.stringify(store.doc)
+    this.captureShadow(store.doc)
     store.doc.modified = new Date().toISOString()
     store.setDirty(true)
     for (const ev of this.host.changeEvents) store.emit(ev)

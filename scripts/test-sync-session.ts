@@ -930,6 +930,84 @@ H("a never-shared deck's FIRST save carries its sync state");
   ok(saved.collab?.sync?.v === SYNC_V, 'the first save is stamped with the CRDT state (collab.sync, current SYNC_V)')
 }
 
+
+H('large-deck ordinary flush does not serialize or decode unchanged asset bytes');
+{
+  // Real sessions, but no relay. 135 MB of embedded data URI strings in a
+  // 1,487-slide deck; only the metadata changes across ordinary edits.
+  const doc = newDoc();
+  doc.docId = 'large-shadow-' + Math.random().toString(36).slice(2);
+  doc.slides = Array.from({ length: 1487 }, (_, i) => ({ ...emptySlide(), id: 's' + i }));
+  doc.assets = Object.fromEntries(Array.from({ length: 135 }, (_, i) => [
+    'asset-' + i, 'data:image/png;base64,' + 'A'.repeat(999_976) + String(i).padStart(4, '0'),
+  ]));
+  const st = new Store(doc);
+  const ss = new SyncSession(st);
+  // Warm the asset-info cache; the real initial validation is still required.
+  ss.flush();
+  await settle();
+  const originalStringify = JSON.stringify;
+  const originalAtob = globalThis.atob;
+  let serializedAssetBytes = 0, decodedBytes = 0;
+  let calls = 0;
+  const measure = (value: unknown) => {
+    if (typeof value === 'string' && value.startsWith('data:')) serializedAssetBytes += value.length;
+  };
+  // Observe top-level asset serialization and full-deck serialization without
+  // changing the native result or adding a replacer to the hot path.
+  JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+    calls++;
+    measure(value);
+    if (value && typeof value === 'object' && 'assets' in value) {
+      for (const item of Object.values((value as { assets?: Record<string, string> }).assets ?? {})) measure(item);
+    }
+    return Reflect.apply(originalStringify, JSON, [value, ...rest]);
+  }) as typeof JSON.stringify;
+  // Count only the fixture's media payloads, not short key/proof base64
+  // decoded by unrelated asynchronous presence and credential minting.
+  let replacementDecodes = 0;
+  globalThis.atob = (value: string) => {
+    if (value.length >= 999_980) decodedBytes += value.length;
+    if (value.length === 1_000_000 && value.startsWith('BBBB')) replacementDecodes++;
+    return originalAtob(value);
+  };
+  const start = performance.now();
+  try {
+    for (let i = 0; i < 8; i++) {
+      st.doc.slides[0].notes = 'edit ' + i;
+      ss.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    const elapsed = performance.now() - start;
+    ok(serializedAssetBytes === 0, 'eight warmed flushes serialize zero unchanged embedded asset bytes');
+    ok(decodedBytes === 0, 'eight warmed flushes decode zero unchanged embedded asset bytes');
+    ok(st.doc.assets && Object.keys(st.doc.assets).length === 135, 'all original assets remain in the live deck');
+    console.log('  measured: eight flushes, ' + calls + ' JSON.stringify calls, ' +
+      serializedAssetBytes + ' asset characters serialized, ' + decodedBytes + ' base64 characters decoded, ' + elapsed.toFixed(1) + ' ms');
+    const old = st.doc.assets!['asset-0'];
+    st.doc.assets!['asset-0'] = 'data:image/png;base64,' + 'B'.repeat(1_000_000);
+    ss.flush();
+    await settle();
+    ok(decodedBytes === 1_000_000 && replacementDecodes === 1, `replacement validates only its new bytes once (media characters ${decodedBytes}, replacement decodes ${replacementDecodes})`);
+    ok(st.doc.assets!['asset-0'] !== old, 'replacement remains in the live asset map');
+    const shadow = (ss as unknown as { shadow: typeof doc }).shadow;
+    ok(shadow.assets !== st.doc.assets && shadow.slides !== st.doc.slides, 'shadow containers are detached');
+    ok(shadow.assets?.['asset-0'] === st.doc.assets!['asset-0'], 'shadow shares immutable asset value');
+    ok(!('collab' in shadow), 'shadow excludes private collaboration state');
+    delete st.doc.assets!['asset-0'];
+    ss.flush();
+    await settle();
+    ok(!('asset-0' in ((ss as unknown as { shadow: typeof doc }).shadow.assets ?? {})), 'deletion drops the shadow asset reference');
+    const cache = (ss as unknown as { assetInfo: Map<string, unknown> }).assetInfo;
+    ok(!cache.has('asset-0'), 'deletion drops cached validation metadata and its asset reference');
+  } finally {
+    JSON.stringify = originalStringify;
+    globalThis.atob = originalAtob;
+    ss.stop?.();
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`);
 // BroadcastChannel and the heartbeat keep node's event loop alive
 process.exit(failures ? 1 : 0);
