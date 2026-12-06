@@ -109,6 +109,10 @@ const b64Len = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ?
 // the page. A null path is not a document: every op refuses it.
 
 export async function get(path, p, deps) {
+  return mutate(deps, d => readHead(path, p, d))
+}
+
+async function readHead(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name)) return { ok: false, reason: 'bad name' }
   const m = await deps.db.get(mKey(path, p.name))
@@ -122,6 +126,10 @@ export async function get(path, p, deps) {
 }
 
 export async function chunk(path, p, deps) {
+  return mutate(deps, d => readChunk(path, p, d))
+}
+
+async function readChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0) return { ok: false, reason: 'bad request' }
   const m = await deps.db.get(mKey(path, p.name))
@@ -223,8 +231,10 @@ export async function list(path, p, deps) {
 export async function remove(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name)) return { ok: false, reason: 'bad name' }
-  return mutate(deps, async d => {
-    const name = p.name
+  return mutate(deps, d => removeEntry(path, p.name, d))
+}
+
+async function removeEntry(path, name, d) {
     await d.db.del(mKey(path, name))
     // Delete all committed, staged and orphan chunks for this exact name,
     // even if no manifest exists. Key-only scans avoid reading large media.
@@ -239,7 +249,6 @@ export async function remove(path, p, deps) {
       await d.db.put(fenceKey(path), d.txid())
     }
     return { ok: true }
-  })
 }
 
 async function clearRecoveryRefs(path, db) {
@@ -428,10 +437,6 @@ export async function recordSaved(path, html, deps) {
 }
 
 /** Move one entry (manifest + chunks) from one partition to another; the old one is deleted. */
-async function moveEntry(from, to, name, deps) {
-  return mutate(deps, d => moveEntryAtomic(from, to, name, d))
-}
-
 async function moveEntryAtomic(from, to, name, deps) {
   const m = await deps.db.get(mKey(from, name))
   if (!m || await deps.db.get(mKey(to, name))) return false
@@ -442,9 +447,7 @@ async function moveEntryAtomic(from, to, name, deps) {
     await clearRecoveryRefs(to, deps.db)
     for (const [key, ref] of refs) await deps.db.put(refKey(to, ref), await deps.db.get(key))
     await deps.db.put(mKey(to, name), { ...m, generation: deps.txid(), at: deps.now() })
-    await deps.db.del(mKey(from, name))
-    await clearRecoveryRefs(from, deps.db)
-    await deps.db.put(fenceKey(from), deps.txid())
+    await removeEntry(from, name, deps)
     return true
   }
   for (let i = 0; i < m.n; i++) {
@@ -454,13 +457,8 @@ async function moveEntryAtomic(from, to, name, deps) {
   for (let i = 0; i < m.n; i++) await deps.db.put(cKey(to, name, m.tx, i), await deps.db.get(cKey(from, name, m.tx, i)))
   await deps.db.put(mKey(to, name), { ...m, at: deps.now(),
     ...(name === recoveryName ? { generation: deps.txid() } : {}) })
-  await deps.db.del(mKey(from, name))
-  await dropTx(from, name, m.tx, deps)
-  if (name === recoveryName) {
-    await clearRecoveryRefs(from, deps.db)
-    await clearRecoveryRefs(to, deps.db)
-    await deps.db.put(fenceKey(from), deps.txid())
-  }
+  await removeEntry(from, name, deps)
+  if (name === recoveryName) await clearRecoveryRefs(to, deps.db)
   return true
 }
 
@@ -486,17 +484,30 @@ export async function carry(path, deps) {
     let state = 'unknown'
     try { state = await deps.gone(old) } catch { state = 'unknown' }
     if (state !== 'gone') continue
-    eligible.push(old)
+    eligible.push({ path: old, record: v, rec })
   }
   if (!eligible.length) return { carried: null, why: 'nothing matches' }
   if (eligible.length > 1) return { carried: null, why: 'ambiguous' }
-  const [old] = eligible
-  // recovery ONLY. The member key stays behind with the old partition and is swept.
-  if (!(await moveEntry(old, path, 'recovery', deps))) return { carried: null, why: 'incomplete' }
-  await deps.db.put(hKey(path), { ...(await deps.db.get(hKey(old))), at: deps.now() })
-  await deps.db.del(hKey(old))
-  await deps.db.put(`x${S}${path}`, { from: old, at: deps.now() })
-  return { carried: old }
+  const [candidate] = eligible
+  const old = candidate.path
+  // The filesystem/grant probes cannot run in an IndexedDB transaction.
+  // Recheck all selected storage evidence immediately before the move.
+  return mutate(deps, async d => {
+    const current = await d.db.get(mKey(old, recoveryName))
+    const source = await d.db.get(hKey(old))
+    const own = await d.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)
+    if (own.length || await d.db.get(fenceKey(path)) || await d.db.get(pendingKey(path)))
+      return { carried: null, why: 'has its own' }
+    if (!current || !source || source.hash !== candidate.record.hash ||
+      source.at !== candidate.record.at || current.tx !== candidate.rec.tx ||
+      current.generation !== candidate.rec.generation || current.at !== candidate.rec.at ||
+      current.at < cutoff) return { carried: null, why: 'changed' }
+    if (!(await moveEntryAtomic(old, path, recoveryName, d))) return { carried: null, why: 'incomplete' }
+    await d.db.put(hKey(path), { ...source, at: d.now() })
+    await d.db.del(hKey(old))
+    await d.db.put(`x${S}${path}`, { from: old, at: d.now() })
+    return { carried: old }
+  })
 }
 
 /**
@@ -532,13 +543,15 @@ export async function goneVia(path, grants) {
  */
 export async function gc(deps) {
   const now = deps.now()
-  const parts = new Map() // path → newest at
+  const parts = new Map() // path → selected manifests
   for (const [k, v] of await deps.db.range(`m${S}`, `m${S}${END}`)) {
     const path = k.split(S)[1]
-    parts.set(path, Math.max(parts.get(path) ?? 0, v?.at ?? 0))
+    if (!parts.has(path)) parts.set(path, [])
+    parts.get(path).push([k, v])
   }
   const dropped = []
-  for (const [path, newest] of parts) {
+  for (const [path, selected] of parts) {
+    const newest = Math.max(...selected.map(([, v]) => v?.at ?? 0))
     let why = newest < now - MAX_AGE_DAYS * DAY ? 'age' : null
     if (!why) {
       let state = 'unknown'
@@ -550,27 +563,42 @@ export async function gc(deps) {
       }
     }
     if (!why) continue
-    for (const [k] of await deps.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)) {
-      await remove(path, { name: k.slice(mKey(path, '').length) }, deps)
-    }
-    await deps.db.del(hKey(path))
-    await deps.db.del(`x${S}${path}`)
-    dropped.push({ path, why })
+    const removed = await mutate(deps, async d => {
+      const rows = await d.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)
+      // A write, move, or purge since selection invalidates the sweep decision.
+      if (rows.length !== selected.length || rows.some(([k, v], i) =>
+        k !== selected[i][0] || v.tx !== selected[i][1].tx ||
+        v.generation !== selected[i][1].generation || v.at !== selected[i][1].at)) return false
+      const pending = await d.db.get(pendingKey(path))
+      if (pending && pending.at >= now - STALE_TX_MS) return false
+      for (const [k] of rows) await removeEntry(path, k.slice(mKey(path, '').length), d)
+      await d.db.del(hKey(path))
+      await d.db.del(`x${S}${path}`)
+      return true
+    })
+    if (removed) dropped.push({ path, why })
   }
   // Chunks no manifest points to and no live transfer owns: left when two
   // commits interleaved (each dropped the value it read as old, not the other's).
-  const live = new Set((await deps.db.range(`t${S}`, `t${S}${END}`)).map(([k]) => k.slice(2)))
-  for (const [k] of await deps.db.range(`c${S}`, `c${S}${END}`)) {
+  const keys = async (lo, hi) => deps.db.keys ? deps.db.keys(lo, hi) :
+    (await deps.db.range(lo, hi)).map(([k]) => k)
+  for (const k of await keys(`c${S}`, `c${S}${END}`)) {
     const [, path, name, tx] = k.split(S)
-    if (live.has(`${path}${S}${name}${S}${tx}`)) continue
-    const m = await deps.db.get(mKey(path, name))
-    if (!m || m.tx !== tx) await deps.db.del(k)
+    await mutate(deps, async d => {
+      const m = await d.db.get(mKey(path, name))
+      const live = await d.db.get(`t${S}${path}${S}${name}${S}${tx}`)
+      if (!live && (!m || m.tx !== tx)) await d.db.del(k)
+    })
   }
   for (const [k, v] of await deps.db.range(`t${S}`, `t${S}${END}`)) {
     if ((v?.at ?? 0) < now - STALE_TX_MS) {
       const [, path, name, tx] = k.split(S)
-      const m = await deps.db.get(mKey(path, name))
-      if (!m || m.tx !== tx) await dropTx(path, name, tx, deps)
+      await mutate(deps, async d => {
+        const current = await d.db.get(k)
+        const m = await d.db.get(mKey(path, name))
+        if (current && current.at < now - STALE_TX_MS && (!m || m.tx !== tx))
+          await dropTx(path, name, tx, d)
+      })
     }
   }
   // Delta staging is bounded to one transfer per path. Recheck inside the
@@ -584,6 +612,20 @@ export async function gc(deps) {
         await cancelPending(path, d.db, live)
     })
   }
+  // Sweep orphan reusable records without reading their bytes. Group keys
+  // per path so the head and pending manifest are inspected once per path.
+  const reusable = new Map()
+  for (const k of await keys(`r${S}`, `r${S}${END}`)) {
+    const path = k.split(S)[1]
+    if (!reusable.has(path)) reusable.set(path, [])
+    reusable.get(path).push(k)
+  }
+  for (const [path, candidates] of reusable) await mutate(deps, async d => {
+    const head = await d.db.get(mKey(path, recoveryName))
+    const pending = await d.db.get(pendingKey(path))
+    const keep = new Set([...(head?.refs ?? []), ...(pending?.refs ?? [])].map(r => refKey(path, r)))
+    for (const k of candidates) if (!keep.has(k)) await d.db.del(k)
+  })
   return dropped
 }
 
@@ -645,6 +687,7 @@ export function idbAdapter(dbName = 'bento-docstore') {
   }
   return {
     atomic,
+    keys: (lo, hi) => tx('readonly', s => s.getAllKeys(IDBKeyRange.bound(lo, hi))),
     get: (k) => tx('readonly', (s) => s.get(k)).then((v) => v ?? null),
     put: (k, v) => tx('readwrite', (s) => { s.put(v, k) }),
     del: (k) => tx('readwrite', (s) => { s.delete(k) }),
