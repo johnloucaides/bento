@@ -165,6 +165,74 @@ try {
     })
     ok(changed.join() === '0', `one real canvas edit replaces only its thumbnail (changed: ${changed.join()})`)
   }
+
+  console.log('\n1,487-slide viewport-windowed preview DOM')
+  {
+    const N = 1487
+    const large = { ...doc, docId: 'sidebar-windowed', title: 'Windowed previews',
+      slides: Array.from({ length: N }, (_, i) => ({
+        id: 'big-' + i, background: '#ffffff', transition: 'none', notes: '',
+        elements: [{ id: 'big-text-' + i, type: 'text', x: 100, y: 100, w: 800, h: 120, html: '<p>Slide ' + i + '</p>' },
+          { id: 'big-image-' + i, type: 'image', x: 100, y: 300, w: 100, h: 100, src: 'asset:pixel' }],
+      })),
+      assets: { pixel: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9e0AAAAASUVORK5CYII=' },
+    }
+    const largeFile = join(dir, 'large.bento.html')
+    writeFileSync(largeFile, shell.slice(0, at) + JSON.stringify(large).replace(/</g, '\\u003c') + shell.slice(shell.indexOf(close, at)))
+    const q = await ctx.newPage()
+    const largeErrors = []
+    q.on('pageerror', e => largeErrors.push(e.message))
+    await q.goto('file://' + largeFile)
+    await q.waitForFunction(n => document.querySelectorAll('.ed-sidebar .ed-thumb').length === n &&
+      !!document.querySelector('.ed-thumb[data-index="0"] .bento-slide'), N, { timeout: 30000 })
+    const stats = () => q.evaluate(() => ({
+      rows: document.querySelectorAll('.ed-sidebar .ed-thumb').length,
+      previews: document.querySelectorAll('.ed-sidebar .ed-thumb .bento-thumb-surface > .bento-slide').length,
+      images: document.querySelectorAll('.ed-sidebar .ed-thumb .bento-thumb-surface img').length,
+      lastHeight: document.querySelector('.ed-thumb[data-index="1486"]').getBoundingClientRect().height,
+      totalHeight: document.querySelector('.ed-sidebar').scrollHeight,
+    }))
+    const first = await stats()
+    ok(first.rows === N && first.previews > 0 && first.previews <= 24,
+      `initial rendered previews ${first.previews}/${N}; all ${first.rows} rows remain navigable`)
+    ok(first.images > 0 && first.images <= first.previews, `image DOM exists only in mounted previews (${first.images})`)
+    const scrollEnd = () => q.evaluate(() => { const sb = document.querySelector('.ed-sidebar'); sb.scrollTop = sb.scrollHeight })
+    const scrollTop = () => q.evaluate(() => { document.querySelector('.ed-sidebar').scrollTop = 0 })
+    const atEnd = () => q.waitForFunction(() => !!document.querySelector('.ed-thumb[data-index="1486"] .bento-slide') &&
+      !document.querySelector('.ed-thumb[data-index="0"] .bento-slide'))
+    await scrollEnd()
+    await atEnd()
+    const last = await stats()
+    ok(last.previews > 0 && last.previews <= 24 && last.images <= last.previews,
+      `scroll to last slide releases first viewport; ${last.previews} previews and ${last.images} images mounted`)
+    ok(Math.abs(last.lastHeight - first.lastHeight) < 1 && last.totalHeight === first.totalHeight,
+      'mounting and evicting preserves row height and scroll extent')
+    await q.locator('.ed-thumb[data-index="1486"]').click()
+    await q.waitForFunction(() => document.querySelector('.ed-thumb[data-index="1486"]').classList.contains('active') &&
+      !!document.querySelector('.ed-stage-scale [data-el-id="big-text-1486"]'))
+    await q.locator('.ed-stage-scale [data-el-id="big-text-1486"]').click()
+    await q.waitForFunction(() => window.bento.selection.includes('big-text-1486'))
+    await scrollTop()
+    await q.waitForFunction(() => !!document.querySelector('.ed-thumb[data-index="0"] .bento-slide') &&
+      !document.querySelector('.ed-thumb[data-index="1486"] .bento-slide'))
+    const beforeX = await q.evaluate(() => window.bento.doc.slides[1486].elements[0].x)
+    await q.keyboard.press('ArrowRight')
+    await q.waitForFunction(x => window.bento.doc.slides[1486].elements[0].x !== x, beforeX)
+    await q.waitForTimeout(350)
+    ok(await q.locator('.ed-thumb[data-index="1486"] .bento-slide').count() === 0,
+      'editing the off-screen current slide does not mount its preview')
+    await scrollEnd()
+    await atEnd()
+    const current = await q.evaluate(() => ({
+      actual: parseFloat(document.querySelector('.ed-thumb[data-index="1486"] [data-el-id="big-text-1486"]').style.left),
+      expected: window.bento.doc.slides[1486].elements[0].x,
+    }))
+    ok(current.actual === current.expected && current.actual !== beforeX, 'remounted preview reflects the latest off-screen edit')
+    const final = await stats()
+    ok(final.previews <= 24 && final.rows === N, `repeated scrolling stays bounded (${final.previews} mounted)`)
+    ok(largeErrors.length === 0, `large deck has no page errors${largeErrors.length ? ' — ' + largeErrors.join(' | ') : ''}`)
+    await q.close({ runBeforeUnload: false })
+  }
   ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
 } finally {
   await browser.close()
