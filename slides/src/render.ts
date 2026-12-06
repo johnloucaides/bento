@@ -1066,13 +1066,20 @@ export function renderSlide(slide: Slide, doc: BentoDoc, opts: RenderOpts = {}):
   return surface
 }
 
-/** Scaled-down live preview used for sidebar thumbnails. */
-export function renderThumbnail(slide: Slide, doc: BentoDoc, width: number): HTMLElement {
-  const scale = width / doc.size.width
+/** A thumbnail's geometry, with no slide DOM or media attached. The sidebar
+ * can retain this lightweight frame when a preview is outside its viewport. */
+export function thumbnailFrame(doc: BentoDoc, width: number): HTMLElement {
   const box = document.createElement('div')
   box.className = 'bento-thumb-surface'
   box.style.width = `${width}px`
-  box.style.height = `${doc.size.height * scale}px`
+  box.style.height = `${doc.size.height * (width / doc.size.width)}px`
+  return box
+}
+
+/** Scaled-down live preview used for sidebar thumbnails. */
+export function renderThumbnail(slide: Slide, doc: BentoDoc, width: number): HTMLElement {
+  const scale = width / doc.size.width
+  const box = thumbnailFrame(doc, width)
   const inner = renderSlide(slide, doc, { svgAsImage: true })
   inner.style.transformOrigin = '0 0'
   inner.style.transform = `scale(${scale})`
