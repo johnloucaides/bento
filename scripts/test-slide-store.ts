@@ -405,5 +405,73 @@ console.log('\nincremental slide history capture')
   ok(JSON.stringify(restoreHistoryDoc(e).slides) === JSON.stringify(store.doc.slides), 'ordinary capture recovers after unsupported slide')
 }
 
+
+console.log('\nshared undo/redo memory budget')
+{
+  const doc = newDoc()
+  doc.slides = [emptySlide({ id: 'budget-slide' })]
+  doc.assets = { image: 'A'.repeat(100_000) }
+  const store = new Store(doc, 450_000)
+  for (let i = 0; i < 12; i++) store.commit(() => { store.doc.title = 'edit ' + i })
+  const shared = store.historyUsage()
+  ok(shared.undo === 12 && shared.bytes < 250_000 && shared.evicted === 0,
+    'unchanged large media counted once across twelve checkpoints')
+  for (const c of ['B', 'C', 'D', 'E']) {
+    store.commit(() => { store.doc.assets!.image = c.repeat(100_000) })
+    ok(store.historyUsage().bytes <= shared.limit, 'media replacement respects shared byte limit')
+  }
+  const used = store.historyUsage()
+  ok(used.undo === 2 && used.evicted > 0, 'oldest checkpoints evicted under unique-media pressure')
+  store.undo()
+  ok(store.doc.assets!.image.startsWith('D') && store.historyUsage().bytes <= used.limit,
+    'nearest undo survives budget eviction')
+  store.undo()
+  ok(store.doc.assets!.image.startsWith('C') && store.historyUsage().bytes <= used.limit,
+    'second undo remains contiguous')
+  store.undo()
+  ok(store.doc.assets!.image.startsWith('C'), 'evicted oldest checkpoints cannot be reached')
+  store.redo()
+  ok(store.doc.assets!.image.startsWith('D'), 'redo retains nearest checkpoint')
+  store.redo()
+  ok(store.doc.assets!.image.startsWith('E'), 'redo restores latest content')
+  store.undo()
+  store.commit(() => { store.doc.title = 'new branch' })
+  ok(store.historyUsage().redo === 0 && store.historyUsage().bytes <= used.limit,
+    'new edit discards redo and releases its references')
+}
+{
+  const doc = newDoc()
+  doc.slides = [emptySlide({ id: 'oversize' })]
+  const store = new Store(doc, 30_000)
+  store.commit(() => { store.doc.title = 'small edit' })
+  store.commit(() => { store.doc.assets = { huge: 'X'.repeat(100_000) } })
+  store.undo()
+  ok(!store.doc.assets?.huge && store.historyUsage().redo === 0,
+    'oversized reverse snapshot cannot prevent undo, but cannot be retained for redo')
+  store.undo()
+  ok(store.doc.title !== 'small edit', 'older valid undo remains available')
+  store.commit(() => { store.doc.assets = { huge: 'Y'.repeat(100_000) } })
+  store.commit(() => { store.doc.title = 'oversized checkpoint' })
+  ok(store.historyUsage().undo === 0 && store.historyUsage().bytes === 0,
+    'oversized forward snapshot clears discontinuous history and releases payload')
+  store.undo()
+  ok(store.doc.title === 'oversized checkpoint', 'undo never skips an oversized discarded checkpoint')
+  store.doc.assets = {}
+  store.touch()
+  store.commit(() => { store.doc.title = 'small again' })
+  ok(store.historyUsage().undo === 1 && store.historyUsage().bytes <= 30_000,
+    'history resumes after document shrinks')
+}
+{
+  const store = makeStore(['a'])
+  for (let i = 0; i < 110; i++) store.commit(() => { store.doc.title = 'count ' + i })
+  ok(store.historyUsage().undo === 100 && store.historyUsage().evicted === 10, '100-entry limit still enforced')
+  for (let i = 0; i < 100; i++) store.undo()
+  ok(store.historyUsage().undo === 0 && store.historyUsage().redo === 100, 'combined count conserved across undo')
+  for (let i = 0; i < 100; i++) store.redo()
+  ok(store.historyUsage().undo === 100 && store.historyUsage().redo === 0 && store.doc.title === 'count 109',
+    'combined count conserved across redo')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
