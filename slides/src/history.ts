@@ -85,11 +85,12 @@ export class HistoryCaptureCache {
       this.next.set(id, cached)
       return cached.json
     }
+    // Validate and detach BEFORE serialization: a getter/toJSON could
+    // otherwise change the live value during serialization and leave a
+    // comparison baseline that does not correspond to the captured record.
+    const value = clonePlain(slide)
     const json = JSON.stringify(slide) ?? 'null'
     const record = old === json ? old : json
-    // Only cache data with predictable, side-effect-free JSON semantics.
-    // Unsupported values retain the original serialization behavior.
-    const value = clonePlain(slide)
     if (value !== INVALID) this.next.set(id, { json: record, value })
     return record
   }
