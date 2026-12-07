@@ -100,6 +100,10 @@ ok(previewAllowed('not json at all') === true, 'an unparseable body is not mista
 ok(previewAllowed(ENVELOPE.replace('bento/enc', '\\u0062ento/enc')) === false,
   'raw envelope detection still handles escaped spelling')
 ok(generatedPreviewAllowed(ENVELOPE) === false, 'generated envelope still vetoes')
+ok(generatedPreviewAllowed(ENVELOPE.replace('bento/enc', '\\u0062ento/enc')) === false,
+  'noncanonical generated format falls back to full envelope detection')
+ok(generatedPreviewAllowed(JSON.stringify({ title: 'reordered', format: 'bento/slides' })) === true,
+  'reordered format field takes the conservative path')
 ok(generatedPreviewAllowed(docText({ title: 'bento/enc', assets: {} })) === true,
   'ambiguous generated token triggers full envelope check, not false veto')
 setEncryptionPassword('test-seal')
