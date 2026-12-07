@@ -5,26 +5,39 @@ import type { BentoDoc } from './model'
 export type HistoryDoc = {
   json: string
   assets?: Readonly<Record<string, string>>
+  /** Ordered independent slide records. Absent in legacy/full snapshots. */
+  slides?: readonly string[]
 }
 
 /** Asset values are immutable strings. Copy the map, not its media bytes.
  * A fresh map on restore is equally important: edits may mutate it in place.
  * Unexpected non-string maps retain the old JSON snapshot semantics. */
-export function captureHistoryDoc(doc: BentoDoc): HistoryDoc {
+export function captureHistoryDoc(doc: BentoDoc, previous?: HistoryDoc): HistoryDoc {
   const { assets, ...metadata } = doc
   // Collaboration state is always kept from the live document on restore.
   // Do not keep obsolete credentials or duplicate its potentially large state.
   delete metadata.collab
-  if (assets === undefined) return { json: JSON.stringify(metadata) }
-  if (assets === null || Array.isArray(assets) || typeof assets !== 'object'
-      || Object.values(assets).some(value => typeof value !== 'string')) {
+  const validAssets = assets === undefined || (assets !== null && !Array.isArray(assets) && typeof assets === 'object' &&
+    Object.values(assets).every(value => typeof value === 'string'))
+  if (!validAssets || !Array.isArray(metadata.slides)) {
     return { json: JSON.stringify({ ...metadata, assets }) }
   }
-  return { json: JSON.stringify(metadata), assets: { ...assets } }
+  // Compare independently serialized slide records, not an entire deck string.
+  // Matching records reuse the prior string, including when slides reorder.
+  // No reliance on object identity: the editor mutates elements in place.
+  const { slides, ...header } = metadata
+  const oldRecords = new Map(previous?.slides?.map(record => [record, record]))
+  const records = slides.map(slide => {
+    const json = JSON.stringify(slide)
+    return oldRecords.get(json) ?? json
+  })
+  return { json: JSON.stringify(header), slides: records,
+    ...(assets === undefined ? {} : { assets: { ...assets } }) }
 }
 
 export function restoreHistoryDoc(snapshot: HistoryDoc): BentoDoc {
   const doc = JSON.parse(snapshot.json) as BentoDoc
+  if (snapshot.slides !== undefined) doc.slides = snapshot.slides.map(json => JSON.parse(json))
   if (snapshot.assets !== undefined) doc.assets = { ...snapshot.assets }
   return doc
 }
