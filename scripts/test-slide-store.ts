@@ -5,6 +5,7 @@
 
 import { emptySlide, newDoc, defaultText } from '../slides/src/model.ts'
 import { Store } from '../slides/src/store.ts'
+import { captureHistoryDoc, restoreHistoryDoc } from '../slides/src/history.ts'
 import { ThumbnailChanges } from '../slides/src/editor/thumbchanges.ts'
 
 let checks = 0
@@ -287,6 +288,50 @@ console.log('\nincremental thumbnail invalidation on 1,487 slides')
   doc.slides[0].elements = [defaultText({ id: doc.slides[0].elements[0].id, html: '<p>' + 'b'.repeat(5000) + '</p>' })]
   ok(scan().dirty.join() === '0', 'large inline strings are compared without including bytes in JSON fingerprint')
   ok(scan().dirty.length === 0, 'unchanged large inline value does not trigger redraw')
+}
+
+
+console.log('\nshared slide history records')
+{
+  const store = makeStore(Array.from({ length: 1487 }, (_, i) => 'history-' + i))
+  for (const slide of store.doc.slides) slide.notes = 'N'.repeat(4000)
+  const start = captureHistoryDoc(store.doc)
+  const versions = [start]
+  for (let i = 0; i < 8; i++) {
+    store.doc.slides[471].notes = 'edit ' + i
+    versions.push(captureHistoryDoc(store.doc, versions.at(-1)))
+  }
+  const records = versions.flatMap(v => [...v.slides!])
+  const total = records.reduce((n, v) => n + v.length, 0)
+  const unique = [...new Set(records)].reduce((n, v) => n + v.length, 0)
+  ok(new Set(records).size === 1495, 'eight in-place edits create only eight additional distinct slide records')
+  ok(unique < total * 0.12, 'distinct slide-record payload is under 12% of nine complete histories')
+  console.log('  slide record payload: ' + total + ' total chars, ' + unique + ' distinct chars (not a heap measurement)')
+  const restored = restoreHistoryDoc(versions[2])
+  ok(restored.slides[471].notes === 'edit 1' && restored.slides[0].notes === 'N'.repeat(4000), 'restore reconstructs historical content')
+  restored.slides[0].notes = 'mutated restored object'
+  ok(restoreHistoryDoc(start).slides[0].notes === 'N'.repeat(4000), 'restored slide containers do not mutate history')
+  const before = versions.at(-1)!
+  const moved = store.doc.slides.pop()!
+  store.doc.slides.unshift(moved)
+  const reordered = captureHistoryDoc(store.doc, before)
+  ok(reordered.slides![0] === before.slides!.at(-1) && restoreHistoryDoc(reordered).slides[0].id === moved.id,
+    'reorder preserves records and restores ordered slides')
+  const legacy = { json: JSON.stringify(store.doc) }
+  ok(restoreHistoryDoc(legacy).slides[0].id === moved.id, 'old full snapshot codec remains readable')
+}
+{
+  const store = makeStore(['a', 'b'])
+  store.doc.slides[0].notes = 'original'
+  store.commit(() => { store.doc.slides[0].notes = 'edited' })
+  store.commit(() => { store.doc.slides.reverse() }, 'slides')
+  store.undo()
+  ok(store.doc.slides[0].id === 'a' && store.doc.slides[0].notes === 'edited', 'undo reorder preserves edit')
+  store.undo()
+  ok(store.doc.slides[0].notes === 'original', 'undo edit restores original')
+  store.redo()
+  store.redo()
+  ok(store.doc.slides[1].id === 'a' && store.doc.slides[1].notes === 'edited', 'redo restores edit and order')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
