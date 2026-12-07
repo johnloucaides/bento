@@ -135,6 +135,69 @@ export function captureHistoryDoc(doc: BentoDoc, previous?: HistoryDoc, cache?: 
   }
 }
 
+/** Estimated retained history payload, not an engine heap measurement.
+ * Count each equal immutable string once across both stacks, two bytes per
+ * UTF-16 code unit, plus estimated reference/record overhead. Never encode
+ * asset strings to calculate their size. Map keys are released when the
+ * last history reference disappears. Live document and the one comparison
+ * baseline are outside this accounting. */
+export const DEFAULT_HISTORY_BYTES = 384 * 1024 * 1024
+const REFERENCE_BYTES = 32
+const STRING_OVERHEAD = 64
+const ENTRY_OVERHEAD = 256
+
+type BudgetEntry = { doc: HistoryDoc; view: { slideIds: readonly string[]; currentId?: string } }
+
+function* historyStrings(entry: BudgetEntry): Iterable<string> {
+  const { doc, view } = entry
+  yield doc.json
+  for (const slide of doc.slides ?? []) yield slide
+  for (const id of doc.slideIds ?? []) if (id !== undefined) yield id
+  for (const [key, value] of Object.entries(doc.assets ?? {})) {
+    yield key
+    yield value
+  }
+  for (const id of view.slideIds) yield id
+  if (view.currentId !== undefined) yield view.currentId
+}
+
+export class HistoryBudget {
+  private strings = new Map<string, number>()
+  private total = 0
+  get bytes(): number { return this.total }
+
+  add(entry: BudgetEntry): void {
+    this.total += ENTRY_OVERHEAD
+    for (const value of historyStrings(entry)) {
+      const refs = this.strings.get(value) ?? 0
+      this.total += REFERENCE_BYTES
+      if (!refs) this.total += STRING_OVERHEAD + value.length * 2
+      this.strings.set(value, refs + 1)
+    }
+  }
+
+  remove(entry: BudgetEntry): void {
+    this.total -= ENTRY_OVERHEAD
+    for (const value of historyStrings(entry)) {
+      const refs = this.strings.get(value)
+      if (!refs) throw new Error('Unbalanced history accounting')
+      this.total -= REFERENCE_BYTES
+      if (refs === 1) {
+        this.strings.delete(value)
+        this.total -= STRING_OVERHEAD + value.length * 2
+      } else this.strings.set(value, refs - 1)
+    }
+  }
+
+  /** Cost of a single snapshot if it were the only retained entry. Used
+   * only under pressure, before discarding older checkpoints. */
+  static estimate(entry: BudgetEntry): number {
+    const budget = new HistoryBudget()
+    budget.add(entry)
+    return budget.bytes
+  }
+}
+
 export function restoreHistoryDoc(snapshot: HistoryDoc): BentoDoc {
   const doc = JSON.parse(snapshot.json) as BentoDoc
   if (snapshot.slides !== undefined) doc.slides = snapshot.slides.map(json => JSON.parse(json))

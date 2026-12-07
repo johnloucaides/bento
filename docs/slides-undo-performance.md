@@ -113,3 +113,33 @@ The benchmark compares phase 6a with 6b and reports capture time, retained
 heap and slide serialization counts. CI and actual browser qualification
 are pending; no measured speedup or heap reduction claimed for this phase.
 Next: qualify capture cost and introduce a shared byte-budgeted history policy.
+
+## Phase 6c — shared undo/redo payload budget
+
+The Store enforces both the existing 100-entry cap and a shared estimated
+384 MiB history payload budget. The budget counts equal immutable strings
+once across both stacks (two bytes per UTF-16 code unit), with per-string,
+per-reference and per-entry overhead estimates. It includes asset values,
+slide records, document header JSON and view/slide IDs. Reference counts
+release the accounting keys on eviction or branch discard; unchanged media
+is not charged repeatedly. No media encoding is needed to estimate size.
+The limit is an engineering default, not a browser heap measurement or a
+promise to bound total page memory; live content, the latest detached capture
+baseline, engine internals, transient capture allocations and rendering are
+outside this estimate. An explicit constructor budget supports tests.
+
+Evict farthest entries, preserving contiguous reachable history and preferring
+the newest capture. A snapshot too large to retain clears its destination
+branch rather than leaving a gap; undo can still restore an already-retained
+snapshot even when the reverse snapshot is too large for redo. The existing
+live identity and document serialization formats remain unchanged. The Store
+exposes historyUsage() with estimated bytes, limit, counts and eviction count;
+no new UI setting is introduced. The comparison cache is cleared when an
+oversized capture is discarded.
+
+Tests cover twelve checkpoints sharing one large asset, unique media
+replacement and eviction, contiguous undo/redo, redo discard on a new edit,
+oversized forward and reverse captures, resumption after shrinking content,
+and the 100-entry combined limit. Qualification pending. Actual browser heap
+and performance remain unmeasured. Next: qualify this policy, then optimize
+streaming save/export; recovery activation remains separately blocked.

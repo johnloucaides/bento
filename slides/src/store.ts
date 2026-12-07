@@ -3,7 +3,7 @@
 import { inLinearFlow } from './model'
 import type { BentoDoc, Slide, SlideElement } from './model'
 import { FROM_LIVE } from './restoregate'
-import { captureHistoryDoc, restoreHistoryDoc, HistoryCaptureCache, type HistoryDoc } from './history'
+import { captureHistoryDoc, restoreHistoryDoc, HistoryCaptureCache, HistoryBudget, DEFAULT_HISTORY_BYTES, type HistoryDoc } from './history'
 
 export type StoreEvent =
   | 'doc'        // any document mutation
@@ -43,6 +43,9 @@ export class Store {
   hoverPreview: string | null = null
 
   private historyCapture = new HistoryCaptureCache()
+  private historyBudget = new HistoryBudget()
+  private readonly historyLimit: number
+  private historyEvicted = 0
   private undoStack: HistoryEntry[] = []
   private redoStack: HistoryEntry[] = []
   private listeners = new Map<StoreEvent, Set<Listener>>()
@@ -52,8 +55,10 @@ export class Store {
    *  flow, so a live viewer sees updates but can never author them. */
   readOnly = false
 
-  constructor(doc: BentoDoc) {
+  constructor(doc: BentoDoc, historyLimit = DEFAULT_HISTORY_BYTES) {
     this.doc = doc
+    if (!Number.isSafeInteger(historyLimit) || historyLimit < 0) throw new Error('Invalid history budget')
+    this.historyLimit = historyLimit
   }
 
   on(event: StoreEvent, fn: Listener): () => void {
@@ -104,11 +109,54 @@ export class Store {
 
   // --- history ------------------------------------------------------------
 
+  /** Diagnostics for history policy; estimated payload, not total heap. */
+  historyUsage() {
+    return { bytes: this.historyBudget.bytes, limit: this.historyLimit,
+      undo: this.undoStack.length, redo: this.redoStack.length, evicted: this.historyEvicted }
+  }
+
+  private dropOldest(stack: HistoryEntry[]): void {
+    const entry = stack.shift()
+    if (!entry) return
+    this.historyBudget.remove(entry)
+    this.historyEvicted++
+  }
+
+  private clearStack(stack: HistoryEntry[], evicted = false): void {
+    for (const entry of stack) this.historyBudget.remove(entry)
+    if (evicted) this.historyEvicted += stack.length
+    stack.length = 0
+  }
+
+  /** Preserve contiguous history on each side. Evict only the farthest
+   * entries, never a middle checkpoint. A single oversized capture cannot
+   * be retained: clear the destination branch rather than jump a gap.
+   * The opposite branch still contains valid reachable history. */
+  private retain(entry: HistoryEntry, to: HistoryEntry[], from: HistoryEntry[]): void {
+    this.historyBudget.add(entry)
+    if (this.historyBudget.bytes > this.historyLimit &&
+        HistoryBudget.estimate(entry) > this.historyLimit) {
+      this.historyBudget.remove(entry)
+      this.historyEvicted++
+      this.clearStack(to, true)
+      this.historyCapture.clear()
+      return
+    }
+    to.push(entry)
+    while (to.length + from.length > MAX_UNDO || this.historyBudget.bytes > this.historyLimit) {
+      // Prefer the longer branch, but keep the freshly captured nearest
+      // checkpoint. If only that entry remains it fits by the check above.
+      if (from.length && (from.length >= to.length || to.length === 1)) this.dropOldest(from)
+      else if (to.length > 1) this.dropOldest(to)
+      else break
+    }
+  }
+
   /** Snapshot current doc state onto the undo stack. Call BEFORE a mutation. */
   checkpoint() {
-    this.undoStack.push({ doc: captureHistoryDoc(this.doc, this.undoStack.at(-1)?.doc, this.historyCapture), view: this.captureView() })
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
-    this.redoStack.length = 0
+    const entry = { doc: captureHistoryDoc(this.doc, this.undoStack.at(-1)?.doc, this.historyCapture), view: this.captureView() }
+    this.clearStack(this.redoStack)
+    this.retain(entry, this.undoStack, this.redoStack)
   }
 
   /** checkpoint() + mutate + notify, in one call. */
@@ -178,12 +226,16 @@ export class Store {
   redo() { this.restore(this.redoStack, this.undoStack) }
 
   private restore(from: HistoryEntry[], to: HistoryEntry[]) {
-    const entry = from.pop()
+    const entry = from.at(-1)
     if (!entry) return
     const before = this.captureView()
-    to.push({ doc: captureHistoryDoc(this.doc, to.at(-1)?.doc ?? entry.doc, this.historyCapture), view: before })
+    const next = restoreHistoryDoc(entry.doc)
+    const reverse = { doc: captureHistoryDoc(this.doc, to.at(-1)?.doc ?? entry.doc, this.historyCapture), view: before }
+    from.pop()
+    this.historyBudget.remove(entry)
+    this.retain(reverse, to, from)
     const live = this.doc // identity/capability is the open file's, not undoable
-    this.doc = restoreHistoryDoc(entry.doc)
+    this.doc = next
     // Undo/redo move CONTENT, never identity: keep the live docId, collab and
     // read-only mode (restoregate's FROM_LIVE) rather than the snapshot's, so
     // Cmd-Z can't flip sharing back on, resurrect a pre-"Duplicate as new deck"
