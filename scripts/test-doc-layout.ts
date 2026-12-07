@@ -28,6 +28,8 @@
 //      test-slides-doc-layout-browser.mjs)
 
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { preparePlainSaveBody, SAVE_PART_CHARS } from '../kernel/src/save-body-parts.ts'
 import { fileURLToPath } from 'node:url'
 import { configureApp } from '../kernel/src/app.ts'
 import { docText, encodeDocBody, setEncryptionPassword } from '../kernel/src/save.ts'
@@ -82,6 +84,63 @@ console.log('\nthe recovery key')
   const reread = JSON.parse(docText(mid))
   ok(Object.keys(mid).join() !== Object.keys(reread).join() && Object.keys(reread).pop() === 'assets', 'saving moves assets: the key order differs once read back')
   ok(docContentKey(mid, {}) === docContentKey(reread, {}), 'the kernel recovery key is unchanged by it (keys are compared sorted)')
+}
+
+
+console.log('\nbounded save body parts')
+{
+  const tricky = 'a'.repeat(SAVE_PART_CHARS - 1) + '😀' + '\ud800' + '\udc00' +
+    '\ud800x\udc00' + '"\\\n\u0000' + '</scr' + 'ipt>'
+  const fixtures = [
+    base(), { assets: {} }, { ...base(), assets: { a: tricky, empty: '', b: '<tag>' } },
+    { ...base(), assets: JSON.parse('{"2":"two","1":"one","__proto__":"ordinary"}') },
+    { ...base(), title: tricky, assets: { long: tricky.repeat(3) } },
+  ]
+  for (const d of fixtures) {
+    const prepared = preparePlainSaveBody(d)!
+    const parts = [...prepared.parts()]
+    const escaped = [...prepared.escapedParts()]
+    const expected = docText(d)
+    ok(parts.join('') === expected, 'parts exactly preserve legacy JSON layout')
+    ok(escaped.join('') === expected.replace(/</g, '\\u003c'), 'escaped parts exactly preserve safe raw-text body')
+    ok([...parts, ...escaped].every(p => p.length <= SAVE_PART_CHARS), 'all emitted parts bounded')
+    ok(Buffer.concat(parts.map(p => Buffer.from(p))).equals(Buffer.from(expected)), 'separate UTF-8 encoding preserves surrogate pairs')
+    ok(Buffer.concat(escaped.map(p => Buffer.from(p))).equals(Buffer.from(expected.replace(/</g, '\\u003c'))), 'escaped parts also preserve UTF-8 bytes')
+  }
+  const d = { ...base(), assets: { a: 'old' } }
+  const saved = preparePlainSaveBody(d)!
+  const old = docText(d)
+  d.assets.a = 'new'
+  d.title = 'edited'
+  ok([...saved.parts()].join('') === old, 'prepared parts do not observe later live edits')
+  ok(preparePlainSaveBody({ assets: { a: 1 } }) === null &&
+    preparePlainSaveBody({ assets: null }) === null &&
+    preparePlainSaveBody({ assets: { toJSON: () => ({ a: 'x' }) } }) === null,
+    'unsupported asset maps use legacy fallback')
+}
+{
+  const d = { ...base(), slides: Array.from({ length: 1487 }, (_, i) => ({ id: 's' + i, notes: 'N'.repeat(4000) })),
+    assets: Object.fromEntries(Array.from({ length: 135 }, (_, i) => ['a' + i, 'A'.repeat(999_996) + String(i).padStart(4, '0')])) }
+  const legacy = docText(d)
+  const expectedHash = createHash('sha256').update(legacy).digest('hex')
+  const hash = createHash('sha256')
+  let chars = 0, max = 0, count = 0, assetMapStringifies = 0
+  const stringify = JSON.stringify
+  JSON.stringify = ((v: unknown, ...args: unknown[]) => {
+    if (v === d.assets) assetMapStringifies++
+    return Reflect.apply(stringify, JSON, [v, ...args])
+  }) as typeof JSON.stringify
+  try {
+    const prepared = preparePlainSaveBody(d)!
+    for (const part of prepared.parts()) {
+      chars += part.length; max = Math.max(max, part.length); count++
+      hash.update(part)
+    }
+  } finally { JSON.stringify = stringify }
+  ok(chars >= 140_000_000 && chars === legacy.length && hash.digest('hex') === expectedHash,
+    '141 MB fixture has exact legacy byte digest without joining parts')
+  ok(max <= SAVE_PART_CHARS && assetMapStringifies === 0, 'bounded parts never stringify complete asset map')
+  console.log('  measured: ' + chars + ' chars, ' + count + ' parts, max ' + max + ' chars')
 }
 
 console.log(FAILS.length ? `\n${FAILS.length} FAILED` : '\nall checks passed')
