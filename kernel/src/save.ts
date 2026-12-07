@@ -10,6 +10,7 @@
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
 import { sharedStorageOrigin } from './net.ts'
+import { preparePlainSaveBody } from './save-body-parts.ts'
 
 const DATA_BLOCK_ID = 'bento-doc'
 // Split so the literal never appears in the bundle (it would terminate the
@@ -317,10 +318,14 @@ export function previewAllowed(body: string, encrypted = isBodySealed()): boolea
  * noncanonical spellings and all ambiguous bodies retain the full check.
  * Raw/external JSON must always use previewAllowed (duplicate keys and escaped
  * spellings are possible there). No app-specific model dependency here. */
+function canonicalPlainFormat(body: string): boolean {
+  const format = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(body.slice(0, 128))
+  return format !== null && format[1] !== 'enc'
+}
+
 export function generatedPreviewAllowed(body: string): boolean {
   if (isBodySealed()) return false
-  const format = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(body.slice(0, 128))
-  return (format !== null && format[1] !== 'enc') || previewAllowed(body)
+  return canonicalPlainFormat(body) || previewAllowed(body)
 }
 
 // Built by concatenation for the usual reason (AGENTS.md #1): these literals
@@ -750,6 +755,36 @@ export async function serializeAuto(doc: KernelDoc): Promise<string> {
   return serializeDocInto(pristine, doc)
 }
 
+/** Prepared multipart HTML for canonical plaintext documents only. Reuse the
+ * ordinary shell serializer with a small unique body, then splice exactly
+ * that script's content. Do not pass document bytes into outerHTML.
+ * Unsupported shell layouts, ambiguous formats and seals use the existing
+ * full-string path. The returned Blob is a complete portable file. */
+export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | null {
+  if (isBodySealed()) return null
+  const body = preparePlainSaveBody(doc)
+  if (!body || !canonicalPlainFormat(body.parts()[Symbol.iterator]().next().value ?? '')) return null
+  if (typeof crypto.randomUUID !== 'function') return null
+  const marker = JSON.stringify({ format: 'bento/plain', marker: crypto.randomUUID() })
+  const html = serializeBody(shell, marker, doc)
+  if (isBodySealed()) return null
+  const slot = '\n' + marker + '\n'
+  const start = html.indexOf(slot)
+  if (start < 0 || html.lastIndexOf(slot) !== start) return null
+  const opening = html.lastIndexOf(SCRIPT_OPEN, start)
+  if (opening < 0 || html.indexOf('>', opening) !== start - 1 ||
+      !html.slice(opening, start).includes(DOC_BLOCK_ID_ATTR) ||
+      html.slice(start + slot.length, start + slot.length + SCRIPT_CLOSE.length) !== SCRIPT_CLOSE) return null
+  // Make small Blobs so the constructor need not join or encode one giant
+  // JS string. A final composite Blob may retain the constituent buffers;
+  // this is not a streaming disk writer or a hard browser memory bound.
+  const parts: BlobPart[] = [html.slice(0, start), '\n']
+  for (const part of body.escapedParts()) parts.push(new Blob([part]))
+  parts.push('\n', html.slice(start + slot.length))
+  if (isBodySealed()) return null
+  return new Blob(parts, { type: 'text/html' })
+}
+
 export function suggestedFileName(doc: KernelDoc, suffix = ''): string {
   // An encrypted deck should not carry its title in the download filename
   // either — use a neutral default (the app name). The real title is kept in the
@@ -864,7 +899,7 @@ async function verifyUnchanged(handle: FsFileHandle): Promise<void> {
   throw new FileChangedOnDiskError(handle.name)
 }
 /** Write `html` through the held handle, unless the file changed on disk. */
-function writeHeld(html: string): Promise<void> {
+function writeHeld(html: string | Blob): Promise<void> {
   return heldTask(async () => {
     const handle = fileHandle
     if (!handle) throw new Error('no file handle')
@@ -1064,18 +1099,18 @@ async function pickHandle(
   }
 }
 
-async function writeHandle(handle: FsFileHandle, html: string) {
+async function writeHandle(handle: FsFileHandle, html: string | Blob) {
   // Yield to the event loop before disk I/O.
   // On Linux + Wayland it is important to give the compositor a chance to
   // commit pending frames, before Disk I/O.
   await new Promise((r) => setTimeout(r, 0))
   const writable = await handle.createWritable()
-  await writable.write(new Blob([html], { type: 'text/html' }))
+  await writable.write(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
   await writable.close()
 }
 
-export function downloadFile(html: string, name: string) {
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+export function downloadFile(html: string | Blob, name: string) {
+  const url = URL.createObjectURL(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
   const a = document.createElement('a')
   a.href = url
   a.download = name
@@ -1226,7 +1261,11 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       if (text !== null && bootBlock !== null && embeddedDocBlock(text) !== bootBlock) flagConflict(re)
     }
   }
-  const html = await serializeAuto(doc)
+  // Existing host polyfills retain their full-string compatibility path.
+  // Use multipart output only for unhosted manual saves/downloads.
+  const multipart = pristine && !(window as any).__bentoHost
+    ? serializePlainBlobInto(pristine, doc) : null
+  const html = multipart ?? await serializeAuto(doc)
   if (hasFsAccess()) {
     if (forcePicker || !fileHandle) {
       // forcePicker is only ever "Save a copy…"; a first save of an unsaved
@@ -1234,6 +1273,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       const isCopy = forcePicker
       const handle = await pickHandle(doc, '', undefined, isCopy ? 'copy' : 'in-place')
       if (!handle) return 'cancelled'
+      if (multipart && isBodySealed()) throw new Error('Seal changed during save')
       await writeHandle(handle, html)
       // "Save a copy…" keeps the open deck on the ORIGINAL (maintainer ruling,
       // 2026-10-15): the copy is written, but the editor's handle stays with the
@@ -1246,12 +1286,14 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       void persistHandle(doc, handle)
       return 'saved-as'
     }
+    if (multipart && isBodySealed()) throw new Error('Seal changed during save')
     await writeHeld(html)
     // idempotent, and the one place the ADOPTED-handle path (a dropped file) is
     // remembered too — it only matters once you have actually saved to it.
     void persistHandle(doc, fileHandle)
     return 'saved'
   }
+  if (multipart && isBodySealed()) throw new Error('Seal changed during save')
   downloadFile(html, suggestedFileName(doc))
   return 'downloaded'
 }
