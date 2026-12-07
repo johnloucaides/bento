@@ -1,0 +1,7 @@
+# Phase 7b — bounded plaintext document body parts
+
+The kernel now has a prepared plaintext body iterator, preserving the existing docText JSON byte layout (top-level assets last). Capture serializes the metadata once and retains immutable asset string references; subsequent iteration quotes asset values in slices and emits at most 262,144 UTF-16 code units per part. Surrogate pairs stay intact across boundaries, including when independently encoding each part to UTF-8. Raw-text escaped parts preserve the existing less-than escape convention. Unsupported top-level data or asset shapes return null for the legacy fallback. The entire metadata JSON is still materialized; nested media outside the top-level assets map is not optimized here.
+
+Qualification: the registered doc-layout rig compares exact JSON and escaped bytes for boundary Unicode, control characters, hostile keys, empty/absent assets, and subsequent live edits. A 1,487-slide synthetic ~141 MB fixture compares the streamed SHA-256 digest to legacy docText and asserts zero complete asset-map serialization and the part-size limit. CI pending.
+
+This is a prepared-body primitive only; it does not change production saving, encrypted serialization, host write contracts, or the portable format. Next: safe shell splice with independent preview/title veto, multipart Blob/native write integration, fallback for encrypted and legacy host saves, failure/close handling, actual browser save/reopen qualification. The recovery activation gates remain separate.
