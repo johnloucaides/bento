@@ -310,16 +310,17 @@ export function previewAllowed(body: string, encrypted = isBodySealed()): boolea
   return !encrypted && parseEnvelope(body) === null
 }
 
-/** Only for freshly generated docText/encodeDocBody output (JSON.stringify).
- * A real envelope must contain the exact JSON string token "bento/enc":
- * JSON.stringify does not escape its ASCII letters or slash. Absence proves
- * that this generated body cannot be an envelope, without materializing a
- * second document tree. Presence proves nothing: retain the full existing
- * envelope check for ambiguous bodies. Raw external input must continue to
- * use previewAllowed, which also detects escaped spellings of that token.
- * Exported only for the save regression rig, not the public window API. */
+/** Only for freshly generated docText/encodeDocBody output. JSON.stringify
+ * cannot produce duplicate object keys. A canonical first format field with
+ * a non-envelope Bento format therefore proves that this generated object
+ * is not an envelope. Inspect at most 128 characters; reordered keys,
+ * noncanonical spellings and all ambiguous bodies retain the full check.
+ * Raw/external JSON must always use previewAllowed (duplicate keys and escaped
+ * spellings are possible there). No app-specific model dependency here. */
 export function generatedPreviewAllowed(body: string): boolean {
-  return !isBodySealed() && (!body.includes('"bento/enc"') || previewAllowed(body))
+  if (isBodySealed()) return false
+  const format = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(body.slice(0, 128))
+  return (format !== null && format[1] !== 'enc') || previewAllowed(body)
 }
 
 // Built by concatenation for the usual reason (AGENTS.md #1): these literals
