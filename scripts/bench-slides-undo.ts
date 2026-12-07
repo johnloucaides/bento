@@ -12,18 +12,19 @@ import type { BentoDoc } from '../slides/src/model.ts'
 
 const edits = 8
 const mode = process.argv[2]
-if (mode !== 'old' && mode !== 'new') {
-  const results = ['old', 'new'].map(kind => {
+if (!['old', 'phase1', 'new'].includes(mode ?? '')) {
+  const results = ['old', 'phase1', 'new'].map(kind => {
     const child = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), kind], { encoding: 'utf8' })
     if (child.status !== 0) throw new Error(child.stderr || child.error?.message || String(child.signal))
     return JSON.parse(child.stdout)
   })
-  const [old, next] = results
+  const [old, phase1, next] = results
   const reduction = (a: number, b: number) => 100 * (1 - b / a)
-  console.log(JSON.stringify({ node: process.version, edits, old, next, reductionPercent: {
+  console.log(JSON.stringify({ node: process.version, edits, old, phase1, next, reductionPercent: {
     serializedBytes: reduction(old.serializedBytes, next.serializedBytes),
     checkpointMs: reduction(old.checkpointMs, next.checkpointMs),
     retainedHeap: reduction(old.retainedHeap, next.retainedHeap),
+    retainedHeapVsPhase1: reduction(phase1.retainedHeap, next.retainedHeap),
   } }, null, 2))
 } else {
   if (!global.gc) throw new Error('Run with --expose-gc')
@@ -45,11 +46,14 @@ if (mode !== 'old' && mode !== 'new') {
   let checkpointMs = 0
   for (let i = 0; i < edits; i++) {
     const t = performance.now()
-    const snapshot = mode === 'old' ? { json: JSON.stringify(doc) } : captureHistoryDoc(doc)
+    const snapshot: ReturnType<typeof captureHistoryDoc> = mode === 'old' ? { json: JSON.stringify(doc) } : mode === 'phase1'
+      ? (() => { const { assets, ...metadata } = doc; return { json: JSON.stringify(metadata), assets: { ...assets } } })()
+      : captureHistoryDoc(doc, history.at(-1))
     checkpointMs += performance.now() - t
     history.push(snapshot)
-    serializedBytes += Buffer.byteLength(snapshot.json)
+    serializedBytes += Buffer.byteLength(snapshot.json) + (snapshot.slides?.reduce((n, r) => n + Buffer.byteLength(r), 0) ?? 0)
     doc.title = `Edit ${i}`
+    doc.slides[0].elements[0].x = i + 1
   }
   global.gc()
   global.gc()
@@ -60,6 +64,7 @@ if (mode !== 'old' && mode !== 'new') {
     assert.equal(restored.title, i === 0 ? 'large deck' : `Edit ${i - 1}`)
     assert.deepEqual(restored.assets, assets)
     assert.equal(restored.slides.length, 1487)
+    assert.equal(restored.slides[0].elements[0].x, i)
   }
   console.log(JSON.stringify({ deckBytes, serializedBytes: serializedBytes / edits,
     checkpointMs: checkpointMs / edits, retainedHeap }))
