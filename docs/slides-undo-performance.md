@@ -56,3 +56,37 @@ qualification are not claimed here.
 - Incremental CRDT shadow/diff, preserving offline forks.
 - Incremental recovery journal and streaming save.
 - Coordinate with PR #2 (change tracking); qualify a real 141 MB deck on 7 GB RAM.
+
+
+## Phase 6a — shared slide history records
+
+The recovery transport remains inactive pending seal/legacy/browser gates.
+This independent optimization applies to standalone Slides as well as hosted
+documents. Undo checkpoints now split slide records from header JSON, and reuse
+matching immutable strings from the adjacent checkpoint, looking them up by
+slide ID. No reliance on mutable slide object identity. Undo/redo parses fresh
+slide objects in the recorded order; non-array slides or malformed asset maps
+retain whole-snapshot fallback. Saved document formats and the 100-entry cap
+are unchanged.
+
+The updated benchmark supports old, phase1 (media sharing only), and new
+(media and slide record sharing) in isolated processes, editing one slide and
+the title per checkpoint. Local Node v22.16.0 --experimental-strip-types
+--expose-gc, using a transcribed copy of the new codec and benchmark because
+the container lacks a full checkout:
+
+| Metric | Phase 1 | Phase 6a |
+|---|---:|---:|
+| Mean serialized payload per checkpoint | 6,030,976.5 B | 6,029,478.5 B |
+| Mean codec time | 6.77 ms | 20.01 ms |
+| Retained JS heap after 8 checkpoints | 48,258,160 B | 6,393,744 B |
+
+All eight restores per mode verified title, media, slide count and edited
+element coordinate. Retained heap decreased ~86.75% versus phase 1. This is a
+memory/time tradeoff: codec time increased ~3x versus phase 1, and all slides
+are still serialized transiently. The benchmark does NOT measure browser
+memory or end-to-end latency. Next: avoid scanning unchanged slides via verified
+mutation boundaries; introduce byte-budgeted eviction without compromising
+in-place edit, grouped edit, remote and replace semantics. The store rig
+covers 1,487 slides, one edit at a time, distinct record payload (not actual
+heap), reordering, isolated restore and undo/redo. Full repo CI pending.
