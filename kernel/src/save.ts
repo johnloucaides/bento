@@ -216,7 +216,8 @@ function serializeBody(shell: Document, body: string, doc: KernelDoc): string {
   // <-escape so the JSON can never contain "</script>" and break the file.
   block.textContent = '\n' + (body.includes('<') ? body.replace(/</g, '\\u003c') : body) + '\n'
 
-  writePreview(clone, body, doc)
+  const allowPreview = generatedPreviewAllowed(body)
+  writePreview(clone, allowPreview, doc)
 
   // An encrypted file must not carry the document title in plaintext: the
   // <title> would sit in the file beside the ciphertext that exists to hide the
@@ -227,7 +228,7 @@ function serializeBody(shell: Document, body: string, doc: KernelDoc): string {
   // the real title after unlock.
   const titleEl = clone.querySelector('title')
   if (titleEl) {
-    titleEl.textContent = previewAllowed(body)
+    titleEl.textContent = allowPreview && !isBodySealed()
       ? noNul(doc.title) + ' — ' + appConfig().appName
       : appConfig().appName
   }
@@ -307,6 +308,19 @@ export function registerPreview(fn: PreviewProvider): void {
  */
 export function previewAllowed(body: string, encrypted = isBodySealed()): boolean {
   return !encrypted && parseEnvelope(body) === null
+}
+
+/** Only for freshly generated docText/encodeDocBody output. JSON.stringify
+ * cannot produce duplicate object keys. A canonical first format field with
+ * a non-envelope Bento format therefore proves that this generated object
+ * is not an envelope. Inspect at most 128 characters; reordered keys,
+ * noncanonical spellings and all ambiguous bodies retain the full check.
+ * Raw/external JSON must always use previewAllowed (duplicate keys and escaped
+ * spellings are possible there). No app-specific model dependency here. */
+export function generatedPreviewAllowed(body: string): boolean {
+  if (isBodySealed()) return false
+  const format = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(body.slice(0, 128))
+  return (format !== null && format[1] !== 'enc') || previewAllowed(body)
 }
 
 // Built by concatenation for the usual reason (AGENTS.md #1): these literals
@@ -391,7 +405,7 @@ const PREVIEW_REMOVER =
   `(function(){var a=document.querySelectorAll('[${PREVIEW_ATTR}]');` +
   `for(var i=a.length;i--;){var n=a[i];if(n.parentNode)n.parentNode.removeChild(n)}})()`
 
-function writePreview(clone: Document, body: string, doc: KernelDoc): void {
+function writePreview(clone: Document, allowed: boolean, doc: KernelDoc): void {
   // REPLACE, NEVER APPEND. `capturePristine()` snapshots the document as it
   // was loaded, so the shell we are cloning already carries the preview the
   // PREVIOUS save wrote; appending would stack a new one on every ⌘S until the
@@ -404,7 +418,7 @@ function writePreview(clone: Document, body: string, doc: KernelDoc): void {
   // older Bento, which parked them in a <noscript>.
   for (const stale of Array.from(clone.querySelectorAll(`[${PREVIEW_ATTR}]`))) stale.remove()
 
-  if (!previewProvider || !previewAllowed(body)) return
+  if (!previewProvider || !allowed || isBodySealed()) return
 
   let el: HTMLElement | null = null
   try {
