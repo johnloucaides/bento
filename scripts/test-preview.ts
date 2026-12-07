@@ -38,7 +38,7 @@
 // preview-carrying FILE still satisfies the splice contract and asserts that
 // both rules below are still wired into the save path at all.
 
-import { decryptEnvelope, previewAllowed, previewIsSafe, setEncryptionPassword } from '../kernel/src/save.ts'
+import { decryptEnvelope, previewAllowed, generatedPreviewAllowed, docText, previewIsSafe, setEncryptionPassword } from '../kernel/src/save.ts'
 
 let failures = 0
 let checks = 0
@@ -94,6 +94,42 @@ ok(previewAllowed(PLAIN) === true, 'clearing the password restores the preview')
 ok(previewAllowed(JSON.stringify({ title: 'about bento/enc envelopes' })) === true,
   'a deck that merely mentions bento/enc still previews')
 ok(previewAllowed('not json at all') === true, 'an unparseable body is not mistaken for an envelope')
+
+// The optimized check is deliberately restricted to freshly generated JSON.
+// Raw text can encode ASCII as Unicode escapes; the public veto must parse it.
+ok(previewAllowed(ENVELOPE.replace('bento/enc', '\\u0062ento/enc')) === false,
+  'raw envelope detection still handles escaped spelling')
+ok(generatedPreviewAllowed(ENVELOPE) === false, 'generated envelope still vetoes')
+ok(generatedPreviewAllowed(docText({ title: 'bento/enc', assets: {} })) === true,
+  'ambiguous generated token triggers full envelope check, not false veto')
+setEncryptionPassword('test-seal')
+ok(generatedPreviewAllowed(PLAIN) === false, 'generated body remains vetoed by live seal')
+setEncryptionPassword(null)
+
+console.log('\nlarge generated plaintext preview decision')
+{
+  // Same approximate shape as the reported large deck. No browser/DOM heap
+  // claim: this isolates the envelope decision and counts actual parse calls.
+  const doc = { format: 'bento/slides', docId: 'large-preview', title: 'large',
+    slides: Array.from({ length: 1487 }, (_, i) => ({ id: 's' + i, notes: 'N'.repeat(4000) })),
+    assets: Object.fromEntries(Array.from({ length: 135 }, (_, i) =>
+      ['a' + i, 'A'.repeat(999_996) + String(i).padStart(4, '0')])) }
+  const body = docText(doc)
+  let calls = 0, chars = 0
+  const parse = JSON.parse
+  JSON.parse = ((text: string, ...args: unknown[]) => {
+    calls++; chars += text.length
+    return Reflect.apply(parse, JSON, [text, ...args])
+  }) as typeof JSON.parse
+  try {
+    const start = performance.now()
+    ok(body.length >= 140_000_000 && generatedPreviewAllowed(body), 'large generated plain body permits preview')
+    ok(calls === 0 && chars === 0, 'ordinary 141 MB save decision parses zero body characters')
+    console.log('  measured: ' + body.length + ' body chars, ' + chars + ' parsed, ' +
+      (performance.now() - start).toFixed(1) + ' ms for generated decision')
+    ok(!generatedPreviewAllowed(ENVELOPE) && calls === 1, 'ambiguous envelope path still uses actual parse')
+  } finally { JSON.parse = parse }
+}
 
 // --- 2. the output refusal --------------------------------------------------
 
