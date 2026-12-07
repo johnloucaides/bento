@@ -41,10 +41,12 @@ console.log('\n— source gate: the encrypted-output neutralisation is in place 
 {
   const src = readFileSync(join(root, 'kernel/src/save.ts'), 'utf8')
 
-  // The <title> write is gated on previewAllowed(body): the encrypted branch is
+  // The <title> write is gated on the shared generated-body decision and live seal: the encrypted branch is
   // the app name, never doc.title. Reverting it (the mutation) drops the gate.
-  ok(/titleEl\.textContent\s*=\s*previewAllowed\(body\)\s*\?[\s\S]{0,120}:\s*appConfig\(\)\.appName/.test(src),
-     'serializeBody neutralises <title> when the output is encrypted (previewAllowed veto)')
+  ok(/const allowPreview = generatedPreviewAllowed\(body\)/.test(src) &&
+     /titleEl\.textContent\s*=\s*allowPreview\s*&&\s*!isBodySealed\(\)\s*\?[\s\S]{0,120}:\s*appConfig\(\)\.appName/.test(src) &&
+     /function generatedPreviewAllowed\(body: string\): boolean \{\s*if \(isBodySealed\(\)\) return false[\s\S]{0,220}\|\| previewAllowed\(body\)/.test(src),
+     'serializeBody neutralises <title> under the generated-body and live-seal vetoes')
 
   // The suggested filename is gated on isBodySealed(): neutral when the body is
   // sealed by a password OR the identity seal. isEncryptionActive() is only the
