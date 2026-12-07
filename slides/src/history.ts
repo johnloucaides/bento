@@ -27,8 +27,8 @@ export function captureHistoryDoc(doc: BentoDoc, previous?: HistoryDoc): History
   // No reliance on object identity: the editor mutates elements in place.
   const { slides, ...header } = metadata
   const oldRecords = new Map(previous?.slides?.map(record => [record, record]))
-  const records = slides.map(slide => {
-    const json = JSON.stringify(slide)
+  const records = Array.from(slides, slide => {
+    const json = JSON.stringify(slide) ?? 'null'
     return oldRecords.get(json) ?? json
   })
   return { json: JSON.stringify(header), slides: records,
