@@ -571,7 +571,9 @@ const eb64 = {
 let encPassword: string | null = null
 
 /** Set (or clear with null) the password used for every subsequent save. */
+let sealRevision = 0
 export function setEncryptionPassword(p: string | null) {
+  if (encPassword !== p) sealRevision++
   encPassword = p
   announceSeal()
 }
@@ -593,8 +595,9 @@ let sealBodyKey: Promise<CryptoKey> | null = null
  * every later save closed rather than letting it write plaintext.
  */
 export function setIdentitySeal(kdoc: Uint8Array | null): void {
-  if (kdoc === null) { sealBodyKey = null; announceSeal(); return }
+  if (kdoc === null) { if (sealBodyKey) sealRevision++; sealBodyKey = null; announceSeal(); return }
   if (!(kdoc instanceof Uint8Array) || kdoc.length !== 32) throw new Error('the document key is 32 bytes')
+  sealRevision++
   sealBodyKey = crypto.subtle.importKey('raw', kdoc.slice() as BufferSource, 'HKDF', false, ['deriveKey'])
   announceSeal()
 }
@@ -762,12 +765,13 @@ export async function serializeAuto(doc: KernelDoc): Promise<string> {
  * full-string path. The returned Blob is a complete portable file. */
 export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | null {
   if (isBodySealed()) return null
+  const revision = sealRevision
   const body = preparePlainSaveBody(doc)
   if (!body || !canonicalPlainFormat(body.parts()[Symbol.iterator]().next().value ?? '')) return null
   if (typeof crypto.randomUUID !== 'function') return null
   const marker = JSON.stringify({ format: 'bento/plain', marker: crypto.randomUUID() })
   const html = serializeBody(shell, marker, doc)
-  if (isBodySealed()) return null
+  if (isBodySealed() || sealRevision !== revision) return null
   const slot = '\n' + marker + '\n'
   const start = html.indexOf(slot)
   if (start < 0 || html.lastIndexOf(slot) !== start) return null
@@ -781,7 +785,7 @@ export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | 
   const parts: BlobPart[] = [html.slice(0, start), '\n']
   for (const part of body.escapedParts()) parts.push(new Blob([part]))
   parts.push('\n', html.slice(start + slot.length))
-  if (isBodySealed()) return null
+  if (isBodySealed() || sealRevision !== revision) return null
   return new Blob(parts, { type: 'text/html' })
 }
 
@@ -799,7 +803,7 @@ export function suggestedFileName(doc: KernelDoc, suffix = ''): string {
 type SaveResult = 'saved' | 'saved-as' | 'copied' | 'downloaded' | 'cancelled'
 
 interface FsFileHandle {
-  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
+  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void>; abort?(): Promise<void> }>
   getFile?(): Promise<{ text(): Promise<string>; lastModified?: number; size?: number }>
   name: string
 }
@@ -899,12 +903,12 @@ async function verifyUnchanged(handle: FsFileHandle): Promise<void> {
   throw new FileChangedOnDiskError(handle.name)
 }
 /** Write `html` through the held handle, unless the file changed on disk. */
-function writeHeld(html: string | Blob): Promise<void> {
+function writeHeld(html: string | Blob, guard?: () => void): Promise<void> {
   return heldTask(async () => {
     const handle = fileHandle
     if (!handle) throw new Error('no file handle')
     await verifyUnchanged(handle)
-    await writeHandle(handle, html)
+    await writeHandle(handle, html, guard)
     const s = await readStamp(handle).catch(() => null)
     if (fileHandle === handle) diskStamp = s
   })
@@ -1099,14 +1103,22 @@ async function pickHandle(
   }
 }
 
-async function writeHandle(handle: FsFileHandle, html: string | Blob) {
+async function writeHandle(handle: FsFileHandle, html: string | Blob, guard?: () => void) {
   // Yield to the event loop before disk I/O.
   // On Linux + Wayland it is important to give the compositor a chance to
   // commit pending frames, before Disk I/O.
   await new Promise((r) => setTimeout(r, 0))
+  guard?.()
   const writable = await handle.createWritable()
-  await writable.write(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
-  await writable.close()
+  try {
+    guard?.()
+    await writable.write(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
+    guard?.()
+    await writable.close()
+  } catch (err) {
+    try { await writable.abort?.() } catch { /* preserve original error */ }
+    throw err
+  }
 }
 
 export function downloadFile(html: string | Blob, name: string) {
@@ -1263,9 +1275,13 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
   }
   // Existing host polyfills retain their full-string compatibility path.
   // Use multipart output only for unhosted manual saves/downloads.
+  const saveSealRevision = sealRevision
   const multipart = pristine && !(window as any).__bentoHost
     ? serializePlainBlobInto(pristine, doc) : null
   const html = multipart ?? await serializeAuto(doc)
+  const guard = multipart ? () => {
+    if (isBodySealed() || sealRevision !== saveSealRevision) throw new Error('Seal changed during save')
+  } : undefined
   if (hasFsAccess()) {
     if (forcePicker || !fileHandle) {
       // forcePicker is only ever "Save a copy…"; a first save of an unsaved
@@ -1273,8 +1289,8 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       const isCopy = forcePicker
       const handle = await pickHandle(doc, '', undefined, isCopy ? 'copy' : 'in-place')
       if (!handle) return 'cancelled'
-      if (multipart && isBodySealed()) throw new Error('Seal changed during save')
-      await writeHandle(handle, html)
+      guard?.()
+      await writeHandle(handle, html, guard)
       // "Save a copy…" keeps the open deck on the ORIGINAL (maintainer ruling,
       // 2026-10-15): the copy is written, but the editor's handle stays with the
       // original and the copy is NOT remembered as this doc's handle — so the
@@ -1286,14 +1302,14 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       void persistHandle(doc, handle)
       return 'saved-as'
     }
-    if (multipart && isBodySealed()) throw new Error('Seal changed during save')
-    await writeHeld(html)
+    guard?.()
+    await writeHeld(html, guard)
     // idempotent, and the one place the ADOPTED-handle path (a dropped file) is
     // remembered too — it only matters once you have actually saved to it.
     void persistHandle(doc, fileHandle)
     return 'saved'
   }
-  if (multipart && isBodySealed()) throw new Error('Seal changed during save')
+  guard?.()
   downloadFile(html, suggestedFileName(doc))
   return 'downloaded'
 }
