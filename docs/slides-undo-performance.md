@@ -90,3 +90,26 @@ mutation boundaries; introduce byte-budgeted eviction without compromising
 in-place edit, grouped edit, remote and replace semantics. The store rig
 covers 1,487 slides, one edit at a time, distinct record payload (not actual
 heap), reordering, isolated restore and undo/redo. Full repo CI pending.
+
+## Phase 6b — incremental capture with detached comparison baseline
+
+The Store owns one latest-capture cache of detached plain slide data and its
+serialized record. Checkpoints compare all live slides against that baseline,
+using short identity lookups and exact ordered own-data-property comparison.
+Unchanged slide records skip JSON.stringify entirely; changed records are
+serialized and detached individually. No mutation hints or live mutable
+references are trusted. The baseline is replaced each capture and is not
+retained per historical entry. Nonplain containers, accessors, custom toJSON,
+sparse arrays and unsupported values use conservative serialization; old
+snapshot restore and 100-entry cap are unchanged.
+
+Acceptance in the existing Store rig: first capture of 1,487 slides serializes
+1,487 records; one nested edit serializes one record; two offscreen edits
+serialize two; pure reorder serializes zero. Undo/redo, independent restoration
+and fallback behavior are tested. This reduces serialization calls on the
+ordinary edit by 99.93%, but still traverses the document's slide metadata.
+It adds one detached baseline of containers (immutable strings are shared).
+The benchmark compares phase 6a with 6b and reports capture time, retained
+heap and slide serialization counts. CI and actual browser qualification
+are pending; no measured speedup or heap reduction claimed for this phase.
+Next: qualify capture cost and introduce a shared byte-budgeted history policy.
