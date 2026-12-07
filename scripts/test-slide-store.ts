@@ -5,7 +5,7 @@
 
 import { emptySlide, newDoc, defaultText } from '../slides/src/model.ts'
 import { Store } from '../slides/src/store.ts'
-import { captureHistoryDoc, restoreHistoryDoc } from '../slides/src/history.ts'
+import { captureHistoryDoc, restoreHistoryDoc, HistoryCaptureCache } from '../slides/src/history.ts'
 import { ThumbnailChanges } from '../slides/src/editor/thumbchanges.ts'
 
 let checks = 0
@@ -332,6 +332,77 @@ console.log('\nshared slide history records')
   store.redo()
   store.redo()
   ok(store.doc.slides[1].id === 'a' && store.doc.slides[1].notes === 'edited', 'redo restores edit and order')
+}
+
+
+console.log('\nincremental slide history capture')
+{
+  const store = makeStore(Array.from({ length: 1487 }, (_, i) => 'incremental-' + i))
+  for (const slide of store.doc.slides) {
+    slide.notes = 'N'.repeat(4000)
+    slide.elements.push(defaultText({ id: 'element-' + slide.id, html: '<p>original</p>' }))
+  }
+  const original = JSON.stringify
+  let serialized = 0
+  JSON.stringify = ((value: unknown, ...args: unknown[]) => {
+    if (value && typeof value === 'object' && typeof (value as any).id === 'string' &&
+      (value as any).id.startsWith('incremental-')) serialized++
+    return Reflect.apply(original, JSON, [value, ...args])
+  }) as typeof JSON.stringify
+  try {
+    store.checkpoint()
+    ok(serialized === 1487, 'initial capture serializes all slides')
+    serialized = 0
+    store.doc.slides[471].elements[0].x += 5
+    store.touch()
+    store.checkpoint()
+    ok(serialized === 1, 'one nested in-place edit serializes exactly one of 1487 slides')
+    serialized = 0
+    store.doc.slides[0].notes = 'changed offscreen'
+    store.doc.slides[900].elements[0].y += 5
+    store.touch()
+    store.checkpoint()
+    ok(serialized === 2, 'two unhinted changes on non-current slides are detected')
+    serialized = 0
+    store.doc.slides.reverse()
+    store.touch('slides')
+    store.checkpoint()
+    ok(serialized === 0, 'pure slide reorder does not serialize any slide records')
+    store.doc.slides[0].notes = 'after checkpoint'
+    store.touch()
+    store.undo()
+    ok(store.doc.slides[0].id === 'incremental-1486' && store.doc.slides[0].notes === 'N'.repeat(4000),
+      'undo restores the detached checkpoint in the correct order')
+    store.redo()
+    ok(store.doc.slides[0].notes === 'after checkpoint', 'redo restores the in-place edit')
+  } finally { JSON.stringify = original }
+}
+{
+  const store = makeStore(['a', 'b'])
+  const cache = new HistoryCaptureCache()
+  const first = captureHistoryDoc(store.doc, undefined, cache)
+  store.doc.slides[0].elements.push(defaultText({ html: '<p>changed</p>' }))
+  const second = captureHistoryDoc(store.doc, first, cache)
+  ok(restoreHistoryDoc(first).slides[0].elements.length === 0 &&
+    restoreHistoryDoc(second).slides[0].elements.length === 1, 'cache cannot mutate retained historical slide objects')
+  const weird = store.doc.slides[1] as any
+  let value = 'first'
+  Object.defineProperty(weird, 'notes', { enumerable: true, configurable: true, get: () => value })
+  const a = captureHistoryDoc(store.doc, second, cache)
+  value = 'second'
+  const b = captureHistoryDoc(store.doc, a, cache)
+  ok(restoreHistoryDoc(a).slides[1].notes === 'first' && restoreHistoryDoc(b).slides[1].notes === 'second',
+    'accessor-backed slide takes the conservative serialization path')
+  delete weird.notes
+  weird.toJSON = () => ({ id: 'b', elements: [], notes: value })
+  const c = captureHistoryDoc(store.doc, b, cache)
+  value = 'third'
+  const d = captureHistoryDoc(store.doc, c, cache)
+  ok(restoreHistoryDoc(c).slides[1].notes === 'second' && restoreHistoryDoc(d).slides[1].notes === 'third',
+    'custom toJSON is never treated as unchanged plain data')
+  delete weird.toJSON
+  const e = captureHistoryDoc(store.doc, d, cache)
+  ok(JSON.stringify(restoreHistoryDoc(e).slides) === JSON.stringify(store.doc.slides), 'ordinary capture recovers after unsupported slide')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
