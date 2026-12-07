@@ -7,6 +7,7 @@ export type HistoryDoc = {
   assets?: Readonly<Record<string, string>>
   /** Ordered independent slide records. Absent in legacy/full snapshots. */
   slides?: readonly string[]
+  slideIds?: readonly (string | undefined)[]
 }
 
 /** Asset values are immutable strings. Copy the map, not its media bytes.
@@ -26,12 +27,15 @@ export function captureHistoryDoc(doc: BentoDoc, previous?: HistoryDoc): History
   // Matching records reuse the prior string, including when slides reorder.
   // No reliance on object identity: the editor mutates elements in place.
   const { slides, ...header } = metadata
-  const oldRecords = new Map(previous?.slides?.map(record => [record, record]))
-  const records = Array.from(slides, slide => {
+  // Index by short slide identity rather than hashing every large JSON string.
+  const oldRecords = new Map(previous?.slideIds?.map((id, i) => [id, previous.slides?.[i]]))
+  const slideIds = Array.from(slides, slide => slide?.id)
+  const records = Array.from(slides, (slide, i) => {
     const json = JSON.stringify(slide) ?? 'null'
-    return oldRecords.get(json) ?? json
+    const old = oldRecords.get(slideIds[i])
+    return old === json ? old : json
   })
-  return { json: JSON.stringify(header), slides: records,
+  return { json: JSON.stringify(header), slides: records, slideIds,
     ...(assets === undefined ? {} : { assets: { ...assets } }) }
 }
 
