@@ -143,3 +143,27 @@ oversized forward and reverse captures, resumption after shrinking content,
 and the 100-entry combined limit. Qualification pending. Actual browser heap
 and performance remain unmeasured. Next: qualify this policy, then optimize
 streaming save/export; recovery activation remains separately blocked.
+
+## Phase 7a — eliminate redundant save-time body parsing
+
+The shared kernel serializer previously parsed the complete plaintext document
+body to check the preview veto and again to decide the saved title. A generated
+JSON object with a canonical first format field identifying a non-envelope Bento
+format cannot contain a second format key: JSON.stringify emits unique object
+keys. The new internal generated-body decision inspects at most 128 characters
+and avoids the full parse for that ordinary case. All ambiguous, reordered,
+noncanonical and envelope cases use the original previewAllowed check. Arbitrary
+external JSON continues to require that original check. The decision is reused
+for preview and title, with a fresh live-seal check before each. No changes to
+HTML structure, document JSON layout, output escaping, encryption envelopes,
+file permission or write acknowledgement.
+
+The preview rig verifies envelope and live-seal veto, escaped envelope spelling,
+reordered fields, ambiguous generated text, and an approximately 141 MB fixture
+(1,487 slides and 135 MB assets) with zero JSON.parse calls/characters in the
+canonical generated decision. This eliminates up to two full body parses per
+ordinary save, not two measured copies of browser heap. CI and real-browser
+measurements pending. This first step does not yet stream file output: document
+JSON and HTML are still materialized, and the existing Blob/write path remains.
+Next: bounded document-body parts, safe shell splice and native streaming/Blob
+output, retaining full-string compatibility for legacy hosts and sealed saves.
