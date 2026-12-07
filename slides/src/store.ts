@@ -105,7 +105,7 @@ export class Store {
 
   /** Snapshot current doc state onto the undo stack. Call BEFORE a mutation. */
   checkpoint() {
-    this.undoStack.push({ doc: captureHistoryDoc(this.doc), view: this.captureView() })
+    this.undoStack.push({ doc: captureHistoryDoc(this.doc, this.undoStack.at(-1)?.doc), view: this.captureView() })
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
     this.redoStack.length = 0
   }
@@ -180,7 +180,7 @@ export class Store {
     const entry = from.pop()
     if (!entry) return
     const before = this.captureView()
-    to.push({ doc: captureHistoryDoc(this.doc), view: before })
+    to.push({ doc: captureHistoryDoc(this.doc, to.at(-1)?.doc ?? entry.doc), view: before })
     const live = this.doc // identity/capability is the open file's, not undoable
     this.doc = restoreHistoryDoc(entry.doc)
     // Undo/redo move CONTENT, never identity: keep the live docId, collab and
