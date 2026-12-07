@@ -3,7 +3,7 @@
 import { inLinearFlow } from './model'
 import type { BentoDoc, Slide, SlideElement } from './model'
 import { FROM_LIVE } from './restoregate'
-import { captureHistoryDoc, restoreHistoryDoc, type HistoryDoc } from './history'
+import { captureHistoryDoc, restoreHistoryDoc, HistoryCaptureCache, type HistoryDoc } from './history'
 
 export type StoreEvent =
   | 'doc'        // any document mutation
@@ -42,6 +42,7 @@ export class Store {
   /** editor-only: which showOnHover set the canvas previews (never saved) */
   hoverPreview: string | null = null
 
+  private historyCapture = new HistoryCaptureCache()
   private undoStack: HistoryEntry[] = []
   private redoStack: HistoryEntry[] = []
   private listeners = new Map<StoreEvent, Set<Listener>>()
@@ -105,7 +106,7 @@ export class Store {
 
   /** Snapshot current doc state onto the undo stack. Call BEFORE a mutation. */
   checkpoint() {
-    this.undoStack.push({ doc: captureHistoryDoc(this.doc, this.undoStack.at(-1)?.doc), view: this.captureView() })
+    this.undoStack.push({ doc: captureHistoryDoc(this.doc, this.undoStack.at(-1)?.doc, this.historyCapture), view: this.captureView() })
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
     this.redoStack.length = 0
   }
@@ -180,7 +181,7 @@ export class Store {
     const entry = from.pop()
     if (!entry) return
     const before = this.captureView()
-    to.push({ doc: captureHistoryDoc(this.doc, to.at(-1)?.doc ?? entry.doc), view: before })
+    to.push({ doc: captureHistoryDoc(this.doc, to.at(-1)?.doc ?? entry.doc, this.historyCapture), view: before })
     const live = this.doc // identity/capability is the open file's, not undoable
     this.doc = restoreHistoryDoc(entry.doc)
     // Undo/redo move CONTENT, never identity: keep the live docId, collab and
