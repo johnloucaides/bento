@@ -12,7 +12,7 @@ import { deflateSync } from 'node:zlib'
 import { performance } from 'node:perf_hooks'
 
 const N = 1487, ASSETS = 135, batch = 10
-const edits = Number(process.env.BENTO_BENCH_EDITS ?? 30)
+const edits = Number(process.env.BENTO_BENCH_EDITS ?? 100)
 assert(Number.isSafeInteger(edits) && edits >= 10 && edits <= 1000 && edits % batch === 0)
 const dir = mkdtempSync(join(tmpdir(), 'bento-large-deck-'))
 const file = join(dir, 'benchmark.bento.html')
@@ -148,6 +148,7 @@ try {
   page.on('crash', () => errors.push('renderer crashed'))
   const cdp = await context.newCDPSession(page)
   const sample = async (label) => {
+    const beforeGc = await cdp.send('Runtime.getHeapUsage')
     await cdp.send('HeapProfiler.collectGarbage')
     const heap = await cdp.send('Runtime.getHeapUsage')
     const dom = await cdp.send('Memory.getDOMCounters')
@@ -158,7 +159,7 @@ try {
     }))
     assert.equal(ui.rows, N, 'all slide rows retained')
     assert(ui.previews > 0 && ui.previews <= 24, 'bounded mounted previews')
-    report.samples.push({ label, ...heap, ...dom, ...ui })
+    report.samples.push({ label, beforeGcUsedSize: beforeGc.usedSize, ...heap, ...dom, ...ui })
     console.log('BENCH sample ' + JSON.stringify(report.samples.at(-1)))
   }
   const boot = performance.now()
@@ -230,6 +231,25 @@ try {
   report.p95EditRoundTripMs = sorted[Math.ceil(sorted.length * 0.95) - 1]
   report.retainedJsHeapGrowthBytes = report.samples.at(-1).usedSize - report.samples[0].usedSize
   report.saved = saved
+  // Compact machine-readable record for the check's successful-run log.
+  // Report samples, not a claim of continuously monitored renderer peak.
+  const metrics = {
+    bodyBytes, mediaChars, slides: N, edits, bootMs: report.bootMs,
+    p95EditRoundTripMs: report.p95EditRoundTripMs, undoMs: report.undoMs,
+    initialHeapBytes: report.samples[0].usedSize,
+    finalHeapBytes: report.samples.at(-1).usedSize,
+    maxSampledHeapBytes: Math.max(...report.samples.map(s => s.beforeGcUsedSize)),
+    retainedJsHeapGrowthBytes: report.retainedJsHeapGrowthBytes,
+    retainedHeapSamples: report.samples.map(s => ({ label: s.label, bytes: s.usedSize })),
+    maxMountedPreviews: Math.max(...report.samples.map(s => s.previews)),
+    recoveryCount: report.recovery.filter(r => r.store === 'recovery').length,
+    recoveryBytes: report.recovery.filter(r => r.store === 'recovery').reduce((n,r) => n + r.chars, 0),
+    versionCount: report.recovery.filter(r => r.store === 'versions').length,
+    maxRecoveryAckMs: Math.max(0, ...report.recovery.filter(r => r.store === 'recovery').map(r => r.ackMs)),
+    nativeWriteCount: report.native.writes, nativeMaxWriteBytes: report.native.maxBytes,
+    nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
+  }
+  console.log('BENCH metrics ' + JSON.stringify(metrics))
   console.log('BENCH result ' + JSON.stringify(report))
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,
     '\n### Bento large-deck benchmark\n\n' + '~~~json\n' + JSON.stringify(report, null, 2) + '\n~~~\n')

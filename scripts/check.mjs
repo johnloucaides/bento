@@ -600,6 +600,22 @@ function report(c, r) {
   const t = r.status === 'cached' || r.status === 'not here' || r.status === 'left' ? '' : secs(r.ms)
   const mark = { ok: 'ok  ', cached: 'ok  ', FAIL: 'FAIL', SKIP: 'SKIP', 'not here': 'HERE', left: 'LEFT' }[r.status]
   console.log(`${mark} ${t.padStart(6)}  ${label(s).padEnd(44)} ${s.id}${c.rerun ? '  (rerun alone)' : ''}${r.note ? `  (${r.note})` : ''}`)
+  // Successful benchmarks need observable measurements, not just a green row.
+  // Restrict to the known rig and a bounded, validated JSON record. Print
+  // serialized JSON rather than arbitrary child-process output or commands.
+  if (r.status === 'ok' && label(s) === 'test-slides-large-deck-browser.mjs' && r.out) {
+    const line = r.out.split('\n').find(l => l.startsWith('BENCH metrics '))
+    if (line && line.length <= 20000) {
+      try {
+        const metrics = JSON.parse(line.slice('BENCH metrics '.length))
+        if (metrics && typeof metrics === 'object' && Number.isFinite(metrics.edits) &&
+            Number.isFinite(metrics.finalHeapBytes)) {
+          console.log('BENCH metrics ' + JSON.stringify(metrics))
+          if (r.peakMb) console.log('BENCH process-tree peak MiB ' + Math.round(r.peakMb))
+        }
+      } catch { /* malformed diagnostic is not a test result */ }
+    }
+  }
   if (r.status === 'FAIL' && r.out) {
     if (ON_CI) console.log(`::group::${s.id} output (its failing lines, then its last 25)`)
     console.log(failText(r.out))
