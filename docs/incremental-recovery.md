@@ -387,3 +387,42 @@ measured peak browser memory; strings may still be compared or flattened by
 the engine, and snapshot parsing/gating still costs memory. CI and packaged
 browser qualification pending. This is the first part of roadmap turn 2;
 standalone checkpoint capture itself still produces a full legacy JSON string.
+
+## Phase 8e.2 — skip capture when local storage cannot accept it
+
+PR #31 merged as 84ec3e531748f03c1cdca42df7e9ff44acd9c403 after CI run
+48071366710: 33 fresh checks passed, including restore-gate red-on-base rows
+for media serialization and editor wiring, and packaged slides browser save.
+
+A successful standalone checkpoint must still produce one complete JSON string
+for the frozen version-1 reader. Splitting into strings is not inherently a
+memory optimization. A local Node 22.16.0 synthetic experiment used 1,487 slides
+with 4,000-character notes and 135 separately materialized base64 strings of
+1 million characters each, excluding collab. Each strategy ran in a fresh
+process twice with explicit GC before capture and Buffer.from(json) afterwards
+as a proxy for a consumer materializing the entire string (not IndexedDB).
+All produced 140,987,529 characters. Native stringify allocated about 147 MB
+of JS heap after capture; stringify metadata and the asset map separately
+allocated about 147 MB before consumer materialization and 152 MB after;
+joining independently quoted assets allocated about 287–288 MB. Peak process
+RSS was 435–446 MiB (native), 454–466 MiB (separate map), and 571–574 MiB
+(joined parts). Native capture took 515–544 ms; timing is illustrative only.
+Keep native stringify rather than introduce a speculative split serializer.
+These results are local isolated Node observations, not renderer or browser I/O
+measurements. No successful-checkpoint memory win is claimed.
+
+The actual change avoids full-document capture when IndexedDB is absent or
+when the page's existing cached database-open result has already failed.
+It does not add an await before capture on a usable or still-opening database.
+Standalone recovery and paired checkpoints continue to report false when
+storage cannot accept them; local-only version writes remain best effort.
+Host recovery must still capture and write even when local storage is missing,
+including paired checkpoints. The experimental incremental path remains inactive.
+Two isolated autosave rig cases simulate missing IndexedDB and a previously
+observed open denial, instrument full-document stringify calls, and require
+zero captures for three local-only requests and exact successful host recovery.
+For a representative 141 MB deck, three such futile calls would have generated
+about 423 MB of logical JSON; the new path generates none. CI pending.
+This closes the conservative serializer investigation but does not reduce
+successful standalone writes. Next: checkpoint scheduling and version browsing;
+keep the full endurance and host security gates outstanding.
