@@ -216,7 +216,7 @@ for (const ev of ['slides', 'selection'] as const) {
   const store = new Store(victimDoc());
   const s = new SyncSession(store);
   await settle(40);
-  const inner = s as unknown as { onFrame: (f: unknown) => void; send: (f: Rec) => void; shadow: string };
+  const inner = s as unknown as { onFrame: (f: unknown) => void; send: (f: Rec) => void; shadow: Rec };
   const sent: Rec[] = [];
   inner.send = (x) => { sent.push(x); };
   let after = 0;
@@ -231,7 +231,7 @@ for (const ev of ['slides', 'selection'] as const) {
   try { inner.onFrame({ t: 'hello', a: 'newcomer', vv: {}, pv: SYNC_V, p: { name: 'New', color: '#fff', slide: 's', sel: [] } }); } catch { /* judged below */ }
   ok(sent.some((x) => x.t === 'need'), 'a newcomer is still asked for what this copy lacks');
   s.flush();
-  ok(JSON.parse(inner.shadow).title === 'good', 'and the change is not sent again as ours');
+  ok(inner.shadow.title === 'good', 'and the change is not sent again as ours');
   s.stop?.();
 }
 {
