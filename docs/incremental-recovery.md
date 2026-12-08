@@ -281,3 +281,23 @@ review browser-origin version protection and recovery purge races. A local
 cancel predicate alone cannot protect an already in-flight host commit. The
 new path still encodes all metadata and full version JSON when due. The
 standalone/no-host path still writes full recovery snapshots.
+
+
+## Phase 8b — avoid unnecessary version-history body reads
+
+The standalone and hosted version write path now counts the docId index before
+pruning. For at most twenty versions there are zero existing snapshot-body
+reads. Above the cap, timestamp/key metadata alone is retained across a value
+cursor (the browser must still read each value to obtain its timestamp); scan
+and deletion are atomic. Preserve timestamp order and stable ties even after
+clock jumps. Sealed and ordinary version deletion use key-only cursors for
+both current and legacy database stores. No new DB or schema upgrade.
+
+Regression tests count index calls below and above the cap and verify clock
+jump ordering, per-document isolation, and sealed current/legacy key-only
+purge. CI pending. For nineteen previous 141 MB versions the removed scan
+would have materialized twenty snapshots including the new one (~2.82 GB
+logical JSON payload); this is avoided workload, not measured browser heap.
+Full version write and listVersions UI still materialize complete bodies.
+Standalone recovery remains full snapshots; no activation of experimental
+incremental recovery. Above-cap cursor reads remain a separate optimization.

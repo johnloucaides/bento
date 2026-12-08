@@ -406,9 +406,35 @@ export async function clearRecovery(docId: string): Promise<void> {
 /** Delete every version-history snapshot for a docId. Used when a deck is
  *  encrypted: the plaintext snapshots written before encryption was enabled must
  *  not linger in IndexedDB (they'd defeat the encryption the user just turned on). */
+/** Purges must not deserialize plaintext bodies, especially while sealed.
+ * Key cursors expose the primary key, not the snapshot value. Both the
+ * current and frozen-shell legacy DBs have this same docId index. */
+function deleteVersionKeysIn(store: IDBObjectStore, docId: string): void {
+  const request = store.index('docId').openKeyCursor(IDBKeyRange.only(docId))
+  request.onsuccess = () => {
+    const cursor = request.result
+    if (!cursor) return
+    store.delete(cursor.primaryKey)
+    cursor.continue()
+  }
+}
+
+async function deleteVersionKeys(db: IDBDatabase, docId: string): Promise<void> {
+  await new Promise<void>(resolve => {
+    let t: IDBTransaction
+    try {
+      t = db.transaction(VERSIONS, 'readwrite')
+      deleteVersionKeysIn(t.objectStore(VERSIONS), docId)
+    } catch { resolve(); return }
+    t.oncomplete = () => resolve()
+    t.onabort = () => resolve()
+    t.onerror = () => resolve()
+  })
+}
+
 export async function clearVersions(docId: string): Promise<void> {
-  const all = await versionsOf(docId) // NOT listVersions: it reads nothing while sealed, and this must still delete
-  await Promise.all(all.map((v) => tx(VERSIONS, 'readwrite', (s) => s.delete(v.id!))))
+  const db = await openDb()
+  if (db) await deleteVersionKeys(db, docId)
   if (isBodySealed()) await purgeLegacy(docId, VERSIONS)
 }
 
@@ -433,10 +459,7 @@ async function purgeLegacy(docId: string, store: typeof RECOVERY | typeof VERSIO
       try { t = legacy.transaction(store, 'readwrite') } catch { resolve(); return }
       const os = t.objectStore(store)
       if (store === RECOVERY) os.delete(docId)
-      else {
-        const cur = os.index('docId').openCursor(IDBKeyRange.only(docId))
-        cur.onsuccess = () => { const c = cur.result; if (c) { c.delete(); c.continue() } }
-      }
+      else deleteVersionKeysIn(os, docId)
       t.oncomplete = () => resolve()
       t.onerror = () => resolve()
       t.onabort = () => resolve()
@@ -475,12 +498,45 @@ async function addCapturedVersion(snap: Snapshot): Promise<void> {
     return s.add(snap)
   })
   if (key == null || isBodySealed()) return
-  // prune to the newest MAX_VERSIONS for this doc
-  const all = await versionsOf(snap.docId)
-  if (all.length > MAX_VERSIONS) {
-    const doomed = all.slice(MAX_VERSIONS)
-    await Promise.all(doomed.map((v) => tx(VERSIONS, 'readwrite', (s) => s.delete(v.id!))))
-  }
+  await pruneVersionCount(snap.docId)
+}
+
+/** Below the cap, counting the index is sufficient: no version body is
+ * loaded. Above the cap, keep only timestamps and keys while scanning, not
+ * an array of every full document. Timestamp order (including clock jumps
+ * and the original stable tie order) is unchanged. Scan and eviction share
+ * one transaction so competing tabs cannot prune from stale metadata.
+ * No schema upgrade, secondary plaintext store, or frozen-shell change. */
+async function pruneVersionCount(docId: string): Promise<void> {
+  const db = await openDb()
+  if (!db || isBodySealed()) return
+  await new Promise<void>(resolve => {
+    let t: IDBTransaction
+    try { t = db.transaction(VERSIONS, 'readwrite') } catch { resolve(); return }
+    t.oncomplete = () => resolve()
+    t.onabort = () => resolve()
+    t.onerror = () => resolve()
+    const store = t.objectStore(VERSIONS)
+    const index = store.index('docId')
+    const range = IDBKeyRange.only(docId)
+    const count = index.count(range)
+    count.onsuccess = () => {
+      if (count.result <= MAX_VERSIONS || isBodySealed()) return
+      const rows: { key: IDBValidKey; at: number }[] = []
+      const request = index.openCursor(range)
+      request.onsuccess = () => {
+        if (isBodySealed()) { t.abort(); return }
+        const cursor = request.result
+        if (cursor) {
+          rows.push({ key: cursor.primaryKey, at: (cursor.value as Snapshot).at })
+          cursor.continue()
+        } else {
+          rows.sort((a, b) => b.at - a.at)
+          for (const row of rows.slice(MAX_VERSIONS)) store.delete(row.key)
+        }
+      }
+    }
+  })
 }
 
 export async function listVersions(docId: string): Promise<Snapshot[]> {
@@ -488,8 +544,8 @@ export async function listVersions(docId: string): Promise<Snapshot[]> {
   return versionsOf(docId)
 }
 
-/** Every version snapshot for a docId, newest first, whatever the seal: for
- *  this module's own pruning and purging, never handed to an app. */
+/** Every version snapshot for a docId, newest first. The public caller
+ * checks the seal before entering; housekeeping does not use this reader. */
 async function versionsOf(docId: string): Promise<Snapshot[]> {
   const db = await openDb()
   if (!db) return []
