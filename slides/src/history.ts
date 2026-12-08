@@ -29,7 +29,8 @@ function dataKeys(v: object): string[] | null {
   return keys
 }
 
-function clonePlain(v: unknown, active: Set<object> = new Set()): unknown {
+type HistoryContainer = object
+function clonePlain(v: unknown, active = new Set<HistoryContainer>()): unknown {
   if (v === null || v === undefined || typeof v === 'string' ||
     typeof v === 'number' || typeof v === 'boolean') return v
   if (typeof v !== 'object' || active.has(v)) return INVALID
