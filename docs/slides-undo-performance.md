@@ -167,3 +167,27 @@ measurements pending. This first step does not yet stream file output: document
 JSON and HTML are still materialized, and the existing Blob/write path remains.
 Next: bounded document-body parts, safe shell splice and native streaming/Blob
 output, retaining full-string compatibility for legacy hosts and sealed saves.
+
+## Phase 8a — representative packaged-browser benchmark
+
+A deterministic synthetic 1,487-slide deck with 135 distinct valid 500x500
+PNG assets (~135 MB encoded media and ~141 MB total document body) boots the
+actual packaged Slides shell on loopback. It checks the complete asset set and
+decodes a thumbnail image; it performs 30 real keyboard edits by default in
+batches of ten, waits for acknowledged standalone IndexedDB recovery after each
+batch, and samples CDP retained JS heap, backing storage (where exposed), DOM
+nodes and mounted previews after explicit GC. It measures input-to-model round
+trip including Playwright overhead (not pure editor handler time), undo and
+redo, genuine OPFS sequential save, and validates all saved media and final
+coordinate. The report includes recovery and version payload lengths and
+native write size/concurrency. Reports print as BENCH JSON and to GitHub's step
+summary when available. BENTO_BENCH_EDITS=1000 enables the longer run.
+
+First qualification temporarily runs in the quick tier to obtain a runner
+measurement, then the rig should move to full per upstream tier policy. No
+actual benchmark result yet; this is not the user's deck or 7 GB machine,
+and CDP retained JS heap is not total renderer/system RSS or peak memory.
+Standalone recovery remains whole-snapshot; this benchmark exposes that cost
+rather than claiming it was removed. The 1,000-edit endurance target and
+historical baseline comparison remain separate. Upstream integration PR #25
+must qualify and merge before this PR lands.
