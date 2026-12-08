@@ -28,7 +28,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gateRestored } from '../slides/src/restoregate.ts'
-import { docContentKey, sameRecoveryContent } from '../slides/src/autosave.ts'
+import * as autosave from '../slides/src/autosave.ts'
+const { docContentKey } = autosave
+// The CI red-on-base check overlays this rig on the previous implementation.
+const sameRecoveryContent: (a: BentoDoc, b: BentoDoc) => boolean = Reflect.get(autosave, 'sameRecoveryContent') ?? ((a, b) => docContentKey(a) === docContentKey(b))
 import { starterDoc } from '../slides/src/starterdeck.ts'
 import { defaultChart, defaultCode, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText, newDoc, type BentoDoc } from '../slides/src/model.ts'
 
