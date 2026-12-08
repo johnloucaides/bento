@@ -104,7 +104,7 @@ ok(copyEntry.includes('await prepareSaveOutput(doc)') && /keepHandle: false, pur
   'projected document exports use encryption-aware output and cannot retarget the held file')
 const slideEditor = readFileSync(new URL('../slides/src/editor/editor.ts', import.meta.url), 'utf8')
 for (const suffix of ['presentonly', 'audience', 'viewonly', 'invite', 'template']) {
-  ok(new RegExp("writeDocumentCopy\\\\([^\\\\n]+suffix: '" + suffix + "'").test(slideEditor),
+  ok(slideEditor.split('\n').some(line => line.includes('writeDocumentCopy(') && line.includes("suffix: '" + suffix + "'")),
     'Slides ' + suffix + ' export uses projected document writer')
 }
 
