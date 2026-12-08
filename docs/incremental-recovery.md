@@ -301,3 +301,26 @@ logical JSON payload); this is avoided workload, not measured browser heap.
 Full version write and listVersions UI still materialize complete bodies.
 Standalone recovery remains full snapshots; no activation of experimental
 incremental recovery. Above-cap cursor reads remain a separate optimization.
+
+## Phase 8d — avoid bulk recovery reads on subsequent page boot
+
+The per-app migration eligibility check previously loaded every recovery
+snapshot via getAll merely to determine whether any row existed. It now uses
+one count in a readonly transaction, preserving the existing predicate for
+successful reads. If the count fails, migration is skipped rather than risking
+copying legacy rows into an unknown target. First migration of an empty target
+continues to copy the original records; no schema or record shape changes.
+No host protocol, seal policy, migration eligibility success semantics, or
+checkpoint cadence changes. The separate experimental journal remains inactive.
+
+The autosave rig starts a fresh process with three existing 4 MB JSON recovery
+records and one legacy-only row. It checks one count, zero bulk recovery-body
+reads, no legacy migration into the populated target, and exact restoration of
+an existing snapshot. The former bulk read would have loaded approximately
+12 MB of logical snapshot JSON in this fixture; for three representative
+141 MB decks the same avoided operation would involve approximately 423 MB.
+These are logical read volumes, not measured browser heap or elapsed time.
+Existing first-migration, version retention and seal tests remain required.
+CI qualification pending; actual standalone recovery write amplification is
+unchanged and the host incremental path remains gated on independent seal
+coordination, legacy writers, and real browser/extension qualification.
