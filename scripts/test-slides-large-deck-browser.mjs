@@ -23,8 +23,13 @@ const openings = [...shell.matchAll(/<script\b(?=[^>]*\bid\s*=\s*["']bento-doc["
 assert.equal(openings.length, 1, 'packaged shell must contain exactly one document block; candidate ids: ' +
   [...shell.matchAll(/<script\b[^>]{0,250}>/gi)].map(m => m[0].slice(0, 160)).slice(0, 12).join(' | '))
 const start = openings[0].index + openings[0][0].length
-const end = shell.indexOf('</' + 'script>', start)
-assert(end > start, 'document block must have a closing tag')
+const closing = /<\/script\s*>/gi
+closing.lastIndex = start
+const close = closing.exec(shell)
+assert(close && close.index >= start, 'document block closing tag missing: opening=' +
+  JSON.stringify(openings[0][0]) + ', offset=' + start + ', shellLength=' + shell.length +
+  ', following=' + JSON.stringify(shell.slice(start, start + 120)))
+const end = close.index
 
 // Valid, independently decodable, deterministic 500x500 RGB PNGs with
 // high-entropy pixels: about 1 MB each after base64. Not invalid dummy URIs,
