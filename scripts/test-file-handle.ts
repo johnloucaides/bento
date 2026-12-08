@@ -232,8 +232,8 @@ const settle = () => new Promise((r) => setTimeout(r, 10))
   const src = readFileSync(join(root, 'kernel/src/save.ts'), 'utf8')
   const body = src.slice(src.indexOf('export async function saveFile'))
   const reAt = body.indexOf('reconnectHandle(doc)')
-  const serAt = body.indexOf('serializeAuto(doc)')
-  ok(reAt > 0 && serAt > 0 && reAt < serAt, 'saveFile calls reconnectHandle BEFORE serializeAuto (activation stays fresh)')
+  const serAt = body.indexOf('prepareSaveOutput(doc)')
+  ok(reAt > 0 && serAt > 0 && reAt < serAt, 'saveFile calls reconnectHandle BEFORE preparing output (activation stays fresh)')
   ok(/void persistHandle\(doc, handle\)/.test(body) && /void persistHandle\(doc, fileHandle\)/.test(body),
     'saveFile persists the handle on both the picked and the reconnected/adopted save')
   ok(/instanceof FileSystemFileHandle/.test(src), 'only a real FileSystemFileHandle is stored (host polyfill skipped)')
@@ -439,13 +439,13 @@ console.log('\nlaunchQueue: a pristine New document adopts its handle (B6)')
 }
 
 // Source pin for the trigger the behavioural row stands in for: the editor
-// autosave calls writeUpdatedFile only under hasFileHandle() — which the adopted
+// autosave calls writeDocumentRevision only under hasFileHandle() — which the adopted
 // launch handle satisfies, so the first autosave takes the file path, not the
 // IndexedDB snapshot.
 {
   const ed = readFileSync(join(root, 'slides/src/editor/editor.ts'), 'utf8')
-  ok(/if \(hasFileHandle\(\)\) \{[\s\S]{0,200}?writeUpdatedFile\(/.test(ed),
-    'editor autosave calls writeUpdatedFile under hasFileHandle() — the trigger for the write above')
+  ok(/if \(hasFileHandle\(\)\) \{[\s\S]{0,200}?writeDocumentRevision\(/.test(ed),
+    'editor autosave calls writeDocumentRevision under hasFileHandle() — the trigger for the write above')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

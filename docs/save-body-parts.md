@@ -37,3 +37,33 @@ then verifies the usual in-flight revision and dirty-state behavior. CI
 pending. No actual 141 MB browser heap or disk performance claim yet.
 Next: native backpressured writing and auto-save adoption, plus browser tests
 of large saves, interrupted writes, host fallback and seal races.
+
+
+## Phase 7d — backpressured native file output and Slides autosave
+
+Prepared plaintext HTML is now a re-iterable bounded fragment source, not a
+composite Blob allocated at preparation time. On an unhosted, genuine native
+FileSystemFileHandle with an abort-capable writable, each fragment is written
+and awaited before the next is constructed. Shell fragments use the same
+surrogate-safe boundaries as document fragments. The maximum emitted fragment
+is 256 Ki UTF-16 code units (at most 1 MiB UTF-8); no complete output Blob is
+required on that path. Downloads and unhosted non-native handles still receive
+a composite Blob. Announced hosts, encrypted saves and unsupported document
+formats retain the original full-string serialization.
+
+Slides automatic write-back now uses the same kernel document writer and the
+same schema/font/asset preparation as manual save. The existing revision queue,
+disk-conflict stamp checks, saved acknowledgement and explicit update/export
+paths retain their semantics. The seal revision is checked before every
+fragment and before closing the writable; a failed write attempts abort and
+does not acknowledge a successful save. A close already in progress cannot be
+revoked. This is not cross-tab encryption coordination.
+
+The existing packaged Slides browser rig keeps its composite Blob and revision
+tests and adds an isolated secure-origin OPFS case: a genuine native file
+handle returned by a substituted picker, real native writable operations,
+instrumented fragment sizes and outstanding writes, automatic write-back,
+injected second-fragment failure/abort, and reopening the committed HTML.
+This is browser filesystem qualification, not a user-selected physical file
+benchmark. CI pending. Real 141 MB browser memory/latency, encrypted streaming,
+other app autosave adoption and other export paths remain outstanding.

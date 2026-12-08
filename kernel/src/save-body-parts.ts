@@ -7,7 +7,7 @@
 // a caller may consume the parts later without observing live edits.
 export const SAVE_PART_CHARS = 256 * 1024
 
-function* bounded(text: string): Generator<string> {
+export function* boundedSaveParts(text: string): Generator<string> {
   for (let i = 0; i < text.length;) {
     let end = Math.min(i + SAVE_PART_CHARS, text.length)
     // Blob/TextEncoder normalize unmatched surrogates independently per
@@ -50,18 +50,18 @@ export function preparePlainSaveBody(doc: object): PlainSaveBody | null {
   const head = JSON.stringify(rest)
   if (!head.startsWith('{') || !head.endsWith('}')) return null
   function* parts(): Generator<string> {
-    if (!pairs) { yield* bounded(head); return }
-    yield* bounded(head.slice(0, -1))
+    if (!pairs) { yield* boundedSaveParts(head); return }
+    yield* boundedSaveParts(head.slice(0, -1))
     yield head === '{}' ? '\n"assets":{' : ',\n"assets":{'
     for (let i = 0; i < pairs.length; i++) {
       const [key, value] = pairs[i]
       if (i) yield ','
-      yield* bounded(JSON.stringify(key))
+      yield* boundedSaveParts(JSON.stringify(key))
       yield ':"'
       // Quoting each bounded slice and removing its surrounding quotes
       // preserves JSON escaping, including lone UTF-16 surrogates.
-      for (const slice of bounded(value)) {
-        yield* bounded(JSON.stringify(slice).slice(1, -1))
+      for (const slice of boundedSaveParts(value)) {
+        yield* boundedSaveParts(JSON.stringify(slice).slice(1, -1))
       }
       yield '"'
     }
@@ -69,7 +69,7 @@ export function preparePlainSaveBody(doc: object): PlainSaveBody | null {
   }
   function* escapedParts(): Generator<string> {
     for (const part of parts()) {
-      yield* bounded(part.includes('<') ? part.replace(/</g, '\\u003c') : part)
+      yield* boundedSaveParts(part.includes('<') ? part.replace(/</g, '\\u003c') : part)
     }
   }
   const leading = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(head.slice(0, 128))

@@ -10,7 +10,7 @@
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
 import { sharedStorageOrigin } from './net.ts'
-import { preparePlainSaveBody } from './save-body-parts.ts'
+import { preparePlainSaveBody, boundedSaveParts } from './save-body-parts.ts'
 
 const DATA_BLOCK_ID = 'bento-doc'
 // Split so the literal never appears in the bundle (it would terminate the
@@ -763,7 +763,13 @@ export async function serializeAuto(doc: KernelDoc): Promise<string> {
  * that script's content. Do not pass document bytes into outerHTML.
  * Unsupported shell layouts, ambiguous formats and seals use the existing
  * full-string path. The returned Blob is a complete portable file. */
-export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | null {
+interface PreparedPlainHtml {
+  parts(): Iterable<string>
+  guard(): void
+}
+type HtmlOutput = string | Blob | PreparedPlainHtml
+
+function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtml | null {
   if (isBodySealed()) return null
   const revision = sealRevision
   const body = preparePlainSaveBody(doc)
@@ -779,14 +785,43 @@ export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | 
   if (opening < 0 || html.indexOf('>', opening) !== start - 1 ||
       !html.slice(opening, start).includes(DOC_BLOCK_ID_ATTR) ||
       html.slice(start + slot.length, start + slot.length + SCRIPT_CLOSE.length) !== SCRIPT_CLOSE) return null
-  // Make small Blobs so the constructor need not join or encode one giant
-  // JS string. A final composite Blob may retain the constituent buffers;
-  // this is not a streaming disk writer or a hard browser memory bound.
-  const parts: BlobPart[] = [html.slice(0, start), '\n']
-  for (const part of body.escapedParts()) parts.push(new Blob([part]))
-  parts.push('\n', html.slice(start + slot.length))
-  if (isBodySealed() || sealRevision !== revision) return null
+  const guard = () => {
+    if (isBodySealed() || sealRevision !== revision) throw new Error('Seal changed during save')
+  }
+  return {
+    guard,
+    *parts() {
+      guard()
+      yield* boundedSaveParts(html.slice(0, start))
+      yield '\n'
+      yield* body.escapedParts()
+      yield '\n'
+      yield* boundedSaveParts(html.slice(start + slot.length))
+      guard()
+    },
+  }
+}
+
+function plainHtmlBlob(prepared: PreparedPlainHtml): Blob {
+  const parts: BlobPart[] = []
+  for (const part of prepared.parts()) parts.push(new Blob([part]))
+  prepared.guard()
   return new Blob(parts, { type: 'text/html' })
+}
+
+/** Compatibility path for downloads and unhosted non-native handles. */
+export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | null {
+  const prepared = preparePlainHtmlInto(shell, doc)
+  return prepared ? plainHtmlBlob(prepared) : null
+}
+
+const isPreparedHtml = (html: HtmlOutput): html is PreparedPlainHtml =>
+  typeof html !== 'string' && !(html instanceof Blob)
+
+async function prepareSaveOutput(doc: KernelDoc): Promise<HtmlOutput> {
+  const prepared = pristine && !(window as any).__bentoHost
+    ? preparePlainHtmlInto(pristine, doc) : null
+  return prepared ?? await serializeAuto(doc)
 }
 
 export function suggestedFileName(doc: KernelDoc, suffix = ''): string {
@@ -903,7 +938,7 @@ async function verifyUnchanged(handle: FsFileHandle): Promise<void> {
   throw new FileChangedOnDiskError(handle.name)
 }
 /** Write `html` through the held handle, unless the file changed on disk. */
-function writeHeld(html: string | Blob, guard?: () => void): Promise<void> {
+function writeHeld(html: HtmlOutput, guard?: () => void): Promise<void> {
   return heldTask(async () => {
     const handle = fileHandle
     if (!handle) throw new Error('no file handle')
@@ -1103,7 +1138,7 @@ async function pickHandle(
   }
 }
 
-async function writeHandle(handle: FsFileHandle, html: string | Blob, guard?: () => void) {
+async function writeHandle(handle: FsFileHandle, html: HtmlOutput, guard?: () => void) {
   // Yield to the event loop before disk I/O.
   // On Linux + Wayland it is important to give the compositor a chance to
   // commit pending frames, before Disk I/O.
@@ -1112,7 +1147,22 @@ async function writeHandle(handle: FsFileHandle, html: string | Blob, guard?: ()
   const writable = await handle.createWritable()
   try {
     guard?.()
-    await writable.write(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
+    if (isPreparedHtml(html)) {
+      html.guard()
+      if (isRealHandle(handle) && typeof writable.abort === 'function') {
+        // Native writable streams stage changes until close. Await each
+        // bounded Blob before producing the next; never create a full Blob.
+        for (const part of html.parts()) {
+          html.guard()
+          await writable.write(new Blob([part]))
+        }
+      } else {
+        await writable.write(plainHtmlBlob(html))
+      }
+      html.guard()
+    } else {
+      await writable.write(typeof html === 'string' ? new Blob([html], { type: 'text/html' }) : html)
+    }
     guard?.()
     await writable.close()
   } catch (err) {
@@ -1275,13 +1325,8 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
   }
   // Existing host polyfills retain their full-string compatibility path.
   // Use multipart output only for unhosted manual saves/downloads.
-  const saveSealRevision = sealRevision
-  const multipart = pristine && !(window as any).__bentoHost
-    ? serializePlainBlobInto(pristine, doc) : null
-  const html = multipart ?? await serializeAuto(doc)
-  const guard = multipart ? () => {
-    if (isBodySealed() || sealRevision !== saveSealRevision) throw new Error('Seal changed during save')
-  } : undefined
+  const html = await prepareSaveOutput(doc)
+  const guard = isPreparedHtml(html) ? html.guard : undefined
   if (hasFsAccess()) {
     if (forcePicker || !fileHandle) {
       // forcePicker is only ever "Save a copy…"; a first save of an unsaved
@@ -1310,7 +1355,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
     return 'saved'
   }
   guard?.()
-  downloadFile(html, suggestedFileName(doc))
+  downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, suggestedFileName(doc))
   return 'downloaded'
 }
 
@@ -1430,6 +1475,13 @@ export const fileBase = (name: string) => name.replace(/\.bento\.html$/i, '').re
 export const hasFileHandle = () => fileHandle !== null
 
 /** Overwrite the held file with arbitrary html (the freshly updated shell). */
+/** Silent file write-back of an already detached, app-prepared revision.
+ * Unlike arbitrary updated HTML, this can use the native bounded writer. */
+export async function writeDocumentRevision(doc: KernelDoc): Promise<void> {
+  const html = await prepareSaveOutput(doc)
+  await writeHeld(html, isPreparedHtml(html) ? html.guard : undefined)
+}
+
 export async function writeUpdatedFile(html: string): Promise<void> {
   // Refused with FileChangedOnDiskError when another program changed the file.
   await writeHeld(html)
