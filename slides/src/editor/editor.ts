@@ -41,7 +41,7 @@ import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, emb
 import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
-import { addVersion, checkpointRecovery, clearRecovery, clearVersions, docContentKey, getRecovery, listVersions, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
+import { addVersion, checkpointRecovery, clearRecovery, clearVersions, sameRecoveryContent, getRecovery, listVersions, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
 import { freshGroups, insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from './clipboard'
 import { estimatedFrames, fencedElements, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
@@ -3294,7 +3294,7 @@ export class Editor {
     // document after the untrusted gate, compared as it WOULD be restored
     const gated = gateRestored(snap.json, doc)
     if (!gated) return
-    if (docContentKey(gated.doc) === docContentKey(doc)) return // the file already has these edits
+    if (sameRecoveryContent(gated.doc, doc)) return // the file already has these edits
     this.showRecoveryBanner(snap)
   }
 

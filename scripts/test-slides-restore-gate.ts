@@ -28,7 +28,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gateRestored } from '../slides/src/restoregate.ts'
-import { docContentKey } from '../slides/src/autosave.ts'
+import * as autosave from '../slides/src/autosave.ts'
+const { docContentKey } = autosave
+// The CI red-on-base check overlays this rig on the previous implementation.
+const sameRecoveryContent: (a: BentoDoc, b: BentoDoc) => boolean = Reflect.get(autosave, 'sameRecoveryContent') ?? ((a, b) => docContentKey(a) === docContentKey(b))
 import { starterDoc } from '../slides/src/starterdeck.ts'
 import { defaultChart, defaultCode, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText, newDoc, type BentoDoc } from '../slides/src/model.ts'
 
@@ -128,6 +131,53 @@ console.log('\nan honest snapshot round-trips\n')
   ok(!!g && g.dropped.length === 0, `an editor-made element of every kind passes the gate whole (${g?.dropped.map((d) => d.path).join(', ') || 'none dropped'})`)
   ok(!!g && docContentKey(g.doc) === docContentKey(made), 'and the unchanged deck does not offer Restore')
 }
+console.log('\nmedia-aware recovery comparison\n')
+{
+  const a = newDoc(), b = clone(a)
+  a.assets = { '2': 'two', '1': 'one', image: 'line\n"\\😀', other: 'same' }
+  b.assets = { other: 'same', image: 'line\n"\\😀', '1': 'one', '2': 'two' }
+  const agrees = (x: BentoDoc, y: BentoDoc) => sameRecoveryContent(x, y) === (docContentKey(x) === docContentKey(y))
+  ok(sameRecoveryContent(a, b) && agrees(a, b), 'same media and reordered keys are equivalent')
+  b.assets.image += '!'
+  ok(!sameRecoveryContent(a, b) && agrees(a, b), 'one changed asset is detected')
+  b.assets.image = a.assets.image
+  delete b.assets.other
+  ok(!sameRecoveryContent(a, b) && agrees(a, b), 'asset deletion is detected')
+  b.assets.replacement = 'same'
+  ok(!sameRecoveryContent(a, b) && agrees(a, b), 'different asset key with same value is detected')
+  b.assets = { ...a.assets }
+  b.title += '!'
+  ok(!sameRecoveryContent(a, b) && agrees(a, b), 'metadata change is detected with unchanged assets')
+  b.title = a.title
+  b.modified = '2026-12-08T00:00:00Z'
+  ok(sameRecoveryContent(a, b) && agrees(a, b), 'volatile metadata remains ignored')
+  delete a.assets; delete b.assets
+  ok(sameRecoveryContent(a, b) && agrees(a, b), 'absent assets are equivalent')
+  b.assets = {}
+  ok(!sameRecoveryContent(a, b) && agrees(a, b), 'absent and empty asset maps remain distinct')
+  a.assets = { odd: 7 } as unknown as BentoDoc['assets']
+  b.assets = { odd: 7 } as unknown as BentoDoc['assets']
+  ok(sameRecoveryContent(a, b) && agrees(a, b), 'non-string map conservatively uses legacy comparison')
+}
+{
+  const a = newDoc(), b = clone(a)
+  const payload = 'A'.repeat(999_980)
+  a.assets = Object.fromEntries(Array.from({ length: 135 }, (_, i) => ['asset-' + i, payload + String(i).padStart(20, '0')]))
+  b.assets = Object.fromEntries(Object.entries(a.assets).reverse())
+  const original = JSON.stringify
+  let serializedChars = 0
+  JSON.stringify = ((...args: any[]) => {
+    const result = (original as any)(...args)
+    if (typeof result === 'string') serializedChars += result.length
+    return result
+  }) as typeof JSON.stringify
+  try {
+    ok(sameRecoveryContent(a, b), '135 MB media maps compare equal without whole-map serialization')
+    ok(serializedChars < 1_000_000, 'large-media recovery comparison encodes less than 1 MB of metadata rather than 270 MB of media')
+  } finally { JSON.stringify = original }
+  console.log('Recovery comparison JSON characters: ' + serializedChars + '; avoided media characters: 270000000')
+}
+
 console.log('\nnot a document → never offered\n')
 ok(gateRestored('not json', live) === null, 'unparseable text')
 ok(gateRestored('[]', live) === null, 'a JSON array')
@@ -143,6 +193,7 @@ console.log('\nevery restore path uses the gate\n')
   const banner = src.slice(bannerAt, src.indexOf('\n  }\n', bannerAt))
   const history = src.slice(src.indexOf('private async openVersionHistory()'), src.indexOf('private async openVersionHistory()') + 2400)
   ok(/gateRestored\(snap\.json, doc\)/.test(check), 'the recovery check gates before offering')
+  ok(/sameRecoveryContent\(gated\.doc, doc\)/.test(check), 'the recovery offer uses the media-aware comparison')
   ok(/gateRestored\(snap\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(banner), 'Restore gates against the CURRENT document, then applies the gated one')
   ok(/gateRestored\(v\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
   ok(!/replaceDoc\((recovered|JSON\.parse\(v\.json\)|JSON\.parse\(snap\.json\))\)/.test(src), 'no raw replaceDoc of stored JSON remains')

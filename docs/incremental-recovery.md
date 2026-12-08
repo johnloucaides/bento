@@ -361,3 +361,29 @@ because the fork lacks the upstream dash-v0.2.0 tag. The old-shell rig now pins
 the exact upstream tag commit cc038183dbf79a33bee7fe49d0aa1c23f7224874, verified
 against upstream and accessible from the fork. No compatibility assertions
 removed. Requalification required before merge.
+
+## Phase 8e.1 — recovery offer comparison without media serialization
+
+PR #30 merged as a361682bb66ae9a1ff82b604245275b60c0254b7 following CI
+run 48063540937: 58 fresh checks passed, including the historical dash
+compatibility rig and the red-on-base migration regression.
+
+When a standalone slides file opens with a stored snapshot, the recovery
+check gates the snapshot and compares its content with the open deck. The old
+comparison generated two canonical JSON strings including every embedded
+asset. Compare ordinary own-data string asset maps directly (exact key/value
+equality, no hashing or persistent cache), and canonicalize only the remaining
+metadata with the original property-order-independent semantics. Unusual asset
+shapes fall back to the original full-key comparison. Absent and empty maps
+remain distinct; changed media and changed metadata still offer recovery.
+No recovery record, seal, persistence, or checkpoint scheduling changes.
+
+The existing slides restore-gate rig checks equivalence against the original
+comparator, unusual shapes, key order, additions/removals/replacements, and
+135 million media characters per deck. Instrumented JSON.stringify output
+must total less than 1 million characters for that fixture instead of encoding
+270 million media characters. This is an avoided serialization workload, not
+measured peak browser memory; strings may still be compared or flattened by
+the engine, and snapshot parsing/gating still costs memory. CI and packaged
+browser qualification pending. This is the first part of roadmap turn 2;
+standalone checkpoint capture itself still produces a full legacy JSON string.
