@@ -83,7 +83,7 @@ try {
   // A real edit arms silent write-back, without another picker or explicit save.
   await page.locator('.ed-title').fill('Native autosaved revision')
   await page.locator('.ed-title').press('Tab')
-  await page.waitForFunction(() => window.nativeWrites.length >= 2, { timeout: 15000 })
+  await page.waitForFunction(() => window.nativeWrites.length >= 2, undefined, { timeout: 15000 })
   await page.waitForFunction(() => !document.querySelector('.ed-dirty.on'))
   const second = await inspect()
   assert(second.stats.writes > 1 && second.stats.maxOutstanding === 1, 'automatic write-back uses bounded native writer')
