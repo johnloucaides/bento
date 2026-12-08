@@ -35,9 +35,10 @@ import { planRecoveryChunks, RECOVERY_CHUNK_BYTES } from '../kernel/src/recovery
 import { transferRecoveryChunks, type RecoveryChunkTransport } from '../kernel/src/recovery-transfer.ts'
 import * as hostStore from '../home/webext/src/store.js'
 import { configureApp } from '../kernel/src/app.ts'
+import { setEncryptionPassword } from '../kernel/src/save.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
-import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery, clearRecovery } from '../kernel/src/autosave.ts'
+import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery, clearRecovery, clearVersions } from '../kernel/src/autosave.ts'
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
 const EXPECTED_DB = `${APP}-autosave`
@@ -928,6 +929,64 @@ console.log('\nnegotiated autosave checkpoint integration')
   } finally {
     resetDocStoreForTest(null)
     if (previousHost === undefined) delete globals.__bentoHost; else globals.__bentoHost = previousHost
+  }
+}
+
+
+console.log('\nversion retention and key-only purge')
+{
+  const docId = 'version-scan-fixture'
+  const other = 'version-scan-other'
+  const db = await open(EXPECTED_DB, 1)
+  const legacy = await open(LEGACY, 1)
+  const seed = async (database: IDBDatabase, rows: any[]) => {
+    await new Promise<void>((resolve, reject) => {
+      const t = database.transaction('versions', 'readwrite')
+      for (const row of rows) t.objectStore('versions').add(row)
+      t.oncomplete = () => resolve()
+      t.onabort = () => reject(t.error)
+    })
+  }
+  const content = 'A'.repeat(1_000_000)
+  const row = (id: string, at: number, title: string) => ({ docId: id, at, title, json: content })
+  // Deliberately insert older timestamps after newer ones: the primary key
+  // alone is not a valid ordering for retention after a system clock jump.
+  const now = Date.now()
+  const rows = Array.from({ length: 18 }, (_, i) => row(docId, now - (18 - i) * 1000, 'v' + i))
+  await seed(db, [...rows, row(other, now, 'other')])
+  let counts = 0, valueScans = 0, keyScans = 0
+  const p = IDBIndex.prototype
+  const originalCount = p.count, originalCursor = p.openCursor, originalKeyCursor = p.openKeyCursor
+  p.count = function(...args) { if (this.name === 'docId') counts++; return originalCount.apply(this, args) }
+  p.openCursor = function(...args) { if (this.name === 'docId') valueScans++; return originalCursor.apply(this, args) }
+  p.openKeyCursor = function(...args) { if (this.name === 'docId') keyScans++; return originalKeyCursor.apply(this, args) }
+  try {
+    await addVersion({ docId, title: 'v18', assets: { image: content } } as any)
+    ok(counts === 1 && valueScans === 0, 'nineteenth version prunes without opening any body cursor')
+    await addVersion({ docId, title: 'v19', assets: { image: content } } as any)
+    ok(counts === 2 && valueScans === 0, 'twentieth version also loads no old bodies')
+    // An older wall-clock timestamp with a newer primary key must be
+    // discarded, rather than evicting a newer snapshot by insertion order.
+    await seed(db, [row(docId, now - 100_000, 'clock-jump')])
+    await addVersion({ docId, title: 'latest', assets: { image: content } } as any)
+    ok(counts === 3 && valueScans === 1, 'over-cap retention opens one value scan')
+    const kept = await listVersions(docId)
+    ok(kept.length === 20 && kept.some(v => v.title === 'latest') &&
+      !kept.some(v => v.title === 'clock-jump' || v.title === 'v0'),
+      'timestamp-based eviction preserves the newest twenty despite clock jump')
+    await seed(legacy, [row(docId, now, 'legacy plaintext'), row(other, now, 'legacy other')])
+    const before = valueScans
+    setEncryptionPassword('version-purge-test')
+    try { await clearVersions(docId) } finally { setEncryptionPassword(null) }
+    ok(valueScans === before && keyScans === 2, 'sealed current and legacy purge use only key cursors')
+    ok((await listVersions(docId)).length === 0 && (await listVersions(other)).length === 1,
+      'current purge removes only target document')
+    const legacyRows = await readAll(legacy, 'versions')
+    ok(!legacyRows.some(v => v.docId === docId) && legacyRows.some(v => v.docId === other),
+      'legacy purge removes only target document')
+  } finally {
+    p.count = originalCount; p.openCursor = originalCursor; p.openKeyCursor = originalKeyCursor
+    db.close(); legacy.close()
   }
 }
 
