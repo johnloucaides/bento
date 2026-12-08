@@ -215,3 +215,28 @@ The 100-edit qualification is temporarily fast to obtain visible results;
 move the rig to full after qualification per upstream timing policy.
 No numeric heap or latency target is declared passed yet. The exact user
 deck and 7 GB machine remain untested.
+
+### Phase 8c qualification and full-tier promotion
+
+[CI run 48055567444](https://github.com/johnloucaides/bento/actions/runs/48055567444), PR #28, exact tested head f79f974fce270956226bb43c67cf5f7283b8b47c: six fresh checks, zero failures. The packaged rig took 51.7 s; therefore it belongs in the full tier per the upstream 5 s policy. The 1,000-edit sweep override is retained and is not yet qualified.
+
+| Measurement | Result |
+|---|---:|
+| Document body | 141,197,376 B |
+| Real edits / slides | 100 / 1,487 |
+| Boot / p95 edit round-trip / undo | 2,084 / 101.3 / 406.5 ms |
+| Post-GC heap at boot / edit 100 | 139,866,320 / 150,990,988 B |
+| Post-GC heap after native save | 298,968,768 B |
+| Maximum sampled pre-GC heap | 571,736,100 B |
+| Process-tree peak | 2,152 MiB |
+| Maximum mounted previews | 9 |
+| Recovery acknowledgements / logical characters | 11 / 1,553,007,984 |
+| Maximum recovery acknowledgement | 17.6 ms |
+| Versions written | 2 |
+| Native save / writes / largest write | 1,642 ms / 1,134 / 262,144 B |
+
+The edit-100 retained heap was 11,124,668 B above boot; the edit-10 sample temporarily reached 289,304,332 B. The separate saved-state sample is higher and must not be confused with steady editing. Logical character counts are not physical disk-write measurements. The synthetic deck, Chromium CI environment and sampled metrics do not establish performance on the original user's 7 GB machine.
+
+### Next measurable optimization: standalone recovery amplification
+
+Preserve recovery and seal invariants. First reconcile the existing incremental recovery transport and its activation blockers rather than create a competing format. Use a durable base plus ordered incremental changes, with atomic checkpoint/compaction, bounded storage, and legacy recovery fallback where compatible. No plaintext persistence for sealed documents; preserve acknowledgement and dirty-state semantics. Qualify corrupt/missing/reordered records, interrupted writes, quota errors, reload, undo/redo, asset replacement/deletion and document switches before enabling. Compare the same 100-edit workload against the 1,553,007,984-character baseline; measure actual logical payload separately from storage size and acknowledgement latency. Proposed first gate: at least 80% fewer logical recovery characters for ordinary metadata-only edits, identical recovered document and exact media, no additional failures. Do not assert a win or activate the new path until measured. Run the 1,000-edit full sweep and retain real-deck/7 GB qualification as outstanding.
