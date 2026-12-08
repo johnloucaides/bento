@@ -67,3 +67,23 @@ injected second-fragment failure/abort, and reopening the committed HTML.
 This is browser filesystem qualification, not a user-selected physical file
 benchmark. CI pending. Real 141 MB browser memory/latency, encrypted streaming,
 other app autosave adoption and other export paths remain outstanding.
+
+## Phase 7e — projected portable document exports
+
+Slides present-only, audience, reader, invite and template HTML copies now
+use the same bounded encryption-aware document writer as manual saves. The
+existing projections and capability stripping run first, and the Slides
+facade preserves schema/font/unused-asset preparation. Present-only and
+template copies detach containers without a whole-document JSON round trip.
+The copy entry point fixes picker purpose to share and keepHandle to false;
+raw-HTML update and backup APIs remain unchanged. Native eligible plaintext
+copies stream; downloads/non-native handles use multipart Blobs; encrypted
+and announced-host output retains legacy serialization. No change to copy
+credentials, file format or target handle semantics intended.
+
+Qualification adds source guards for all five export routes and the share
+purpose, plus DOM copy tests for byte equivalence, sealed output, cancellation
+and handle isolation. Existing share projection/security regressions remain.
+CI pending; actual 141 MB browser heap and latency, encrypted streaming and
+other export formats are not qualified here. Next prioritize representative
+large-deck end-to-end qualification and remaining recovery activation gates.

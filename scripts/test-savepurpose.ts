@@ -99,5 +99,14 @@ ok((saveSrc.match(/accept: \{ 'text\/html'/g) ?? []).length >= 2,
   'both picker call sites are covered — a copy that drifts is how one of them would regress')
 
 
+const copyEntry = saveSrc.slice(saveSrc.indexOf('export async function writeDocumentCopy'), saveSrc.indexOf('async function writeHtmlOutputAs'))
+ok(copyEntry.includes('await prepareSaveOutput(doc)') && /keepHandle: false, purpose: 'share'/.test(copyEntry),
+  'projected document exports use encryption-aware output and cannot retarget the held file')
+const slideEditor = readFileSync(new URL('../slides/src/editor/editor.ts', import.meta.url), 'utf8')
+for (const suffix of ['presentonly', 'audience', 'viewonly', 'invite', 'template']) {
+  ok(slideEditor.split('\n').some(line => line.includes('writeDocumentCopy(') && line.includes("suffix: '" + suffix + "'")),
+    'Slides ' + suffix + ' export uses projected document writer')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

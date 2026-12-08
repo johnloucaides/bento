@@ -1497,8 +1497,25 @@ export async function writeUpdatedFileAs(
   doc: KernelDoc,
   opts: { suffix?: string; keepHandle?: boolean; suggestedName?: string; purpose?: SavePurpose } = {},
 ): Promise<boolean> {
+  return writeHtmlOutputAs(html, doc, opts)
+}
+
+/** Export an already-projected document without changing the open handle.
+ * The caller still owns all projection/credential stripping decisions. */
+export async function writeDocumentCopy(doc: KernelDoc, opts: { suffix?: string; suggestedName?: string } = {}): Promise<boolean> {
+  const html = await prepareSaveOutput(doc)
+  return writeHtmlOutputAs(html, doc, { ...opts, keepHandle: false, purpose: 'share' })
+}
+
+async function writeHtmlOutputAs(
+  html: HtmlOutput,
+  doc: KernelDoc,
+  opts: { suffix?: string; keepHandle?: boolean; suggestedName?: string; purpose?: SavePurpose },
+): Promise<boolean> {
+  const guard = isPreparedHtml(html) ? html.guard : undefined
+  guard?.()
   if (!hasFsAccess()) {
-    downloadFile(html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
+    downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
     return true
   }
   // `share` is the right default — every caller but one is an export. The
@@ -1508,16 +1525,17 @@ export async function writeUpdatedFileAs(
   // author gets a dialog for the one save that should never need one.
   const handle = await pickHandle(doc, opts.suffix, opts.suggestedName, opts.purpose ?? 'share')
   if (!handle) return false
+  guard?.()
   // Share/export artifacts must NOT become the ⌘S target — otherwise the next
   // save would overwrite e.g. a view-only copy with the FULL document (owner
   // keys included). Only an explicit keepHandle retargets in-place saving.
   if (opts.keepHandle) {
     holdHandle(handle)
-    await heldTask(() => writeHandle(handle, html))
+    await heldTask(() => writeHandle(handle, html, guard))
     await stampHeld()
     return true
   }
-  await writeHandle(handle, html)
+  await writeHandle(handle, html, guard)
   return true
 }
 

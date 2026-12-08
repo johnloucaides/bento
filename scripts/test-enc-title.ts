@@ -141,6 +141,35 @@ if (!JSDOM) {
     'envelope-like generated document never uses plaintext multipart path')
   ok(save.serializePlainBlobInto(shell, { docId: 'ambiguous', title: 'ambiguous' }) === null,
     'ambiguous document format uses full-string fallback')
+  // Drive the actual copy entry point, preserving the open file handle.
+  const original = { name: 'original.bento.html', async createWritable() { throw Error('original must not be written') } }
+  save.adoptFileHandle(original)
+  let saved: Blob | undefined, picker: any
+  const win = dom.window as any
+  win.showSaveFilePicker = async (opts: any) => {
+    picker = opts
+    return { name: 'export.bento.html', async createWritable() {
+      return { async write(blob: Blob) { saved = blob }, async close() {} }
+    } }
+  }
+  const projected = { ...canonical, readonly: true }
+  ok(await save.writeDocumentCopy(projected, { suffix: 'presentonly' }), 'plaintext projected copy writes successfully')
+  ok(!!saved && await saved.text() === await save.serializeAuto(projected), 'projected copy preserves exact legacy HTML bytes')
+  ok(picker?.id === save.pickerIdFor('share') && save.currentFileName() === original.name,
+    'export uses share picker and never retargets the open document')
+  save.setEncryptionPassword('copy-test-password')
+  saved = undefined
+  ok(await save.writeDocumentCopy(projected, { suffix: 'presentonly' }), 'sealed projected copy writes successfully')
+  const ciphertext = await saved!.text()
+  ok(!ciphertext.includes(TITLE_MARK) && !ciphertext.includes(BODY_MARK) && !ciphertext.includes(PREVIEW_MARK) &&
+    !!save.parseEnvelope(save.embeddedDocBlock(ciphertext)!), 'sealed copy retains encryption and title/preview vetoes')
+  save.setEncryptionPassword(null)
+  saved = undefined
+  win.showSaveFilePicker = async () => null
+  ok(!(await save.writeDocumentCopy(projected)) && saved === undefined &&
+    save.currentFileName() === original.name, 'cancelled export writes nothing and leaves original handle alone')
+  save.adoptFileHandle(null)
+
 }
 
 console.log(`\n${checks - bad}/${checks} checks passed`)
