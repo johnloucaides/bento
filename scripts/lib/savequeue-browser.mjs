@@ -3,7 +3,7 @@
 // App wrappers provide controls. Delay only file transport; exercise the real
 // packaged UI, serialization and acknowledgement. Never skip when Chrome is absent.
 import assert from 'node:assert/strict'
-export async function runSaveQueueBrowser({ app, title, dirty, afterSave }) {
+export async function runSaveQueueBrowser({ app, title, dirty, afterSave, multipart = false }) {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
   try {
@@ -12,6 +12,14 @@ export async function runSaveQueueBrowser({ app, title, dirty, afterSave }) {
     await context.addInitScript(() => {
       window.testWrites = []; window.testActive = 0; window.testMaxActive = 0;
       window.testReleases = []; window.testBlock = true;
+      window.testMultipart = [];
+      const NativeBlob = window.Blob;
+      window.Blob = class extends NativeBlob {
+        constructor(parts = [], options) {
+          super(parts, options);
+          if (options?.type === 'text/html' && parts.some(p => p instanceof NativeBlob)) window.testMultipart.push(this.size);
+        }
+      };
       const handle = { name: 'queue-test.bento.html', async createWritable() {
         window.testActive++; window.testMaxActive = Math.max(window.testMaxActive, window.testActive);
         return { async write(blob) {
@@ -32,6 +40,13 @@ export async function runSaveQueueBrowser({ app, title, dirty, afterSave }) {
     await page.locator(title).press('Tab')
     await page.keyboard.press('ControlOrMeta+s')
     await page.waitForFunction(() => window.testWrites.length === 1)
+    if (multipart) {
+      const probe = await page.evaluate(() => ({ composites: window.testMultipart.length,
+        keys: Object.keys(window.testWrites[0] ?? {}).slice(0, 12),
+        format: window.testWrites[0]?.format, host: !!window.__bentoHost,
+        uuid: typeof crypto.randomUUID, assetType: typeof window.testWrites[0]?.assets }))
+      assert(probe.composites > 0, app + ' manual save uses composite HTML Blob: ' + JSON.stringify(probe))
+    }
     await page.locator(title).fill('Second saved revision')
     await page.locator(title).press('Tab')
     await page.keyboard.press('ControlOrMeta+s')

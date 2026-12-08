@@ -5,4 +5,4 @@
 // goes out only once the deck on screen is the one on disk. Same helper as
 // spaces and dash (scripts/lib/savequeue-browser.mjs).
 import { runSaveQueueBrowser } from './lib/savequeue-browser.mjs'
-await runSaveQueueBrowser({ app: 'slides', title: '.ed-title', dirty: '.ed-dirty.on' })
+await runSaveQueueBrowser({ app: 'slides', title: '.ed-title', dirty: '.ed-dirty.on', multipart: true })

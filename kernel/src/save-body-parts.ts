@@ -21,6 +21,8 @@ function* bounded(text: string): Generator<string> {
 }
 
 export interface PlainSaveBody {
+  /** Captured top-level format, derived from the serialized metadata. */
+  format: string | null
   /** Fresh iterator each time; never joins the entire asset dictionary. */
   parts(): Iterable<string>
   /** Safe for the raw-text document block, including closing tag text. */
@@ -70,5 +72,7 @@ export function preparePlainSaveBody(doc: object): PlainSaveBody | null {
       yield* bounded(part.includes('<') ? part.replace(/</g, '\\u003c') : part)
     }
   }
-  return { parts, escapedParts }
+  const leading = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(head.slice(0, 128))
+  const format = leading ? 'bento/' + leading[1] : JSON.parse(head)?.format
+  return { parts, escapedParts, format: typeof format === 'string' ? format : null }
 }

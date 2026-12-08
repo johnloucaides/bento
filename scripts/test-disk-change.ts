@@ -199,9 +199,9 @@ console.log(`  ${pinUpdate ? 'ok  ' : 'FAIL'}  applyUpdateInPlace checks the dis
 const source = readFileSync(join(kernelSrc, 'save.ts'), 'utf8')
 const MUTANTS: Array<[string, string, string]> = [
   ['control: unmutated copy', '', ''],
-  ['no check before write', '    await verifyUnchanged(handle)\n    await writeHandle(handle, html)', '    await writeHandle(handle, html)'],
-  ['stamp from the clock, not read back', '    await writeHandle(handle, html)\n    const s = await readStamp(handle).catch(() => null)\n    if (fileHandle === handle) diskStamp = s\n', '    await writeHandle(handle, html)\n    if (fileHandle === handle) diskStamp = { lastModified: Date.now(), size: new Blob([html]).size }\n'],
-  ['no restamp after our write', '    await writeHandle(handle, html)\n    const s = await readStamp(handle).catch(() => null)\n    if (fileHandle === handle) diskStamp = s\n', '    await writeHandle(handle, html)\n'],
+  ['no check before write', '    await verifyUnchanged(handle)\n    await writeHandle(handle, html, guard)', '    await writeHandle(handle, html, guard)'],
+  ['stamp from the clock, not read back', '    await writeHandle(handle, html, guard)\n    const s = await readStamp(handle).catch(() => null)\n    if (fileHandle === handle) diskStamp = s\n', '    await writeHandle(handle, html, guard)\n    if (fileHandle === handle) diskStamp = { lastModified: Date.now(), size: typeof html === "string" ? new Blob([html]).size : html.size }\n'],
+  ['no restamp after our write', '    await writeHandle(handle, html, guard)\n    const s = await readStamp(handle).catch(() => null)\n    if (fileHandle === handle) diskStamp = s\n', '    await writeHandle(handle, html, guard)\n'],
   ['mtime only, size ignored', 'now.lastModified === diskStamp.lastModified && now.size === diskStamp.size', 'now.lastModified === diskStamp.lastModified'],
   ['conflict not sticky', '  if (diskConflict) throw new FileChangedOnDiskError(handle.name)\n', ''],
   ['keep-mine keeps the conflict', '    diskStamp = s\n    diskConflict = false\n', '    diskStamp = s\n'],
