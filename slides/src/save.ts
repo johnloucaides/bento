@@ -16,6 +16,7 @@ export * from '../../kernel/src/save.ts'
 
 import {
   saveFile as kernelSaveFile,
+  writeDocumentCopy as kernelWriteDocumentCopy,
   writeDocumentRevision as kernelWriteDocumentRevision,
   serializeAuto as kernelSerializeAuto,
   serializeFile as kernelSerializeFile,
@@ -49,4 +50,9 @@ export function saveFile(doc: BentoDoc, forcePicker = false) {
 /** Silent write-back uses the same schema, font and asset preparation as manual save. */
 export function writeDocumentRevision(doc: BentoDoc): Promise<void> {
   return kernelWriteDocumentRevision(prepareForSave(doc))
+}
+
+/** Export after the same asset/font/schema preparation as an ordinary save. */
+export function writeDocumentCopy(doc: BentoDoc, opts: { suffix?: string; suggestedName?: string } = {}): Promise<boolean> {
+  return kernelWriteDocumentCopy(prepareForSave(doc), opts)
 }
