@@ -301,3 +301,63 @@ logical JSON payload); this is avoided workload, not measured browser heap.
 Full version write and listVersions UI still materialize complete bodies.
 Standalone recovery remains full snapshots; no activation of experimental
 incremental recovery. Above-cap cursor reads remain a separate optimization.
+
+## Phase 8d — avoid bulk recovery reads on subsequent page boot
+
+The per-app migration eligibility check previously loaded every recovery
+snapshot via getAll merely to determine whether any row existed. It now uses
+one count in a readonly transaction, preserving the existing predicate for
+successful reads. If the count fails, migration is skipped rather than risking
+copying legacy rows into an unknown target. First migration of an empty target
+continues to copy the original records; no schema or record shape changes.
+No host protocol, seal policy, migration eligibility success semantics, or
+checkpoint cadence changes. The separate experimental journal remains inactive.
+
+The autosave rig starts a fresh process with three existing 4 MB JSON recovery
+records and one legacy-only row. It checks one count, zero bulk recovery-body
+reads, no legacy migration into the populated target, and exact restoration of
+an existing snapshot. The former bulk read would have loaded approximately
+12 MB of logical snapshot JSON in this fixture; for three representative
+141 MB decks the same avoided operation would involve approximately 423 MB.
+These are logical read volumes, not measured browser heap or elapsed time.
+Existing first-migration, version retention and seal tests remain required.
+CI qualification pending; actual standalone recovery write amplification is
+unchanged and the host incremental path remains gated on independent seal
+coordination, legacy writers, and real browser/extension qualification.
+
+## Remaining performance roadmap (approved 2026-12-08)
+
+Each turn lands a small independently useful change with a regression, measured
+workload reduction, affected CI and applicable packaged-browser qualification.
+Do not merge on a failing required check; do not activate the experimental
+journal or host capability ahead of compatibility/security gates.
+
+| Turn | Deliverable | Acceptance |
+|---|---|---|
+| 1 | Qualify and merge PR #30 | Count-only migration eligibility; no bulk body reads |
+| 2 | Standalone recovery serialization | Lower transient allocation; exact legacy snapshot shape and content |
+| 3 | Recovery scheduling | Avoid redundant checkpoints; no increased crash-recovery window or false acknowledgement |
+| 4 | Version history browsing | Avoid retaining twenty full document bodies; exact selected-version restore |
+| 5 | Version retention and housekeeping | Reduce unnecessary body reads while preserving age, timestamp and purge semantics |
+| 6 | Packaged browser/extension delta qualification | 141 MB initial transfer, incremental checkpoints, actual IndexedDB, quota/refusal and old-shell reads/deletes |
+| 7 | Host seal and old-client compatibility | Acknowledged trusted seal transition; no stale-client plaintext resurrection; trusted unseal policy |
+| 8 | Activate incremental recovery on qualified hosts | At least 80% fewer logical recovery characters on equivalent 100-edit fixture; no fallback on refusal/ambiguity |
+| 9 | Remaining native save allocations | Reduce peak memory; exact output, bounded writes, sealed preview veto |
+| 10 | Integrated endurance | 1,000 edits, bounded memory, forced termination/recovery, undo/redo, save/reopen and media integrity |
+
+Proposed targets (not guaranteed): retained heap growth <20 MiB over 100 edits
+(before save); p95 edit round-trip <75 ms; process-tree peak <1,500 MiB;
+qualified host recovery payload <311 million logical characters per 100 edits
+versus 1,553,007,984 on the standalone baseline. Compare like workloads, record
+runner and GC methodology, and distinguish logical payload from physical I/O.
+The host payload target does not apply automatically to legacy standalone
+storage. The original 141 MB deck on a 7 GB machine still needs qualification.
+Standalone files must remain offline-capable, portable, and readable by old
+shells. Prefer turns 1–5 without requiring a host; split later turns if necessary.
+
+PR #30 initial CI run 48056458034: autosave rig passed (8.9 s), with the new
+regression failing on the old base as intended; 57 checks passed, one failed
+because the fork lacks the upstream dash-v0.2.0 tag. The old-shell rig now pins
+the exact upstream tag commit cc038183dbf79a33bee7fe49d0aa1c23f7224874, verified
+against upstream and accessible from the fork. No compatibility assertions
+removed. Requalification required before merge.

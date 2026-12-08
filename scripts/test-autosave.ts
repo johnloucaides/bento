@@ -30,6 +30,7 @@
 // second run neither duplicates the timeline nor resurrects deleted rows.
 
 import 'fake-indexeddb/auto'
+import { spawnSync } from 'node:child_process'
 import { ExtensionBackend, resetDocStoreForTest, type RecoveryTransport } from '../kernel/src/docstore.ts'
 import { planRecoveryChunks, RECOVERY_CHUNK_BYTES } from '../kernel/src/recovery-chunks.ts'
 import { transferRecoveryChunks, type RecoveryChunkTransport } from '../kernel/src/recovery-transfer.ts'
@@ -76,6 +77,51 @@ const readAll = (db: IDBDatabase, store: string): Promise<any[]> =>
   })
 
 const dbNames = async () => (await indexedDB.databases()).map((d: any) => d.name).sort()
+
+// ---- a subsequent page boot must not load unrelated recovery bodies -------
+// Use a fresh process because the kernel caches its opened database per page.
+if (process.argv.includes('--populated-migration')) {
+  const db = await open(EXPECTED_DB, 1)
+  const legacy = await open(LEGACY, 1)
+  const json = JSON.stringify({ assets: { image: 'A'.repeat(4_000_000) } })
+  const seed = (database: IDBDatabase, rows: any[]) => new Promise<void>((resolve, reject) => {
+    const t = database.transaction('recovery', 'readwrite')
+    for (const row of rows) t.objectStore('recovery').put(row)
+    t.oncomplete = () => resolve()
+    t.onabort = () => reject(t.error)
+  })
+  await seed(db, Array.from({ length: 3 }, (_, i) => ({
+    docId: 'populated-' + i, title: 'existing', at: 1, json,
+  })))
+  await seed(legacy, [{ docId: 'legacy-only', title: 'old', at: 1, json: '{}' }])
+  db.close(); legacy.close()
+  configureApp({ appId: APP, appName: APP, manifestUrl: 'https://example.invalid/m.json' })
+  let counts = 0, bodyReads = 0
+  const p = IDBObjectStore.prototype
+  const originalCount = p.count, originalGetAll = p.getAll
+  p.count = function(...args) {
+    if (this.name === 'recovery') counts++
+    return originalCount.apply(this, args)
+  }
+  p.getAll = function(...args) {
+    if (this.name === 'recovery') bodyReads++
+    return originalGetAll.apply(this, args)
+  }
+  try {
+    ok(await getRecovery('legacy-only') === null, 'populated target still skips legacy migration')
+    ok(counts === 1 && bodyReads === 0, 'migration eligibility counts records without reading any recovery bodies')
+    ok((await getRecovery('populated-0'))?.json === json, 'existing recovery still restores exact content')
+  } finally {
+    p.count = originalCount; p.getAll = originalGetAll
+  }
+  console.log('Migration fixture: ' + (3 * json.length) + ' existing JSON characters; no bulk recovery body read')
+  process.exit(failures ? 1 : 0)
+}
+{
+  const child = spawnSync(process.execPath, [...process.execArgv, process.argv[1], '--populated-migration'],
+    { env: process.env, stdio: 'inherit' })
+  ok(child.status === 0 && !child.error, 'fresh populated-page migration regression passes')
+}
 
 // ---- seed the shared legacy database, as a pre-upgrade user would have it ---
 // Both apps' rows, because both wrote here.

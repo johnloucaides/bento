@@ -152,8 +152,19 @@ async function migrateLegacy(target: IDBDatabase, targetName: string): Promise<v
   if (targetName === LEGACY_DB_NAME) return
   // Only ever migrate INTO an empty database — a second pass would duplicate
   // the version timeline, and a user who deleted a snapshot would see it return.
-  const existing = await readAll(target, RECOVERY)
-  if (existing.length) return
+  // The existing migration predicate needs only a count, not any snapshot
+  // body. Loading every recovery value here can clone several large decks
+  // just to decide to skip migration on an ordinary subsequent boot.
+  const existing = await new Promise<number | null>(resolve => {
+    try {
+      const t = target.transaction(RECOVERY, 'readonly')
+      const req = t.objectStore(RECOVERY).count()
+      t.oncomplete = () => resolve(req.result)
+      t.onabort = t.onerror = () => resolve(null)
+    } catch { resolve(null) }
+  })
+  // If the count failed, do not risk copying into an unknown target.
+  if (existing === null || existing > 0) return
   const legacy = await open(LEGACY_DB_NAME)
   if (!legacy) return
   try {
