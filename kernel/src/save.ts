@@ -767,7 +767,7 @@ export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | 
   if (isBodySealed()) return null
   const revision = sealRevision
   const body = preparePlainSaveBody(doc)
-  if (!body || !canonicalPlainFormat(body.parts()[Symbol.iterator]().next().value ?? '')) return null
+  if (!body?.format || !/^bento\/[A-Za-z0-9_-]+$/.test(body.format) || body.format === 'bento/enc') return null
   if (typeof crypto.randomUUID !== 'function') return null
   const marker = JSON.stringify({ format: 'bento/plain', marker: crypto.randomUUID() })
   const html = serializeBody(shell, marker, doc)
