@@ -40,7 +40,13 @@ export async function runSaveQueueBrowser({ app, title, dirty, afterSave, multip
     await page.locator(title).press('Tab')
     await page.keyboard.press('ControlOrMeta+s')
     await page.waitForFunction(() => window.testWrites.length === 1)
-    if (multipart) assert(await page.evaluate(() => window.testMultipart.length > 0), app + ' manual save uses composite HTML Blob')
+    if (multipart) {
+      const probe = await page.evaluate(() => ({ composites: window.testMultipart.length,
+        keys: Object.keys(window.testWrites[0] ?? {}).slice(0, 12),
+        format: window.testWrites[0]?.format, host: !!window.__bentoHost,
+        uuid: typeof crypto.randomUUID, assetType: typeof window.testWrites[0]?.assets }))
+      assert(probe.composites > 0, app + ' manual save uses composite HTML Blob: ' + JSON.stringify(probe))
+    }
     await page.locator(title).fill('Second saved revision')
     await page.locator(title).press('Tab')
     await page.keyboard.press('ControlOrMeta+s')
