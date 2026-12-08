@@ -34,15 +34,15 @@ func New(client *sdk.SDK, kas string, attrs []string) (*Adapter, error) {
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
+	buffer bytes.Buffer
 	limit int
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.Len() {
+	if len(p) > b.limit-b.buffer.Len() {
 		return 0, errors.New("payload exceeds preview limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 // check loads the manifest locally. No KAS request is permitted until the
@@ -83,13 +83,13 @@ func (a *Adapter) Seal(ctx context.Context, plain []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("OpenTDF encryption failed")
 	}
-	if _, err := a.check(out.Bytes()); err != nil {
+	if _, err := a.check(out.buffer.Bytes()); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	return out.buffer.Bytes(), nil
 }
 
 // Open checks the pinned policy, invokes real SDK initialization/rewrap and
@@ -108,14 +108,14 @@ func (a *Adapter) Open(ctx context.Context, tdf []byte) ([]byte, error) {
 		return nil, errors.New("OpenTDF authorization or rewrap failed")
 	}
 	out := boundedBuffer{limit: MaxPayload}
-	// Hide embedded Buffer's ReadFrom, which would bypass the bounded Write.
-	if _, err := io.Copy(struct{ io.Writer }{&out}, r); err != nil {
-		clear(out.Bytes())
+	// Only expose the bounded Write method, not bytes.Buffer's ReadFrom.
+	if _, err := io.Copy(&out, r); err != nil {
+		clear(out.buffer.Bytes())
 		return nil, errors.New("OpenTDF decryption failed")
 	}
-	if ctx.Err() != nil || out.Len() == 0 {
-		clear(out.Bytes())
+	if ctx.Err() != nil || out.buffer.Len() == 0 {
+		clear(out.buffer.Bytes())
 		return nil, errors.New("invalid or cancelled workspace")
 	}
-	return out.Bytes(), nil
+	return out.buffer.Bytes(), nil
 }
