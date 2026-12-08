@@ -100,10 +100,26 @@ try {
   // Reopen the actual committed file as an HTML page, not just a JSON parse.
   const saved = await page.evaluate(async () => (await window.nativeHandle.getFile()).text())
   const reopenedUrl = 'https://native-stream.test/reopened.bento.html'
-  await context.route(reopenedUrl, r => r.fulfill({ body: saved, contentType: 'text/html' }))
-  const reopened = await context.newPage()
+  // Fresh storage: the original tab deliberately has a newer unsaved
+  // recovery snapshot. Do not let it influence the committed-file reopen.
+  const reopenContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  await reopenContext.route('**/*', r => r.request().url() === reopenedUrl
+    ? r.fulfill({ body: saved, contentType: 'text/html' }) : r.abort())
+  const reopened = await reopenContext.newPage()
+  const reopenErrors = []
+  reopened.on('pageerror', e => reopenErrors.push(e.message))
   await reopened.goto(reopenedUrl)
-  await reopened.waitForFunction(() => window.bento?.doc?.title === 'Native autosaved revision')
+  try {
+    await reopened.waitForFunction(() => window.bento?.doc?.title === 'Native autosaved revision', undefined, { timeout: 15000 })
+  } catch (err) {
+    console.error('reopen diagnostic', await reopened.evaluate(() => ({
+      title: window.bento?.doc?.title, locked: window.bento?.locked,
+      splash: document.getElementById('bento-splash')?.textContent?.slice(0, 200),
+      ready: document.readyState })), reopenErrors)
+    throw err
+  }
+  assert.deepEqual(reopenErrors, [], 'saved file reopens without runtime errors')
+  await reopenContext.close()
   assert.deepEqual(errors, [], 'no uncaught runtime errors')
   console.log('native streaming: manual and automatic writes, abort preserves original, saved file reopens; first ' +
     first.stats.writes + ' writes, max ' + first.stats.max + ' bytes, total ' + first.size + ' bytes')
