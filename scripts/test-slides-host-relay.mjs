@@ -6,7 +6,6 @@
 // exactly as before when nothing is declared.
 //
 //   npm run build:single --prefix slides && node scripts/test-slides-host-relay.mjs
-//   … --mutants        each mutant of slides' opt-in must turn its row red
 //
 // The owner shares a deck from a top-level page; the REAL relay Room
 // (scripts/lib/relay-route.mjs) serves wss://sync.bento.page. The saved live
@@ -19,58 +18,25 @@
 //               editor never starts a relay transport (tryJoin's early return);
 //   [null]      a declaration whose relay is null (a plain bento/home frame):
 //               the same as none;
-//   [other]     a declaration naming another relay: the kernel refuses the
-//               deck's socket, so nothing reaches either relay.
+//   [other]     a declaration naming another relay: no socket reaches either
+//               relay, and the editor starts no relay transport.
+// Three more decks open in the same frame:
+//   [starter]   a deck nobody has shared or saved, relay declared: no socket,
+//               no relay transport, also after an edit (which tries to join);
+//   [off]       the live deck with its session off (collab.on false), relay
+//               declared: the same, also after an edit;
+//   [audience]  an audience copy, which joins by its own path (main.ts
+//               audienceMode): nothing declared or a null relay, no socket;
+//               declared, one socket to its room, as an audience member.
 // Every socket off the relay origin is closed and counted; every request off
 // the test origin is refused.
 
 import { readFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-// ---- mutants: slides' opt-in, each must turn its own row red ----------------------------
-// (each keeps every import read: an unread one fails tsc and the build, which is no kill)
-const MUTANTS = [
-  { name: 'slides never opts in', row: '[declared] the deck joins its room',
-    file: 'slides/src/main.ts', from: '\nallowHostRelay()\n', to: '\nvoid allowHostRelay\n' },
-  { name: 'tryJoin keeps every embedded view off the relay', row: '[declared] the deck joins its room',
-    file: 'slides/src/editor/editor.ts', from: '    if (sandboxed() && hostRelay() === null) return\n', to: '    if (sandboxed() && (hostRelay() === null || true)) return\n' },
-  { name: 'tryJoin joins with nothing declared', row: '[none] the editor starts no relay transport',
-    file: 'slides/src/editor/editor.ts', from: '    if (sandboxed() && hostRelay() === null) return\n', to: '    if (sandboxed() && hostRelay() === null && false) return\n' },
-]
-// the anchors, for scripts/test-mutant-anchors.mjs (does nothing unless BENTO_MUTANT_ANCHORS)
-const { anchors } = await import('./lib/mutant-anchors.mjs')
-anchors('scripts/test-slides-host-relay.mjs', MUTANTS.map((m) => ({ name: m.name, edits: [{ file: m.file, from: m.from, to: m.to }] })))
-if (process.argv.includes('--mutants')) {
-  // Each mutant edits the source, rebuilds the shell, runs this rig, and puts
-  // the file back (also on a crash). Never run two of these at once.
-  let killed = 0
-  for (const m of MUTANTS) {
-    const p = join(ROOT, m.file), orig = readFileSync(p, 'utf8')
-    if (orig.split(m.from).length !== 2) { console.log(`SURVIVED  ${m.name}: its edit does not apply once`); continue }
-    let out = ''
-    try {
-      ;(await import('node:fs')).writeFileSync(p, orig.replace(m.from, () => m.to))
-      const b = spawnSync('npm', ['run', 'build:single'], { cwd: join(ROOT, 'slides'), encoding: 'utf8', env: { ...process.env, ZOPFLI: '0' } })
-      if (b.status !== 0) { console.log(`SURVIVED  ${m.name}: the build failed\n${(b.stdout + b.stderr).slice(-800)}`); continue }
-      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { encoding: 'utf8', timeout: 300_000 })
-      out = (r.stdout || '') + (r.stderr || '')
-      const red = out.split('\n').filter((l) => l.includes('FAIL') && l.includes(m.row))
-      const dead = r.status !== 0 && red.length > 0
-      if (dead) killed++
-      console.log(`${dead ? 'killed  ' : 'SURVIVED'}  ${m.name}: ${red[0]?.trim() ?? `(exit ${r.status}, no FAIL on "${m.row}")`}`)
-      if (!dead) console.log(out.split('\n').filter((l) => /FAIL|Error/.test(l)).slice(0, 8).join('\n'))
-    } finally {
-      ;(await import('node:fs')).writeFileSync(p, orig)
-    }
-  }
-  const b = spawnSync('npm', ['run', 'build:single'], { cwd: join(ROOT, 'slides'), encoding: 'utf8', env: { ...process.env, ZOPFLI: '0' } })
-  console.log(`\n${killed}/${MUTANTS.length} mutants killed${b.status === 0 ? '' : ' (and the unmutated rebuild FAILED)'}`)
-  process.exit(killed === MUTANTS.length && b.status === 0 ? 0 : 1)
-}
 
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const { relayWorld } = await import(join(ROOT, 'scripts/lib/relay-route.mjs'))
@@ -91,6 +57,7 @@ const relay = relayWorld({ origin: RELAY })
 const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
 const offsite = []
 let liveHtml = null
+const decks = {} // name → html; a frame page is /host-<case>-<deck>.html
 try {
   const ctx = await browser.newContext()
   // the owner's launch-time update check would leave the test origin
@@ -101,13 +68,14 @@ try {
     if (u.origin !== ORIGIN) { offsite.push(u.href); return r.abort() }
     const html = (body) => r.fulfill({ contentType: 'text/html', body })
     if (u.pathname === '/owner.bento.html') return html(SHELL)
-    let m = u.pathname.match(/^\/host-(\w+)\.html$/)
+    let m = u.pathname.match(/^\/host-(\w+-\w+)\.html$/)
     if (m) return html(`<!doctype html><title>host</title><iframe sandbox="allow-scripts" src="/deck-${m[1]}.html" style="width:1000px;height:700px"></iframe>`)
-    m = u.pathname.match(/^\/deck-(\w+)\.html$/)
-    if (m && liveHtml && m[1] in CASES) {
+    m = u.pathname.match(/^\/deck-(\w+)-(\w+)\.html$/)
+    if (m && decks[m[2]] && m[1] in CASES) {
+      const deck = decks[m[2]]
       // first thing in the head, before any of the shell's own scripts
-      const mc = liveHtml.match(/<meta charset="UTF-8"\s*\/?>/i), at = mc.index + mc[0].length
-      return html(liveHtml.slice(0, at) + CASES[m[1]] + liveHtml.slice(at))
+      const mc = deck.match(/<meta charset="UTF-8"\s*\/?>/i), at = mc.index + mc[0].length
+      return html(deck.slice(0, at) + CASES[m[1]] + deck.slice(at))
     }
     return r.fulfill({ status: 404, body: '' })
   })
@@ -124,10 +92,25 @@ try {
   ok(/<meta charset="UTF-8"\s*\/?>/i.test(liveHtml) && !!saved.room && saved.on !== false,
     `the saved deck carries its live session (${saved.room?.slice(0, 40)}…, on ${saved.on})`)
 
-  const open = async (k) => {
+  // the other decks: never shared, session off, and an audience copy (an invite the
+  // owner signs, in the kernel's mintInvite format: a raw P-256 key, a pkcs8 key, a raw signature)
+  const collab = await owner.evaluate(() => window.bento.doc.collab)
+  const DOC = /(<script[^>]*\bid="bento-doc"[^>]*>)([\s\S]*?)(<\/script>)/
+  const withCollab = (c) => liveHtml.replace(DOC, (_, a, body, z) => a + JSON.stringify({ ...JSON.parse(body), collab: c }).replace(/</g, '\\u003c') + z)
+  const EC = { name: 'ECDSA', namedCurve: 'P-256' }, b64u = (b) => Buffer.from(b).toString('base64url')
+  const kp = await crypto.subtle.generateKey(EC, true, ['sign', 'verify'])
+  const pub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey)), priv = b64u(await crypto.subtle.exportKey('pkcs8', kp.privateKey))
+  const ownerKey = await crypto.subtle.importKey('pkcs8', Buffer.from(collab.ownerPriv, 'base64url'), EC, false, ['sign'])
+  const sig = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, ownerKey, new TextEncoder().encode(`inv.${pub}.audience.0`)))
+  decks.live = liveHtml
+  decks.starter = SHELL
+  decks.off = withCollab({ ...collab, on: false })
+  decks.audience = withCollab({ room: collab.room, key: b64u(crypto.getRandomValues(new Uint8Array(32))), on: true, v: 2, owner: collab.owner, role: 'audience', invite: { pub, priv, role: 'audience', sig } })
+
+  const open = async (k, deck = 'live') => {
     const page = await ctx.newPage()
     const mark = relay.log.sockets.length, other0 = relay.log.other.length
-    await page.goto(`${ORIGIN}/host-${k}.html`)
+    await page.goto(`${ORIGIN}/host-${k}-${deck}.html`)
     const fr = await until(async () => {
       const f = page.frames().find((x) => x.parentFrame() === page.mainFrame())
       return f && (await f.evaluate(() => !!(window.bento && window.bento.doc))) ? f : null
@@ -158,9 +141,34 @@ try {
     const sockets = relay.log.sockets.length - mark, others = relay.log.other.length - other0
     ok(!!fr && st?.sandboxed === true && st.collab && sockets === 0 && others === 0,
       `[${k}] ${what}: the deck opens no socket (relay ${sockets}, elsewhere ${others}; sandboxed ${st?.sandboxed})`)
-    if (k !== 'other') {
-      ok(!!st && !st.transports.includes('online'), `[${k}] the editor starts no relay transport, as before (transports ${st?.transports})`)
-    }
+    ok(!!st && !st.transports.includes('online'), `[${k}] the editor starts no relay transport (transports ${st?.transports})`)
+    await page.close()
+  }
+  for (const [deck, what] of [['starter', 'a deck nobody has shared or saved'], ['off', 'a deck with its session off']]) {
+    const { page, fr, mark, other0 } = await open('declared', deck)
+    // an edit fires the 'doc' event, which tries to join again
+    const edited = !!fr && await fr.evaluate(() => {
+      const d = JSON.parse(JSON.stringify(window.bento.doc))
+      d.title = 'edited'
+      return !!window.bento.loadDoc(JSON.stringify(d)) && window.bento.doc.title === 'edited'
+    })
+    await sleep(3000)
+    const st = fr ? await stateOf(fr) : null
+    const sockets = relay.log.sockets.length - mark, others = relay.log.other.length - other0
+    ok(edited && st?.sandboxed === true && sockets === 0 && others === 0 && !st.transports.includes('online'),
+      `[${deck}] ${what}, relay declared and edited (${edited}): no socket and no relay transport (relay ${sockets}, elsewhere ${others}; transports ${st?.transports})`)
+    await page.close()
+  }
+  for (const [k, want] of [['none', 0], ['null', 0], ['declared', 1]]) {
+    const { page, fr, mark, other0 } = await open(k, 'audience')
+    if (want) await until(async () => relay.log.sockets.length > mark)
+    else await sleep(3000)
+    const got = relay.log.sockets.slice(mark), others = relay.log.other.length - other0
+    const role = fr ? await fr.evaluate(() => window.bento.doc.collab?.role) : null
+    const right = got.every((s) => s.name === joined?.name && new URL(s.url).searchParams.get('ivr') === 'audience')
+    ok(role === 'audience' && others === 0 && right && (want ? got.length >= 1 : got.length === 0),
+      want ? `[audience] declared: an audience copy opens its socket to its own room, as an audience member (${got.length}, all ivr=audience: ${right})`
+        : `[audience] ${k}: an audience copy opens no socket (role ${role}, relay ${got.length}, elsewhere ${others})`)
     await page.close()
   }
   await ctx.close()

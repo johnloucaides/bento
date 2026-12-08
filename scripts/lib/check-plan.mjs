@@ -32,7 +32,6 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, normalize, posix } from 'node:path'
-import { TARGETS } from './mutant-anchors.mjs'
 import { matchTier } from './test-tiers.mjs'
 
 export const APPS = ['slides', 'spaces', 'dash', 'type', 'talk', 'form', 'draw', 'mail']
@@ -418,11 +417,10 @@ export const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0,
 export const ARTIFACTS = [
   { rig: 'test-ci-skips.mjs', builds: () => [], why: 'names spaces/dist-single only inside skip-line fixtures it matches; reads no shell' },
   { rig: 'test-release-channel.mjs', builds: (s) => [/--app[= ](\w+)/.exec(s.run)?.[1] ?? 'slides'], why: 'rehearses release.mjs for the one app its --app names' },
-  { rig: 'test-shell-standalone.mjs', builds: () => APPS, why: 'checks every app\'s built shell (the list comes from apps.mjs, not a path the scan can read)' },
+  { rig: 'test-shell-standalone.mjs', builds: () => APPS, perShell: true, why: 'checks every app\'s built shell (the list comes from apps.mjs, not a path the scan can read), each on its own' },
   { rig: 'test-ci-registered.ts', builds: () => [], drop: ['browser', 'jsdom'], why: 'imports this planner, whose patterns name shells and Playwright as data' },
   { rig: 'test-check.mjs', builds: () => [], drop: ['browser', 'jsdom'], why: 'its scratch repository names a shell and Playwright as fixture text' },
-  { rig: 'test-mutant-anchors.mjs', targets: true, why: 'checks every mutant suite\'s anchors in files the suites name by computed paths: reads mutant-anchors.mjs TARGETS' },
-  { rig: 'test-frame-sandbox.mjs', sources: true, why: 'scans every <app>/src and kernel/src by a computed path the import graph cannot see: keyed on its sources, never only on the shell\'s bytes' },
+  { rig: 'test-frame-sandbox.mjs', sources: true, perShell: true, why: 'scans every <app>/src and kernel/src by a computed path the import graph cannot see: keyed on its sources, never only on the shell\'s bytes; scans each built shell on its own and notes one not built, so a release builds only its own' },
 ]
 
 /** Every app's build inputs: the app's folder (not its outputs) and everything its code imports. */
@@ -470,9 +468,18 @@ export function annotate(catalog, graph) {
     const own = [step.run, ...step.scripts.map((f) => graph.read(f) ?? '')].join('\n')
     for (const a of APPS) {
       if (new RegExp(`\\b${a}/dist-single/|['"]${a}['"],\\s*['"]dist-single['"]`).test(text)) shellApps.add(a)
-      if (new RegExp(`\\b${a}/dist-sealtest\\b`).test(text)) { needs.add(`sealtest:${a}`); needs.add(`install:${a}`) }
       if (new RegExp(`\\b${a}/node_modules\\b`).test(text) || step.wd === a || step.wd.startsWith(`${a}/`)) needs.add(`install:${a}`)
     }
+    // bento/home's IDENTITY build bundles what home/web/package.json pins (the ML-DSA verifier); its
+    // other builds import nothing from it, so only a step whose OWN script runs build.mjs with --identity installs it
+    if (/\bhome\/web\/build\.mjs\b/.test(own) && /['"`\s]--identity\b/.test(own)) needs.add('install:home/web')
+    // test shells (dist-sealtest): the ones the step's own script names, else, when
+    // only an imported helper's table names them (lib/sealed-boot.mjs lists all
+    // four), the apps the step's own script passes it, else every one listed
+    const sealed = APPS.filter((a) => new RegExp(`\\b${a}/dist-sealtest\\b`).test(text))
+    const sealedOwn = sealed.filter((a) => new RegExp(`\\b${a}/dist-sealtest\\b`).test(own))
+    const sealedNamed = sealed.filter((a) => new RegExp(`['"]${a}['"]`).test(own))
+    for (const a of sealedOwn.length ? sealedOwn : sealedNamed.length ? sealedNamed : sealed) { needs.add(`sealtest:${a}`); needs.add(`install:${a}`) }
     // a shell path built from a variable (`${app}/dist-single/Bento_${name}`):
     // the apps the step's own script names, else every app
     if (!shellApps.size && /\$\{[\w.]+\}\/dist-single\/|dist-single\/Bento_\$\{|['"]dist-single['"],\s*`?[^,)]*Bento_/.test(text)) {
@@ -480,7 +487,6 @@ export function annotate(catalog, graph) {
       for (const a of named.length ? named : APPS) shellApps.add(a)
     }
     const mapped = ARTIFACTS.find((x) => step.scripts.some((p) => p.endsWith(`/${x.rig}`)))
-    if (mapped?.targets) for (const t of TARGETS) for (const f of t.endsWith('/') ? graph.dirFiles(t) : graph.has(t) ? [t] : []) if (!reads.has(f)) reads.set(f, 1)
     if (mapped?.builds) { shellApps.clear(); for (const a of mapped.builds(step)) shellApps.add(a) }
     for (const a of shellApps) { needs.add(`build:${a}`); needs.add(`install:${a}`) }
     const bares = new Set([...importClosure(graph, step.scripts)].flatMap((f) => [...(graph.bare.get(f) ?? [])]))
@@ -491,6 +497,8 @@ export function annotate(catalog, graph) {
     // (check.mjs keys such a step on the built shell's bytes, not its sources)
     step.ownReads = new Map(reads)
     step.sourceKeyed = !!mapped?.sources
+    // checks each built shell on its own and tolerates one not built: a release builds only its own
+    step.perShell = !!mapped?.perShell
     // a built shell is two edges away: from the rig to the shell, from the shell to its sources
     for (const a of shellApps) for (const [f, d] of builds.get(a)) if (!reads.has(f) || reads.get(f) > d + 2) reads.set(f, d + 2)
     step.reads = reads
@@ -571,6 +579,19 @@ export function releaseFiles(graph, builds, app) {
 }
 
 /**
+ * The shells a step reads in `app`'s release: a step that reads EVERY app's shell (a
+ * shell path the plan cannot pin to one app), or checks each built shell on its own and
+ * notes one not built (perShell), reads only this app's; the others are their own
+ * releases' (measured: building them cost a slides release 4 builds, 2026-12-05).
+ * Returns { builds, needs }.
+ */
+export function releaseShells(step, app) {
+  if (!step.builds.includes(app) || !(step.perShell || APPS.every((a) => step.builds.includes(a)))) return { builds: step.builds, needs: step.needs }
+  const others = new Set(APPS.filter((a) => a !== app))
+  return { builds: [app], needs: step.needs.filter((n) => !(/^(?:build|install):/.test(n) && others.has(n.split(':')[1]))) }
+}
+
+/**
  * Narrow a plan's distances to one app's release. A step is in the release
  * when it tests what the app ships: it boots the app's shell, or (booting no
  * other app's shell) it reads a shipped file WITHOUT going through another
@@ -605,7 +626,7 @@ export function scopeToRelease({ view, graph, builds, rigs, changed, ciChanged, 
     const reads = wide.get(s.id) ?? new Map()
     const mine = tested.get(s.id) ?? new Map()
     // it reads another product's code itself (home/web, the directory, another app), or runs a rig
-    // that does (a mutant suite around it): that product's rig
+    // that does: that product's rig
     // (a scan across every app that reads this app's own files too is this app's as well)
     const ownDirect = [...s.ownReads].some(([f, x]) => x <= 1 && own.has(f))
     const direct = [...s.ownReads].some(([f, x]) => x <= 1 && isForeign(f)) && !ownDirect

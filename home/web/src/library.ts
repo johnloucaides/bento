@@ -28,14 +28,16 @@
 // on disk is the kill switch's: the highest status seq seen and the builds
 // seen withdrawn (offline.ts). The only network this page uses is the
 // signed release channel: once per load, to ask whether this build has been
-// withdrawn, and otherwise only when a file does not verify against the
-// histories the build carries (or when the person asks to see an unverifiable
-// file read-only). A service worker keeps the library's own files, never a
+// withdrawn; once per load, for every app's signed history (the security
+// floor: a release marked as having a known security problem never runs
+// here); and when the person asks to see a file read-only in the newest
+// release. A service worker keeps the library's own files, never a
 // document, so a returning visit opens offline (offline.ts, sw.ts).
 
 import { startOffline } from './offline.ts'
 import { serveDocStore, entryKey, type StoreSession, type StoredRecord, type DocStoreName } from '../../../kernel/src/docstoreport.ts'
-import { Histories, judge, judgeWithRefresh, decodeExact, extractDoc, spliceDoc, newestShell, APPS, MAX_BYTES, type Jwk, type PlanStep } from './verify.ts'
+import { markOf, type History, type UnsafeMark } from '../../../kernel/src/gate1.ts'
+import { Histories, judge, judgeWithRefresh, decodeExact, extractDoc, spliceDoc, newestShell, isNewest, KNOWN, APPS, MAX_BYTES, type Jwk, type PlanStep } from './verify.ts'
 import { resplice, parseSave, hashOf, type Purpose } from './writeback.ts'
 
 declare const __FRAME_URL__: string
@@ -60,6 +62,8 @@ const bundled = (async () => {
     if (why) console.warn('[bento/home] a bundled history was refused:', why)
   }
 })()
+/** The held history of an app (idport.ts reads the security floor from it). */
+export const heldHistory = (appId: string): History | undefined => histories.get(appId)
 
 /** A signed URL names bento.page's release channel; fetch it from the configured one (trust is in the pins). */
 const resolveSigned = (url: string): string | null =>
@@ -90,6 +94,7 @@ export const ready = startOffline({
   },
 })
 
+
 /** A file name as shown: no control, bidi or invisible format characters (they can reorder what the person reads). */
 export const shownName = (name: string): string =>
   name.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').slice(0, 200) || 'document'
@@ -113,7 +118,7 @@ interface Serving { release: { appId: string; version: string }; writable: boole
  * shows, it answers the port the frame turns into `__bentoIdentity`, or null for
  * no identity in this open. Closed with the open, never reused.
  */
-export type IdentityHook = (o: { entry: string; docId: string | null; name: string; frame: HTMLIFrameElement }) => { port: MessagePort; close(): void } | null
+export type IdentityHook = (o: { entry: string; docId: string | null; name: string; frame: HTMLIFrameElement; release: { appId: string; version: string } }) => { port: MessagePort; close(): void } | null
 let identityHook: IdentityHook | null = null
 export const setIdentityHook = (h: IdentityHook) => { identityHook = h }
 
@@ -122,6 +127,8 @@ interface Session extends Serving {
   identity: { close(): void } | null
   /** the frame said it took the handshake (its 'booting'): a frame that never does refused it */
   booted: boolean
+  /** the live notice's poll (liveNotice): its timer, the newest question, the newest one answered */
+  liveTimer: ReturnType<typeof setInterval> | null; liveAsked: number; liveHeard: number
   served: string; name: string; lastN: number; busy: boolean; window: number; inWindow: number; drops: number
   /** The hash of what the handle's file holds as far as this open knows: the opened bytes, then each write. */
   onDisk: string
@@ -133,6 +140,47 @@ const PING_MS = 5000
 const READY_AFTER_LOAD_MS = 2000
 const READY_MS = 20000
 let session: Session | null = null
+
+/**
+ * The security floor (B5): this visit's ONE refresh of every app's signed
+ * history, started as soon as the kill switch has answered, so a release
+ * marked after this build was made is known before a file of it runs. An open
+ * waits for it at most FLOOR_WAIT_MS, then judges against what is held (the
+ * bundled histories are the floor offline). A mark it lands BEFORE the
+ * document's code starts stops that open (openFile and serve check again). One
+ * that lands after does not stop code already running, nor a relay it joined:
+ * the page says so, its file is never written again, and its next save is held
+ * as a copy, so the edits are not trapped. Such an open has no identity port to
+ * close: a port is made only once this refresh, the visit's only one, has been
+ * taken.
+ */
+const FLOOR_WAIT_MS = 4000
+// Text several messages share, defined once (the library's byte budget)
+const UNCHANGED = 'Your file was not changed.'
+const NO_START = 'This document could not start'
+const KEEP_IT = 'Use Save a copy to keep your changes.'
+/** "<app> <version>" of a release */
+const named = (r: { appId: string; version: string }) => `${appName(r.appId)} ${r.version}`
+/** A writable open's label: its release, and whether saves go to the file */
+const labelOf = (r: { appId: string; version: string }, h: unknown) => `${named(r)}${h ? ' · saves to this file' : ''}`
+/**
+ * M1: a file whose own release is marked, open read-only in the newest (or,
+ * encrypted, not shown at all). What "Update this file" needs: the ORIGINAL
+ * verified file, the handle this open came with, and the newest shell.
+ */
+interface Marked { html: string; appId: string; name: string; handle: FileHandle | null; newest: { html: string; version: string }; opened: string }
+let marked: Marked | null = null
+/** The mark on a release in the history held NOW (not when it was judged), or null. */
+const markNow = (r: { appId: string; version: string }): UnsafeMark | null => { const h = histories.get(r.appId); return h ? markOf(h, r.version) : null }
+const nowMarked = (r: { appId: string; version: string }) => `${named(r)}, which this file uses, now ${KNOWN}, so this page no longer saves to your file. To keep your changes, save, then use Save a copy and open the copy here.`
+const floor = (async () => {
+  await bundled // the build's own histories first: the refresh is taken on top of them
+  if (!(await ready)) return
+  await histories.refresh()
+  const s = session as Session | null // set by an open while this was in flight
+  // with a port, its code has started; before that, serve's own check stops it
+  if (s?.port && markNow(s.release)) tellSave(nowMarked(s.release))
+})()
 
 /**
  * The document's store, in this page's memory (per tab: ruling 947 gates any
@@ -186,7 +234,7 @@ function docIdOf(html: string): string | null {
 
 /** Close the open document. With `ask`, a document with changes only in this tab asks first; false = the person kept it open. */
 function closeDocument(ask = false): boolean {
-  if (!session) return true
+  if (!session) { marked = null; return true }
   if (ask && session.kept.dirty && !confirm('Your changes to this document are only in this tab. Close it anyway?')) return false
   removeEventListener('message', session.onReady)
   session.store?.close()
@@ -195,11 +243,15 @@ function closeDocument(ask = false): boolean {
   // a recovery copy outlives the open, in memory, unless the document became encrypted
   if (!mem.has(entryKey(session.entry, RECOVERY)) || session.kept.noRetain) memory.dropEntry(session.entry)
   while (kept.size > KEEP_ENTRIES) memory.dropEntry(kept.keys().next().value!)
+  if (session.liveTimer !== null) clearInterval(session.liveTimer)
   session.port?.close()
   session.frame.remove()
   session = null
+  marked = null
+  show('update', false)
   document.body.classList.remove('viewing')
   show('notice', false)
+  show('live-notice', false)
   chip()
   return true
 }
@@ -209,7 +261,7 @@ function closeDocument(ask = false): boolean {
  * reused; the session is the MessagePort handed over at boot, not the frame's
  * WindowProxy. Window messages are listened to only until that handshake.
  */
-function serve(html: string, plan: PlanStep[], name: string, label: string, opts: { download: boolean } & Serving) {
+function serve(html: string, plan: PlanStep[], name: string, label: string, opts: { download: boolean; liveText: string | null; identity: boolean } & Serving) {
   closeDocument()
   const frame = document.createElement('iframe')
   frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-modals')
@@ -218,7 +270,7 @@ function serve(html: string, plan: PlanStep[], name: string, label: string, opts
   frame.title = shownName(name)
   frame.className = 'doc'
   const { release, writable, handle, kept: k } = opts
-  const s: Session = { frame, port: null, pong: 0, onReady: () => {}, entry: k.entry, store: null, identity: null, booted: false, release, writable, handle, kept: k,
+  const s: Session = { frame, port: null, pong: 0, onReady: () => {}, entry: k.entry, store: null, identity: null, booted: false, liveTimer: null, liveAsked: 0, liveHeard: 0, release, writable, handle, kept: k,
     served: html, name, lastN: 0, busy: false, window: 0, inWindow: 0, drops: 0, held: null, onDisk: k.opened }
   document.documentElement.setAttribute('data-bento-save-drops', '0')
   s.onReady = (ev: MessageEvent) => {
@@ -228,11 +280,15 @@ function serve(html: string, plan: PlanStep[], name: string, label: string, opts
     // That is this browser, not the connection.
     if (ev.data && ev.data.kind === 'bento-frame-refused' && ev.data.why === 'declaration') {
       removeEventListener('message', s.onReady)
-      fail('This document could not start: something in this browser, such as an extension, changed the page that runs it before it could start, so it was stopped. Your file was not changed.')
+      fail(`${NO_START}: something in this browser, such as an extension, changed the page that runs it before it could start, so it was stopped. ${UNCHANGED}`)
       return
     }
     if (!ev.data || ev.data.kind !== 'bento-frame-ready') return
     removeEventListener('message', s.onReady) // one handshake per frame, ever
+    // the security floor, last: a mark that landed while the frame page loaded. Nothing has run yet, so nothing does
+    if (markNow(release)) return fail(`This file was not opened: ${named(release)}, which it uses, ${KNOWN}. Open it again. ${UNCHANGED}`)
+    // the frame says whether it lets a relay through (before any document runs in it)
+    liveNotice(s, opts.liveText, ev.data.liveFrame === true)
     const { port1, port2 } = new MessageChannel()
     s.port = port1
     port1.onmessage = (e) => fromFrame(s, e.data)
@@ -240,7 +296,8 @@ function serve(html: string, plan: PlanStep[], name: string, label: string, opts
     const sc = new MessageChannel()
     s.store = serveDocStore(sc.port1, { entry: s.entry, docId: docIdOf(html), backend: memory, onEvent: onStoreEvent })
     // bento/id, in an identity-port build only: its own channel, bound like the store's, the third port
-    const id = __IDENTITY_PORT__ && identityHook ? identityHook({ entry: s.entry, docId: docIdOf(html), name: shownName(name), frame }) : null
+    // ...and only for an open openFile judged eligible: writable, above the security floor, its history fresh this visit
+    const id = __IDENTITY_PORT__ && identityHook && opts.identity ? identityHook({ entry: s.entry, docId: docIdOf(html), name: shownName(name), frame, release }) : null
     s.identity = id
     frame.contentWindow!.postMessage({ kind: 'bento-serve', html, plan, name }, '*', id ? [port2, sc.port2, id.port] : [port2, sc.port2])
   }
@@ -256,8 +313,8 @@ function serve(html: string, plan: PlanStep[], name: string, label: string, opts
   const notReady = () => {
     if (session !== s || s.port) return
     fail(navigator.onLine
-      ? 'This document could not start: the page that runs it did not answer. Check your connection and try again.'
-      : 'You are offline. Opening a document here needs a connection for now: the page that runs it could not be reached. Your file was not changed.')
+      ? `${NO_START}: the page that runs it did not answer. Check your connection and try again.`
+      : `You are offline. Opening a document here needs a connection for now: the page that runs it could not be reached. ${UNCHANGED}`)
   }
   setTimeout(notReady, READY_MS)
   frame.addEventListener('load', () => {
@@ -270,7 +327,7 @@ function serve(html: string, plan: PlanStep[], name: string, label: string, opts
       if (session !== s || s.pong >= n) return
       // a frame that never took the handshake did not leave anything: an older frame page refuses a
       // third port (an identity-port library served with a frame site not yet updated)
-      if (__IDENTITY_PORT__ && s.identity && !s.booted) fail('This document could not start: the page that runs documents is a different version from this one. Reload this page; if it keeps happening, wait a little and try again. Your file was not changed.')
+      if (__IDENTITY_PORT__ && s.identity && !s.booted) fail(`${NO_START}: the page that runs documents is a different version from this one. Reload this page; if it keeps happening, wait a little and try again. ${UNCHANGED}`)
       else fail('The document tried to leave its sandbox, so it was closed.')
     }, PING_MS)
   })
@@ -293,13 +350,14 @@ function fromFrame(s: Session, d: unknown) {
   if (kind === 'pong') {
     const n = (d as { n?: unknown }).n
     if (typeof n === 'number' && n > s.pong) s.pong = n
+  } else if (kind === 'live') {
+    onLive(s, d)
   } else if (kind === 'save') {
     void onSave(s, d)
   } else if (kind === 'booting') {
     s.booted = true
   } else if (kind === 'boot-failed') {
-    say('notice', 'This document could not start.')
-    show('notice', true)
+    tellSave(`${NO_START}.`)
   }
 }
 
@@ -308,7 +366,20 @@ const SAVE_WINDOW_MS = 10_000
 const SAVES_PER_WINDOW = 8
 const MAX_SAVE_DROPS = 16
 const reply = (s: Session, n: number, why?: string) => s.port?.postMessage(why === undefined ? { kind: 'saved', n, ok: true } : { kind: 'saved', n, ok: false, why })
-const tellSave = (text: string) => { say('notice', text); show('notice', true) }
+function tellSave(text: string) { say('notice', text); show('notice', true) }
+
+const CHANGED = 'Your file changed on disk since it was opened here, so it was not '
+/** The hash of what a handle's file holds now, or null if it can't be read. */
+const diskHash = (h: FileHandle) => h.getFile().then((f) => f.arrayBuffer()).then(hashOf, () => null)
+/** Write a handle's file. Answers the failure's name, or null. */
+async function writeTo(h: FileHandle, html: string): Promise<string | null> {
+  try {
+    const w = await h.createWritable()
+    await w.write(new Blob([html], { type: 'text/html' }))
+    await w.close()
+    return null
+  } catch (e) { return String((e as Error)?.name ?? e) }
+}
 
 /**
  * A save from the document. Only on this open's session port (fromFrame), one
@@ -335,46 +406,50 @@ async function onSave(s: Session, d: unknown) {
     return drop()
   }
   s.busy = true
+  /** Keep a save in this tab, for the person to save from this page. */
+  const hold = (html: string) => {
+    s.held = { html, name: m.name || s.name, purpose: m.purpose }
+    if (m.purpose === 'bento-doc') s.kept.dirty = true
+    chip()
+  }
   try {
     const r = await resplice(s.served, m.html, histories.list(), s.release)
     if (session !== s) return
     if ('refuse' in r) {
       reply(s, m.n, 'not saved')
+      // marked since it opened: never the file, but the changes are held, so they can leave as a copy (which
+      // opens here by the floor's rules). Only the document's own save: a copy made to share stays refused
+      if (r.unsafe && m.purpose === 'bento-doc') {
+        if (r.unsafe.encrypted) { s.kept.noRetain = true; settle(s.kept) }
+        hold(r.unsafe.html)
+      }
+      if (r.unsafe) return tellSave(`This save was not written: ${nowMarked(s.release)}`)
       return tellSave(`This save was not written: it could not be checked (${r.refuse}). Your file is unchanged.`)
     }
     // the document became encrypted: no plaintext copy of it stays in this tab (ruling 947, condition 4)
     if (r.encrypted) { s.kept.noRetain = true; settle(s.kept) }
     if (m.purpose === 'bento-doc' && s.writable && s.handle) {
       // never over a file something else changed since this open read or wrote it
-      const now = await s.handle.getFile().then((f) => f.arrayBuffer()).then(hashOf, () => null)
+      const now = await diskHash(s.handle)
       if (session !== s) return
       if (now !== s.onDisk) {
-        s.held = { html: r.html, name: m.name || s.name, purpose: m.purpose }
-        s.kept.dirty = true
+        hold(r.html)
         reply(s, m.n)
-        chip()
-        return tellSave('Your file changed on disk since it was opened here, so it was not written over. Use Save a copy to keep your changes.')
+        return tellSave(`${CHANGED}written over. ${KEEP_IT}`)
       }
-      try {
-        const w = await s.handle.createWritable()
-        await w.write(new Blob([r.html], { type: 'text/html' }))
-        await w.close()
-      } catch (e) {
-        s.held = { html: r.html, name: m.name || s.name, purpose: m.purpose }
-        s.kept.dirty = true
+      const bad = await writeTo(s.handle, r.html)
+      if (bad) {
+        hold(r.html)
         reply(s, m.n)
-        chip()
-        return tellSave(`Your file could not be written (${String((e as Error)?.name ?? e)}). Use Save a copy to keep your changes.`)
+        return tellSave(`Your file could not be written (${bad}). ${KEEP_IT}`)
       }
       s.held = null
       s.onDisk = await hashOf(r.html)
       settle(s.kept)
       return reply(s, m.n)
     }
-    s.held = { html: r.html, name: m.name || s.name, purpose: m.purpose }
-    if (m.purpose === 'bento-doc') s.kept.dirty = true
+    hold(r.html)
     if (!s.writable) tellSave('This file opened read-only in a newer release, so it is never changed. Your changes can be kept only as a new file.')
-    chip()
     reply(s, m.n)
   } finally { s.busy = false }
 }
@@ -423,19 +498,47 @@ function fail(text: string) {
 }
 
 /**
- * A document that carries a live session is shown as it was last saved. A
- * --live build's frame policy lets the relay through (build.mjs), but every
- * released shell so far keeps itself off the network inside an opaque,
- * storage-less frame (kernel/src/net.ts sandboxed()), so none joins here yet.
- * This line changes only with a release that does, and a way to tell.
+ * THE LIVE NOTICE. A document that carries a live session is shown as it was
+ * last saved, and this page says so, unless the document is CONNECTED here.
+ * Which release joins is not a version this page knows. It asks the document,
+ * over this open's own port, every LIVE_POLL_MS, and the frame answers whether
+ * the document says its relay connection is open.
+ *
+ * The answer comes from the document's realm, so it is untrusted: it only
+ * shows or hides this line, and decides nothing else. The line hides only for
+ * the boolean true, answering this open's newest question. No answer by the
+ * next question, or any other answer, and it is back.
+ *
+ * Nothing is asked unless the frame lets a relay through (a --live build;
+ * production frames let none) and the open is writable. An AUDIENCE copy is
+ * never asked: the relay refuses one by opening its socket and closing it, so
+ * for that copy an open socket is not an accepted join. (A copy joins as one
+ * by its invite's role, so both roles are read.) For any other copy the relay
+ * checks any credentials it presents before the socket can open. Open means
+ * the relay accepted the connection, not that the room has caught up or that
+ * an edit has been saved.
  */
-function liveNotice(docText: string | null) {
+const LIVE_POLL_MS = 2000
+function liveNotice(s: Session, docText: string | null, liveFrame: boolean) {
   if (docText === null) return
   let collab: unknown
   try { collab = (JSON.parse(docText) as { collab?: unknown }).collab } catch { return }
   if (!collab || typeof collab !== 'object' || (collab as { on?: unknown }).on === false) return
-  say('notice', 'This is a live document. You are seeing it as it was last saved: it is not live here.')
-  show('notice', true)
+  show('live-notice', true)
+  const c = collab as { role?: unknown; invite?: { role?: unknown } | null }
+  if (!liveFrame || !s.writable || c.role === 'audience' || c.invite?.role === 'audience') return
+  const ask = () => {
+    if (s.liveHeard !== s.liveAsked) show('live-notice', true)
+    s.port?.postMessage({ kind: 'live?', n: ++s.liveAsked })
+  }
+  s.liveTimer = setInterval(ask, LIVE_POLL_MS)
+}
+
+/** The frame's answer to the newest `live?` (see liveNotice): it moves the notice, nothing else. */
+function onLive(s: Session, d: { n?: unknown; live?: unknown }) {
+  if (s.liveTimer === null || d.n !== s.liveAsked) return
+  s.liveHeard = s.liveAsked
+  show('live-notice', d.live !== true)
 }
 
 /**
@@ -454,6 +557,8 @@ function withoutSession(text: string): string {
   return JSON.stringify(d).replace(/</g, '\\' + 'u003c')
 }
 
+/** The document text of a file's data block, or null. */
+const docTextOf = (html: string): string | null => { const d = extractDoc(html); return 'text' in d ? d.text : null }
 const appName = (appId: string) => APPS.find((a) => a.appId === appId)?.name ?? appId
 
 /**
@@ -485,41 +590,140 @@ async function openFile(file: File, handle: FileHandle | null = null) {
   const html = decodeExact(bytes)
   if (html === null) { say('status', ''); return fail('This is not a Bento document (it is not UTF-8 text).') }
   await bundled
+  await Promise.race([floor, new Promise((r) => setTimeout(r, FLOOR_WAIT_MS))])
   const v = await judgeWithRefresh(html, histories)
   say('status', '')
+  let mark = v.verdict === 'genuine' ? v.unsafe : null
+  const k = v.verdict === 'genuine' && mark === null ? await entryFor(bytes) : null
+  // The floor again, as held NOW, with no await between this and serve: a mark
+  // may have landed while the file was judged or its entry was found.
   if (v.verdict === 'genuine') {
-    const k = await entryFor(bytes)
-    serve(html, v.plan, file.name, `${appName(v.appId)} ${v.release.version}${handle ? ' · saves to this file' : ''}`,
-      { download: true, release: { appId: v.appId, version: v.release.version }, writable: true, handle, kept: k })
-    const d = extractDoc(html)
-    liveNotice('text' in d ? d.text : null)
-    return
+    const release = { appId: v.appId, version: v.release.version }
+    mark = markNow(release)
+    // the security floor (M1): a marked release's own code never runs
+    if (mark !== null) return openMarked(html, bytes, file.name, handle, { ...release, ref: mark.ref })
+    if (k) {
+      serve(html, v.plan, file.name, labelOf(release, handle),
+        // bento/id only where this visit's refresh reached the channel for the app (a mark may have been published since this build)
+        { download: true, liveText: docTextOf(html), release, writable: true, handle, kept: k, identity: histories.fresh(v.appId) })
+      return
+    }
   }
   // Unverifiable: its code never runs. Offer the document read-only in the
   // newest signed release of its app, on request.
-  fail(`This file's code is not a Bento release this page can verify, so it will not run here (${v.reason}).`)
+  fail(`This file's code is not a Bento release this page can verify, so it will not run here (${v.verdict === 'unknown' ? v.reason : ''}).`)
   const doc = extractDoc(html)
   const app = 'text' in doc ? APPS.find((a) => a.format === doc.format) : undefined
   if (!app || !('text' in doc)) return
-  const btn = $<HTMLButtonElement>('readonly')
-  btn.textContent = `Show it read-only in the newest ${app.name}`
-  show('readonly', true)
-  btn.onclick = async () => {
+  const btn = offer(`Show it read-only in the newest ${app.name}`, async () => {
     btn.disabled = true
-    say('status', 'Fetching the newest signed release…')
-    const shell = await newestShell(app.appId, histories, KEY, RELEASE_BASE, net, resolveSigned)
+    const shell = await fetchNewest(app.appId)
     btn.disabled = false
-    say('status', '')
     if ('refuse' in shell) return fail(`The newest release could not be verified, so nothing was opened (${shell.refuse}).`)
-    const spliced = spliceDoc(shell.html, withoutSession(doc.text))
-    const v2 = spliced === null ? null : await judge(spliced, histories.list())
-    if (!spliced || !v2 || v2.verdict !== 'genuine') return fail('The document could not be placed in the newest release.')
+    if (!(await readOnlyIn(shell, doc.text, app.appId, file.name, bytes))) return fail('The document could not be placed in the newest release.')
     show('problem-box', false)
-    // read-only: no handle, ever; a save is kept only as a new file, in that newest release
-    serve(spliced, v2.plan, file.name, `Read-only in ${app.name} ${shell.version}`,
-      { download: false, release: { appId: v2.appId, version: v2.release.version }, writable: false, handle: null, kept: await entryFor(bytes) })
-    liveNotice(doc.text)
+  })
+}
+
+/** The problem box's one button: its text and what it does. */
+function offer(text: string, onclick: () => void) {
+  const b = $<HTMLButtonElement>('readonly')
+  b.textContent = text
+  b.onclick = onclick
+  show('readonly', true)
+  return b
+}
+
+/**
+ * Show a document read-only in the newest release: its live session removed,
+ * no identity, no handle, ever; a save is kept only as a new file, in that
+ * release. False, with nothing opened, if the result isn't that app's, or is marked.
+ */
+async function readOnlyIn(newest: { html: string; version: string }, docText: string, appId: string, name: string, bytes: ArrayBuffer): Promise<boolean> {
+  const spliced = spliceDoc(newest.html, withoutSession(docText))
+  const v = spliced === null ? null : await judge(spliced, histories.list())
+  if (!spliced || !v || v.verdict !== 'genuine' || v.appId !== appId || v.unsafe !== null) return false
+  serve(spliced, v.plan, name, `Read-only in ${appName(appId)} ${newest.version}`,
+    { download: false, liveText: docText, release: { appId, version: v.release.version }, writable: false, handle: null, kept: await entryFor(bytes), identity: false })
+  return true
+}
+
+/**
+ * M1 (the security floor): a genuine file whose release is MARKED. Its code
+ * never runs. The person asked to open it, and it is ours, so with no button
+ * to press its document opens read-only in the newest release (newestShell
+ * refuses anything older, or marked), its live session removed, no handle, no
+ * identity. "Update this file" is the only way to edit it.
+ *
+ * Only a body in the app's own PLAINTEXT format is shown (an allowlist, like
+ * docIdOf's): an encrypted one holds its live session inside the ciphertext,
+ * where it can't be removed, so the newest release would get the room and its
+ * keys once unlocked. Nothing runs for it; the page offers only the update.
+ */
+/** The newest signed release of an app, verified (newestShell), with the status line while it is fetched. */
+async function fetchNewest(appId: string) {
+  say('status', 'Fetching the newest signed release…')
+  const n = await newestShell(appId, histories, KEY, RELEASE_BASE, net, resolveSigned)
+  say('status', '')
+  return n
+}
+
+async function openMarked(html: string, bytes: ArrayBuffer, name: string, handle: FileHandle | null, m: { appId: string; version: string; ref: string }) {
+  const saved = `This file was saved by ${named(m)}, which ${KNOWN} (${m.ref})`
+  const stop = (why: string) => fail(`${saved}, and ${why}, so it was not opened. ${UNCHANGED}`)
+  const doc = extractDoc(html)
+  if (!('text' in doc)) return stop('it holds no document')
+  const newest = await fetchNewest(m.appId)
+  const refused = () => stop('the newer release could not be fetched')
+  if ('refuse' in newest) return refused()
+  const update: Marked = { html, appId: m.appId, name, handle, newest, opened: await hashOf(bytes) }
+  if (!APPS.some((a) => a.appId === m.appId && a.format === doc.format)) {
+    fail(`${saved}. Its document is encrypted or of another kind, so it can't be shown read-only here. Update this file to ${newest.version} to open it.`)
+    marked = update
+    return void offer('Update this file', () => void updateFile())
   }
+  if (!(await readOnlyIn(newest, doc.text, m.appId, name, bytes))) return refused()
+  marked = update
+  tellSave(`${saved}. It is open read-only in ${newest.version}. Update this file to edit it.`)
+  show('update', true)
+}
+
+/**
+ * "Update this file" (M1): the ORIGINAL file's data put into the newest shell
+ * by the write-back's own rules (writeback.ts): the document text exactly (its
+ * live session included), every carried data block (language packs), and the
+ * title, or the app's generic one for an encrypted body. Its first-page preview
+ * is dropped, as every save here drops it. The result is judged: it must be
+ * that release, unmarked, and still the newest held. Then it is written: in
+ * place through the open's handle (the person asked, on this click; never over
+ * a file that changed since it was read), else downloaded as a new file. Then
+ * it opens as any genuine file of the newest release does.
+ */
+async function updateFile() {
+  const m = marked
+  if (!m) return
+  // an encrypted file has no open document: its message stays beside its button
+  const told = (text: string) => session ? tellSave(text) : say('problem', text)
+  if (session?.kept.dirty && !confirm('The update drops your changes in this read-only view. To keep them, choose Cancel, then Save as a new file. Update anyway?')) return
+  const r = await resplice(m.newest.html, m.html, histories.list(), { appId: m.appId, version: m.newest.version })
+  if (marked !== m) return // closed, or another file opened, meanwhile
+  // resplice judged it: that release, unmarked. And that release must still be the newest held
+  if ('refuse' in r || !isNewest(histories, m.appId, m.newest.version)) return told('This file could not be updated to the newest release. It was not changed.')
+  if (m.handle) {
+    const now = await diskHash(m.handle)
+    if (marked !== m) return
+    if (now !== m.opened) return told(`${CHANGED}updated. Open it again to update it.`)
+    const bad = await writeTo(m.handle, r.html)
+    if (bad) return told(`Your file could not be updated (${bad}). It was not changed.`)
+  } else download(r.html, m.name)
+  if (marked !== m) return
+  if (session) settle(session.kept)
+  const k = await entryFor(new TextEncoder().encode(r.html).buffer as ArrayBuffer)
+  if (marked !== m) return
+  show('problem-box', false)
+  const release = { appId: m.appId, version: m.newest.version }
+  serve(r.html, r.plan, m.name, labelOf(release, m.handle),
+    { download: true, liveText: r.docText, release, writable: true, handle: m.handle, kept: k, identity: histories.fresh(m.appId) })
 }
 
 function pick() {
@@ -542,6 +746,7 @@ $('file').addEventListener('click', (e) => {
 })
 $('close').addEventListener('click', () => closeDocument(true))
 $('save-copy').addEventListener('click', () => void saveHeld())
+$('update').addEventListener('click', () => void updateFile())
 $('saved-it').addEventListener('click', () => { if (session) settle(session.kept) })
 addEventListener('beforeunload', (e) => { if ([...kept.values()].some((k) => k.dirty)) e.preventDefault() })
 $('reload').addEventListener('click', () => location.reload())

@@ -103,6 +103,7 @@ const ELEMENTS = {
 const tables = {
   doc: uniq(keysOf('BentoDoc')),
   slide: uniq(keysOf('Slide')),
+  morph: uniq(keysOf('Morph')),
   comment: uniq(keysOf('Comment')),
   element: Object.fromEntries(
     Object.entries(ELEMENTS).map(([k, iface]) => [k, uniq(keysOf(iface))]),
@@ -130,6 +131,7 @@ const tables = {
   themePalette: uniq(nestedKeys('BentoDoc', ['theme', 'palette'])),
   themeCodePalette: uniq(nestedKeys('BentoDoc', ['theme', 'codePalette'])),
   themeTokens: uniq(keysOf('DesignTokens')),
+  themeBrand: uniq(nestedKeys('BentoDoc', ['theme', 'brand'])),
   present: uniq(nestedKeys('BentoDoc', ['present'])),
   font: uniq(nestedKeys('BentoDoc', ['fonts'])),
 }

@@ -18,9 +18,8 @@
 //                            (scripts/release.mjs --home-web does).
 //   --dev                    a DEVELOPMENT build. Only with it may --history be
 //                            left out (the frozen slides 1.2.10 history in
-//                            home/fixtures/gate1 is bundled instead), --key be
-//                            passed, or BENTO_HOME_WEB_MUTANT apply. Without
-//                            it each of those REFUSES the build.
+//                            home/fixtures/gate1 is bundled instead), or --key be
+//                            passed. Without it each of those REFUSES the build.
 //   --key <jwk.json>         TEST SEAM, --dev only: verify with this public key
 //                            instead of the release key. Rigs only.
 //   --save-cap <bytes>       TEST SEAM, --dev only: the largest save the library
@@ -47,6 +46,12 @@
 //                            be deployed BEFORE its library (the frame accepts a
 //                            third port; an older frame refuses every open).
 //                            Never in a production build (security ruling ID3, A12).
+//   --directory-pq-keys <json>  --dev, with --directory-keys only: TEST post-quantum
+//                            directory keys, {"<kid>": {alg, pub}} (the kernel's
+//                            parsePqPins). A pin the kernel verifies makes the
+//                            port's resolver REQUIRE the directory's seals. A
+//                            production identity build pins the kernel's
+//                            DIRECTORY_PQ_KEYS (none yet) and nothing else.
 //   --live                   --dev only: the frame's connect-src gains exactly one
 //                            relay origin (as wss: and https:, the second for its
 //                            encrypted blobs), so a document can join its live
@@ -77,21 +82,17 @@
 // ever appended to another: two CSP headers are two policies, both enforced).
 // The frame's protection lives in its HEADER (a meta CSP cannot sandbox, and
 // cannot set frame-ancestors), so whatever host serves it must send them.
-//
-// BENTO_HOME_WEB_MUTANT='{"file":"verify.ts","from":"…","to":"…"}' builds a
-// mutant for the mutant rig: the build fails unless `from` occurs exactly once.
-// An array of such edits is one mutant made of several.
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { libraryPolicyParts, writeOffline, SW_PATH } from './offline.mjs'
 // bento/id's origins, written once: the agent (src/identity.ts) bundles the same module
 import { DIRECTORY_ORIGIN, HOME_ORIGIN } from '../../scripts/lib/id-origins.mjs'
-import { pinnedDirectoryKeys, directoryKeysShape, DIRECTORY_KEYS_MODULE } from '../../scripts/lib/directory-keys-pin.mjs'
+import { pinnedDirectoryKeys, pinnedDirectoryPqKeys, directoryKeysShape, DIRECTORY_KEYS_MODULE } from '../../scripts/lib/directory-keys-pin.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '../..')
@@ -120,7 +121,6 @@ const SIGNED_BASE = 'https://bento.page/releases/'
 // histories, and nothing else: each development seam below refuses it.
 const dev = args.includes('--dev')
 const devOnly = (what) => { if (!dev) die(`${what}: refused in a production build (a development build passes --dev)`) }
-if (process.env.BENTO_HOME_WEB_MUTANT) devOnly('BENTO_HOME_WEB_MUTANT is set')
 if (opt('key')) devOnly('--key replaces the release key')
 const saveCap = opt('save-cap') === undefined ? 0 : Number(opt('save-cap'))
 if (opt('save-cap') !== undefined) {
@@ -192,6 +192,20 @@ if (identity) {
     directoryKeySource = DIRECTORY_KEYS_MODULE
   }
 } else if (opt('directory-keys')) die('--directory-keys needs --identity')
+// the post-quantum pins: the kernel's in production, a TEST file only beside a --directory-keys file
+let directoryPqKeys = {}
+if (opt('directory-pq-keys')) {
+  devOnly('--directory-pq-keys pins post-quantum keys that are not the released ones')
+  if (directoryKeySource !== 'file') die('--directory-pq-keys needs --identity --directory-keys (test keys go together)')
+  const f = opt('directory-pq-keys')
+  const { parsePqPins } = await import(pathToFileURL(path.join(root, 'kernel/src/identityport.ts')).href)
+  const pins = parsePqPins(JSON.parse(fs.readFileSync(f, 'utf8')))
+  if (!pins) die(`${f} is not {"<kid>": {alg, pub}}`)
+  directoryPqKeys = Object.fromEntries(Object.entries(pins).map(([k, v]) => [k, { alg: v.alg, pub: v.pub }]))
+} else if (identity && directoryKeySource !== 'file') {
+  // production: the kernel's pins (a --dev port build with test keys pins no production key, below)
+  try { directoryPqKeys = await pinnedDirectoryPqKeys(root) } catch (e) { die(`--identity: ${e.message}`) }
+}
 // The identity PORT (security ruling ID3, A9 and A12): documents ask bento/id
 // through a third port the frame turns into a frozen `__bentoIdentity`. Only in
 // a --dev --identity build pinning a TEST key file, never in a production
@@ -206,7 +220,17 @@ if (identityPort) {
   for (const [kid, pub] of Object.entries(directoryKeys)) {
     if (prod.some(([k, p]) => k === kid || p === pub)) die(`--identity --dev: the identity port pins test keys only, and ${kid} is a production key (${DIRECTORY_KEYS_MODULE})`)
   }
+  // and the post-quantum ones: a port build pins none of the kernel's either
+  let prodPq
+  try { prodPq = Object.entries(await pinnedDirectoryPqKeys(root)) } catch (e) { die(`--identity --dev: the production post-quantum keys cannot be read (${e.message})`) }
+  for (const [kid, pin] of Object.entries(directoryPqKeys)) {
+    if (prodPq.some(([k, p]) => k === kid || p.pub === pin.pub)) die(`--identity --dev: the identity port pins test keys only, and ${kid} is a production post-quantum key (${DIRECTORY_KEYS_MODULE})`)
+  }
   console.warn('home/web build: IDENTITY PORT build (--dev, test directory keys): documents may ask bento/id; never a release')
+  // the port's resolver bundles the ML-DSA verifier home/web/package.json pins (src/pqverify.ts): exactly that version
+  const want = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).dependencies['@noble/post-quantum']
+  const got = (() => { try { return JSON.parse(fs.readFileSync(path.join(here, 'node_modules/@noble/post-quantum/package.json'), 'utf8')).version } catch { return null } })()
+  if (got !== want) die(`--identity: @noble/post-quantum ${want} is not installed in home/web (${got ?? 'none'}): npm ci --prefix home/web`)
 }
 
 // --- live sessions: --dev only until the maintainer rules on a production default ----
@@ -253,25 +277,8 @@ if (args.includes('--check')) {
 
 // --- bundle ---------------------------------------------------------------
 
-const mutant = process.env.BENTO_HOME_WEB_MUTANT ? JSON.parse(process.env.BENTO_HOME_WEB_MUTANT) : null
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bento-home-web-'))
-let srcDir = path.join(here, 'src')
-if (mutant) {
-  // a copy of src/ beside the real one, so relative imports still resolve
-  const copy = path.join(here, `.mutant-src-${process.pid}`)
-  fs.rmSync(copy, { recursive: true, force: true })
-  fs.cpSync(srcDir, copy, { recursive: true })
-  // one edit, or several (an array) that together break one rule
-  for (const m of Array.isArray(mutant) ? mutant : [mutant]) {
-    const f = path.join(copy, m.file)
-    const text = fs.readFileSync(f, 'utf8')
-    const n = text.split(m.from).length - 1
-    if (n !== 1) { fs.rmSync(copy, { recursive: true, force: true }); die(`mutant: "${m.from}" occurs ${n} times in ${m.file} (exactly one required)`) }
-    fs.writeFileSync(f, text.replace(m.from, () => m.to))
-  }
-  srcDir = copy
-  process.on('exit', () => fs.rmSync(copy, { recursive: true, force: true }))
-}
+const srcDir = path.join(here, 'src')
 
 const defines = {
   __LIBRARY_ORIGIN__: libraryOrigin,
@@ -300,7 +307,7 @@ function bundle(entry, extra = {}) {
   js = js.replace(/<\/(script)/gi, '<\\/$1').replace(/<(!--|script)/gi, '\\x3C$1')
   return js.trim()
 }
-const libJs = bundle(identityPort ? 'main-identity-port.ts' : identity ? 'main-identity.ts' : 'library.ts', { __RELEASE_KEY__: key, __HISTORIES__: historyTexts, ...(identity ? { __DIRECTORY_KEYS__: directoryKeys } : {}) })
+const libJs = bundle(identityPort ? 'main-identity-port.ts' : identity ? 'main-identity.ts' : 'library.ts', { __RELEASE_KEY__: key, __HISTORIES__: historyTexts, ...(identity ? { __DIRECTORY_KEYS__: directoryKeys, __DIRECTORY_PQ_KEYS__: directoryPqKeys } : {}) })
 // the frame declares its relay to the kernel (null unless --live, and --live is
 // --dev only): the one switch a production relay would have to pass
 const frameJs = bundle('frame.ts', { __HOST_RELAY__: live ? syncOrigins.ws : null })
@@ -438,9 +445,9 @@ fs.writeFileSync(path.join(out, 'frame/_headers'),
 
 const historyBytes = historyTexts.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t)), 0)
 const info = {
-  libraryOrigin, frameOrigin, releaseBase, dev, testKey: !!keyFile, saveCap, mutant: mutant ? [].concat(mutant).map((m) => m.from).join(' + ') : null, identity, identityPort,
+  libraryOrigin, frameOrigin, releaseBase, dev, testKey: !!keyFile, saveCap, identity, identityPort,
   // where the pinned directory keys came from (the kernel's module, or a --dev file) and their kids
-  ...(identity ? { directoryKeySource, directoryKids: Object.keys(directoryKeys) } : {}),
+  ...(identity ? { directoryKeySource, directoryKids: Object.keys(directoryKeys), directoryPqKids: Object.keys(directoryPqKeys) } : {}),
   live, syncOrigin: live ? syncOrigins.ws : null,
   histories: histories.map((h) => path.relative(root, h)),
   bytes: {

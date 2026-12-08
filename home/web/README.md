@@ -19,6 +19,32 @@ Stage 1 is **open and present, nothing kept**:
 - a file whose code matches none (tampered, a fork, a release newer than the
   history) never runs. On request, its document opens read-only in the newest
   signed release of its app;
+- the security floor: a release the signed history MARKS as having a known
+  security problem (an `unsafe` mark, signed at the release that fixes it)
+  never runs either. Its file opens read-only in the newest release with
+  nothing to press, its live session removed and no identity, with a notice
+  and **Update this file**. An ENCRYPTED file is not shown (its session is
+  inside the ciphertext, where it can't be removed): nothing runs, and the page
+  offers only the update. The update puts the original document exactly (live
+  session included), its language packs and other carried data blocks, and its
+  title (the generic one if encrypted) into the newest shell. It drops the
+  first-page preview, as every save here does. It writes that in place through
+  the open's handle, never over a file that changed on disk (or downloads it
+  as a new file without one), with no backup, and opens it writable.
+  Nothing is written before that click. Once
+  per visit, at start, the page refreshes every app's signed history from the
+  release channel, so a mark published after the build was made is known; an
+  open waits for it at most 4 s, then judges against what it holds, and checks
+  for a mark again just before the document starts. The newest release shown
+  is the newest the held history has, never an older one from a replayed
+  manifest, and never a marked one. What this does NOT cover:
+  - if the refresh is blocked or slower than 4 s, a release marked only there
+    runs, live session included;
+  - a mark that lands after the document has started does not stop its code or
+    any relay connection it made. The page says so and stops writing the file,
+    and the next save is held for **Save a copy**;
+  - on a later visit, an old signed history (from before a mark) replayed by
+    the channel is caught only by what the build bundles (see "Not built yet");
 - Download gives back exactly the bytes that verified.
 - Since stage 2, the document's own ⌘S saves: the library writes the file
   from the bytes it verified, never from what the document sends (below).
@@ -134,8 +160,7 @@ would survive the tab. It plugs into the same `serveDocStore` through its
 `StoreBackend`, and waits on the security floor and the persistent-store
 conditions of its security ruling (an entry partition, an origin-wide quota and
 an eviction rule that never drops unexported edits, the member key's handling).
-Two of them the in-memory store cannot show, each needing a rig row and a
-mutant:
+Two of them the in-memory store cannot show, each needing a rig row:
 
 - **A write in flight at close does not survive the clear (S2-a).** With a
   backend that awaits (as IndexedDB does), a `set` posted before the document
@@ -219,9 +244,14 @@ from the list, bounded strings, rising numbers), takes one at a time, answers
 saves past a rate with a refusal, and closes a document that keeps sending what
 it does not accept. A save it does not accept gets no answer and no write.
 
-In-place writes and a relay: the production frame has no relay today. Before a
-production build gives the frame one, either the release floor for live rooms
-ships or in-place handle writes are turned off for live opens (export only).
+In-place writes and a relay: the production frame has no relay today, and the
+security floor does not make one safe. A read-only open never has a live
+session, and a release the held history marks never starts. But a release
+marked only in a history this page could not fetch in time still runs, with its
+session, and one marked after it starts keeps running (above). So no
+production build may give the frame a relay until live sessions wait for a
+fresh history, a live open closes when its release is marked, and the relay's
+frame policy has had its own review. None of these exists.
 
 ## Build and run locally
 
@@ -232,14 +262,21 @@ node home/web/serve.mjs --library 5310 --frame 5311 --release-port 5312
 # open http://127.0.0.1:5310/
 ```
 
+An identity-port build (`--dev --identity --directory-keys <file>`) also needs
+`npm ci --prefix home/web` first: its resolver bundles the ML-DSA verifier
+`home/web/package.json` pins (`@noble/post-quantum`, exactly 0.7.1, ML-DSA only;
+`src/pqverify.ts`), used where the browser's WebCrypto cannot verify the
+directory's post-quantum seals. `--directory-pq-keys <file>` pins test
+post-quantum directory keys beside the test P-256 ones; a pinned ML-DSA-65 key
+makes the seals required.
+
 `127.0.0.1` and `localhost` are different sites, as the two production domains
 are. `--frame-origin` has no default: the frame domain and its DNS are the
 maintainer's. `--history` bundles a signed history (repeatable, one per app).
 
 A build without `--dev` is a production build, and it refuses, rather than
 warns about, every development seam: no `--history` (a release passes the
-published history of every published app), `--key` (a test key), and the
-mutant hook. It also refuses any history the library would refuse at runtime:
+published history of every published app) and `--key` (a test key). It also refuses any history the library would refuse at runtime:
 one the release key does not verify, a tampered one, or a second one for the
 same app. With `--dev` (as above) the build may bundle the frozen slides 1.2.10
 history from `home/fixtures/gate1` and take `--key`, for local runs and rigs.
@@ -387,7 +424,7 @@ sees its headers. A response kept out of the HTTP cache (`no-store`, or `Vary:
 the page's bytes from the HTTP cache, and requires them whenever webRequest saw
 the navigation, worker or not. Measured with this build's own worker in control
 (`stage3-*` rows in `scripts/test-webext-tripwire-browser.mjs`); without
-navigation preload those rows pass a hostile page, which is the C1 mutant there.
+navigation preload those rows pass a hostile page.
 Still open:
 
 - **The tripwire cannot read the installed worker's bytes.** It lists
@@ -439,19 +476,17 @@ in it yet.
 | rig | what |
 |---|---|
 | `scripts/test-home-web.mjs` | the library and frame in a real browser (`BENTO_BROWSER=chromium\|webkit\|firefox`): verification, network allow-list, frame-page standalone refusals, downloads, navigation |
-| `scripts/test-home-web-mutants.mjs` | nineteen mutants, each red on the row that guards it |
-| `scripts/test-home-web-writeback.mjs` | stage 2: saving through the handle (Chromium) and by export (every engine), the hostile frame, packs, encryption, recovery past the open (S.1a), read-only verdicts, the chip, saves only from the port; `--mutants [--shard k/n]` runs its own mutants |
+| `scripts/test-home-web-writeback.mjs` | stage 2: saving through the handle (Chromium) and by export (every engine), the hostile frame, packs, encryption, recovery past the open (S.1a), read-only verdicts, the chip, saves only from the port |
 | `scripts/test-home-web-build.mjs` | production-build refusals, the release's `--home-web` options and history choice, a rehearsal release with `--home-web` |
-| `scripts/test-home-web-build-mutants.mjs` | mutants of those refusals, each red on its row |
 | `scripts/test-home-web-out.mjs` | where a release may put the build: identity containment, the macOS firmlink row and its mutant |
-| `scripts/test-home-web-identity.mjs` | the bento/id agent with the real sign-in host and a CDP virtual authenticator; `--mutants`: one per rule |
-| `scripts/test-home-web-404.mjs` | the 404 page: what the build emits, how `serve.mjs` answers an unknown path, how the release list describes it; `--mutants` runs its own mutants |
-| `scripts/test-home-web-offline.mjs` | stage 3: the worker, offline, updates, the kill-switch drill, the status failing closed, install, the network allow-list; `--mutants` runs its own mutants |
-| `scripts/test-home-web-live.mjs` | the `--live` build: the frame's connect-src measured with real sockets, steering refused, the routing control, released shells staying off the relay in the frame, read-only opens carrying no session, teardown, the frame's relay declaration read by this branch's kernel inside the real frame (`[Ld]`) and a non-host sandboxed frame staying sandboxed (`[Lt]`); `--mutants`: one per rule |
+| `scripts/test-home-web-identity.mjs` | the bento/id agent with the real sign-in host and a CDP virtual authenticator |
+| `scripts/test-home-web-404.mjs` | the 404 page: what the build emits, how `serve.mjs` answers an unknown path, how the release list describes it |
+| `scripts/test-home-web-offline.mjs` | stage 3: the worker, offline, updates, the kill-switch drill, the status failing closed, install, the network allow-list |
+| `scripts/test-home-web-live.mjs` | the `--live` build: the frame's connect-src measured with real sockets, steering refused, the routing control, released shells staying off the relay in the frame, read-only opens carrying no session, teardown, the frame's relay declaration read by this branch's kernel inside the real frame (`[Ld]`) and a non-host sandboxed frame staying sandboxed (`[Lt]`) |
 | `scripts/test-shell-standalone.mjs` | every app shell points to bento.page and never depends on it |
 
 Chromium and the build rig run in the required `validate` check; WebKit,
-Firefox and the mutant rigs in `ci-home.yml` (`home-web-engines`,
+Firefox and the engine rigs in `ci-home.yml` (`home-web-engines`,
 `home-web-offline-engines`, `home-web-writeback-engines`).
 
 ## bento/id in the library (`--identity`)
@@ -468,7 +503,7 @@ code.
   `https://home.bento.page`. Until the kernel pins keys it is refused: "no
   pinned directory keys". `--directory-keys <json>` stays a development seam,
   refused in production with or without `--identity`, and every other seam
-  (`--key`, `BENTO_HOME_WEB_MUTANT`, no `--history`) is still refused with
+  (`--key`, no `--history`) is still refused with
   `--identity` added.
 - **A release opts in.** `release.mjs --home-web --home-web-identity` passes
   `--identity`; without the flag a release builds no identity, as before. With
@@ -580,14 +615,14 @@ bento/home's routes on the directory (CORS to `https://home.bento.page` alone):
 
 `scripts/lib/id-web-directory-stub.mjs` is the full contract, with every check
 in order. `scripts/test-home-web-identity.mjs` drives the real library and the
-real sign-in host against it (`--chrome`, and `--mutants`: a mutant per rule).
+real sign-in host against it (`--chrome`); each rule has a row.
 
 ## Documents ask bento/id (the identity port, development builds only)
 
 A `--dev --identity --directory-keys <test keys>` build also gives each open
 document bento/id: `whoami`, `sign` and `resolve` (kernel/src/identity.ts,
 contract 1). No other build has any of it, production included, until the
-security floor exists: the library bundles `src/idport.ts` and `src/consent.ts`
+maintainer rules on the production default: the library bundles `src/idport.ts` and `src/consent.ts`
 only in that build (`main-identity-port.ts`), and the frame's code for it is
 removed at build time elsewhere. Neither page of any other build carries the
 port's code; the library keeps only its unused hook, which never sends a third
@@ -595,6 +630,15 @@ port (`build.json` says `identityPort`). The build refuses if a test key file
 names a production kid or key, and refuses outright if the kernel's production
 key module is there but cannot be read.
 
+- **Only above the security floor.** The library asks for an identity port
+  only for an open of a file's OWN release that is writable, unmarked, and
+  whose app history this visit's refresh reached the channel for. A file
+  shown read-only in the newest, a marked release, or an open after a refresh
+  that failed gets none, and the hook refuses a marked release again. A mark
+  can't land on an open that has a port: one is made only after the visit's
+  only refresh has been taken. "Refreshed" means the channel answered with a
+  validly signed history that is not behind the one held, not that it is
+  proven current.
 - **The wire is a third port.** The library hands the frame the session port,
   the store port and, in this build, an identity port answered by the kernel's
   `serveIdentity` (kernel/src/identityport.ts: a closed op list, exact keys,
@@ -670,7 +714,7 @@ holding the test passkey, and the directory contract stub with test keys, its
 clock at the fixtures' time. It signs in, opens a deck, and leaves the window to
 you: the dialog, "Confirm it's you" in the bar, and `__bentoIdentity` in the
 document's console (pick the frame in DevTools). The rows are in the same rig
-(`[W1]`…`[W10]`, `[A9]`, each with mutants).
+(`[W1]`…`[W10]`, `[A9]`).
 
 ## Live sessions (`--dev --live`, development only)
 
@@ -691,12 +735,12 @@ unreachable from the opaque frame.
 A production build refuses `--live`: whether bento/home ships with live
 sessions on is the maintainer's decision.
 
-**No released shell joins from the frame yet.** The kernel keeps a document
-off the network when it is framed, opaque and storage-less (`sandboxed()` in
-kernel/src/net.ts: that is how Microsoft Teams previews an attachment, and the
-rule is what keeps a Teams pane quiet). The library's frame is all three, so
-slides 1.2.10 opens a live document there and opens no socket; the rig
-measures exactly that, and the page still says the document is not live here.
+**A shell that has not opted in does not join from the frame.** The kernel
+keeps a document off the network when it is framed, opaque and storage-less
+(`sandboxed()` in kernel/src/net.ts: that is how Microsoft Teams previews an
+attachment, and the rule is what keeps a Teams pane quiet). The library's frame
+is all three, so slides 1.2.10 opens a live document there and opens no socket;
+the rig measures exactly that, and the page says the document is not live here.
 
 The kernel half of joining is in place. Before any document can run, the frame
 script installs a declaration, `window.__bentoHostNet = {v: 1, relay}`, frozen,
@@ -709,9 +753,27 @@ then on lets exactly two requests leave the frame: the relay socket and the
 relay blob fetch, each asked for, to that origin, after the app has opted in
 with `allowHostRelay()`. `sandboxed()` still says true, so update checks and
 language packs stay refused, and a Teams pane, where nobody declares anything,
-is unchanged. No app opts in yet, and no release carries this kernel, so no
-shell joins from the frame. The app halves (slides' join, spaces, type) and the
-notice that tells a joining release from one that does not come next.
+is unchanged. Slides on main opts in (#1052); a released slides does so only
+once its release includes that change. spaces and type do not opt in, and dash
+stays out.
+
+The frame tells the library, in its ready message, whether it lets a relay
+through (its own declaration, read back). The page says a live document is not
+live here unless the document is connected, and it knows no release numbers:
+every 2 seconds it asks, over that open's own port, and the frame answers
+whether `window.bento.sync.online()` is `'open'`. Only the boolean `true`, for
+the newest question of this open, hides the line. Any other answer, no answer
+by the next question, a dropped connection, Stop sharing or Offline mode
+brings it back.
+
+Live means the relay accepted the connection. It does not mean the room has
+caught up or that edits have been saved. A change shows up to one poll late
+(2 seconds), and a connection that drops silently only once the document's own
+heartbeat notices. The answer comes from the document, so it decides nothing
+else. A frame with no relay, a read-only open and an audience copy are never
+asked and keep the line, and so does an app that does not report. A copy is an
+audience copy if its own role or its invite's says so. A document whose
+saved session is off, or that has none, gets no line and opens no socket.
 
 A read-only open (an unverifiable file shown in the newest release) is given no
 session: its `collab` is removed before the splice, because its credentials
@@ -723,14 +785,16 @@ joins as an invited member mints a new member key on every open.
 
 ## Not built yet
 
-- Update on request: re-splicing an old file's document into the newest
-  release, keeping the original bytes as a sibling. A file runs and saves in its
-  own release.
+- Update on request for a file whose release is NOT marked: it runs and saves
+  in its own release. (A marked release's file is updated in place on request,
+  above.)
 - A recovery cache that outlives the tab (see "The document's store").
 - Persisted file handles: a handle lives for one open.
-- A security floor in the release history (a signed mark on releases with known
-  script bugs): stage 1 runs any release in the history, with no storage, keys
-  or handles to reach.
+- Keeping the newest accepted history (and so its marks) across visits: held
+  histories last one visit, so "a mark is permanent" holds within a visit and
+  against the bundled histories only. Provisional (recommended): not for the
+  first launch, where each deploy rebundles the histories. The limit needs
+  the maintainer's acceptance before launch.
 - The relay, in a production build: a live document opens as it was last
   saved, and the page says it is not live here (see "Live sessions" above for
   the development build).
