@@ -133,6 +133,12 @@ if (!JSDOM) {
   const expected = save.serializeWith(shell, canonical)
   ok(!!blob && await blob.text() === expected, 'multipart shell output equals ordinary complete HTML byte-for-byte')
   ok(!!blob && !(await blob.text()).includes('OLDMARKER'), 'multipart output replaces old body')
+  const reordered = { title: TITLE_MARK, ...canonical }
+  const reorderedBlob = save.serializePlainBlobInto(shell, reordered)
+  ok(!!reorderedBlob && await reorderedBlob.text() === save.serializeWith(shell, reordered),
+    'reordered format metadata still produces identical multipart output')
+  ok(save.serializePlainBlobInto(shell, { ...canonical, format: 'bento/enc' }) === null,
+    'envelope-like generated document never uses plaintext multipart path')
   ok(save.serializePlainBlobInto(shell, { docId: 'ambiguous', title: 'ambiguous' }) === null,
     'ambiguous document format uses full-string fallback')
 }
