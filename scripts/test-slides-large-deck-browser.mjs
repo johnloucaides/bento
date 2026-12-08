@@ -17,10 +17,14 @@ assert(Number.isSafeInteger(edits) && edits >= 10 && edits <= 1000 && edits % ba
 const dir = mkdtempSync(join(tmpdir(), 'bento-large-deck-'))
 const file = join(dir, 'benchmark.bento.html')
 const shell = readFileSync(new URL('../slides/dist-single/Bento_Slides.bento.html', import.meta.url), 'utf8')
-const opening = '<script type="application/bento+json" id="bento-doc">'
-const start = shell.indexOf(opening) + opening.length
+// Match actual script opening markup regardless of attribute order, quote
+// style, or whitespace. Do not accidentally match a string in a loader.
+const openings = [...shell.matchAll(/<script\b(?=[^>]*\bid\s*=\s*["']bento-doc["'])(?=[^>]*\btype\s*=\s*["']application\/bento\+json["'])[^>]*>/gi)]
+assert.equal(openings.length, 1, 'packaged shell must contain exactly one document block; candidate ids: ' +
+  [...shell.matchAll(/<script\b[^>]{0,250}>/gi)].map(m => m[0].slice(0, 160)).slice(0, 12).join(' | '))
+const start = openings[0].index + openings[0][0].length
 const end = shell.indexOf('</' + 'script>', start)
-assert(start >= opening.length && end > start)
+assert(end > start, 'document block must have a closing tag')
 
 // Valid, independently decodable, deterministic 500x500 RGB PNGs with
 // high-entropy pixels: about 1 MB each after base64. Not invalid dummy URIs,
@@ -205,8 +209,9 @@ try {
   const saved = await page.evaluate(async () => {
     const f = await window.benchHandle.getFile()
     const html = await f.text()
-    const open = '<script type="application/bento+json" id="bento-doc">'
-    const i = html.indexOf(open) + open.length
+    const open = /<script\b[^>]*\bid\s*=\s*["']bento-doc["'][^>]*>/i.exec(html)
+    if (!open) throw Error('saved document block missing')
+    const i = open.index + open[0].length
     const doc = JSON.parse(html.slice(i, html.indexOf('</' + 'script>', i)))
     return { size: f.size, slides: doc.slides.length, x: doc.slides[0].elements[0].x,
       assets: Object.keys(doc.assets).length, chars: Object.values(doc.assets).reduce((n, v) => n + v.length, 0),
