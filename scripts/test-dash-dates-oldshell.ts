@@ -43,7 +43,8 @@ registerHooks({
 const ROOT = resolve(import.meta.dirname, '..')
 const OLD_MAIN = '1d063726da1e38753080785bca80edd2eef2b631'
 const REFS: Array<{ name: string; ref: string; fetch: string[] }> = [
-  { name: 'dash-v0.2.0', ref: 'refs/tags/dash-v0.2.0', fetch: ['tag', 'dash-v0.2.0'] },
+  // Exact upstream dash-v0.2.0 commit; forks need not carry upstream tags.
+  { name: 'dash-v0.2.0', ref: 'cc038183dbf79a33bee7fe49d0aa1c23f7224874', fetch: ['cc038183dbf79a33bee7fe49d0aa1c23f7224874'] },
   { name: 'main@1d063726 (dash 0.3.0)', ref: OLD_MAIN, fetch: [OLD_MAIN] },
 ]
 
