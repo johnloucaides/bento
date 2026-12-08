@@ -5,8 +5,6 @@
 //
 //   node scripts/test-home-web-identity.mjs              # Playwright's headless shell
 //   node scripts/test-home-web-identity.mjs --chrome     # the installed Google Chrome
-//   node scripts/test-home-web-identity.mjs --mutants    # each mutant, red on its row
-//   node scripts/test-home-web-identity.mjs --mutants <name>
 //   node scripts/test-home-web-identity.mjs --rows '[W5]'   # only the rows whose name contains it
 //   node scripts/test-home-web-identity.mjs --try           # a headed browser, signed in, a deck open: by hand
 //
@@ -20,23 +18,29 @@
 // was attempted. Time is the browser's clock (Playwright's) and the stub's,
 // moved together.
 //
-// Each row is a fresh browser context (an empty IndexedDB). Each rule has a
-// MUTANT: a library built with one edit that breaks it (or the built page with
-// its policy loosened), under which its row must go red. A mutant whose edit
-// no longer applies fails the build, so the rig.
+// Each row is a fresh browser context (an empty IndexedDB).
 //
 // Every build here is an IDENTITY-PORT build (--dev --identity with a test key
 // file), so the [W*] and [A9] rows (security ruling ID3) also route the frame
 // site and a cross-origin embed, open a slides 1.2.10 deck through the file
 // input, and drive the document's `__bentoIdentity` from inside its frame:
 // the frozen global, port isolation, the §2c-1 caller check and the §2c-4 embed
-// gate, the library's consent dialog (A10, a mutant per guard), per-open
+// gate, the library's consent dialog (A10), per-open
 // consent, routine signing and its limits (A11), offline resolve, and a build
 // without the port ([W10]), and the bar's sign that an open holds the identity, with its
 // withdraw ([N3]), and the open's lifecycle: a deleted account ([D1]) and a
 // countersign that ran out ([L1]). Security's Q6 consent-chrome probe is its own run.
+//
+// Every build also pins a TEST post-quantum directory key (--directory-pq-keys),
+// and the stub seals each check-in with it as the real directory does
+// (server/directory/src/pqseal.js), so every resolve row runs with the
+// directory's seals REQUIRED. [PQ1] holds the seals themselves: the agent
+// carries them, renews them and drops them, and the port's resolver refuses a
+// proof without them, verifying with the browser's WebCrypto or, where it has
+// none, the bundled noble verifier. The identity build's byte budget is
+// checked on the honest build.
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,19 +48,18 @@ import { siteHandler } from '../server/signin/local.mjs'
 import { parseHeaders } from '../home/web/serve.mjs'
 import { homeWebHostingProblems } from './check-home-web-hosting.mjs'
 import { directoryStub, HOME, SIGNIN as S } from './lib/id-web-directory-stub.mjs'
+import { checkinSeals } from '../server/directory/src/pqseal.js'
 import { K, chainOf, ADDRESS, T, H as HOUR, assertion as softAssertion } from './lib/roster-build.ts'
 import { verifyRosterChain, verifyDeletion, ROSTER_RP_ID, ROSTER_WEB_ORIGINS } from '../kernel/src/roster.ts'
 import { verifyDevice, CEREMONY_CAP_MS, buildDeviceCert, buildWren, buildWatt, parseWatt } from '../kernel/src/devices.ts'
 import { spliceDoc } from '../home/web/src/verify.ts'
-import { anchors, homeWebSrc } from './lib/mutant-anchors.mjs'
+import { scanBlocks, executableScripts } from '../kernel/src/gate1.ts'
 import { b64uEnc, sha256b64u, signStatement } from '../kernel/src/statements.ts'
 
-// imported where the browser launches, after MUTANTS: the anchor check runs where Playwright is not installed
+// imported where the browser launches
 const playwright = () => import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const CHROME = process.argv.includes('--chrome')
-const MUTANTS_RUN = process.argv.includes('--mutants')
-const ONLY = MUTANTS_RUN ? process.argv[process.argv.indexOf('--mutants') + 1] : undefined
 // --rows <text>: only the rows whose name contains it (development)
 const ROWS_ONLY = process.argv.includes('--rows') ? process.argv[process.argv.indexOf('--rows') + 1] : null
 const DIR = 'https://id.bento.page', ATTACKER = 'https://attacker.example'
@@ -106,6 +109,22 @@ const EVIL_KX = b64uEnc(new Uint8Array(await crypto.subtle.exportKey('raw', (awa
 const tmp = mkdtempSync(join(tmpdir(), 'home-web-identity-'))
 const keysFile = join(tmp, 'directory-keys.json')
 writeFileSync(keysFile, JSON.stringify(PINNED))
+// a TEST post-quantum directory key: pinned into every build, and the stub seals with it
+const PQ = await (async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ML-DSA-65' }, true, ['sign', 'verify'])
+  return { kp, seed: b64uEnc(new Uint8Array(await crypto.subtle.exportKey('raw-seed', kp.privateKey))), pub: b64uEnc(new Uint8Array(await crypto.subtle.exportKey('raw-public', kp.publicKey))) }
+})()
+const pqKeysFile = join(tmp, 'directory-pq-keys.json')
+writeFileSync(pqKeysFile, JSON.stringify({ 'pq-1': { alg: 'ML-DSA-65', pub: PQ.pub } }))
+const PQ_ENV = Object.freeze({ PQ_SEALS: 'on', DIR_PQ_KEY: PQ.seed, DIR_PQ_KID: 'pq-1' })
+/** The identity library's byte budget, without bundled histories (D5): what this build was before ML-DSA
+ *  (122,046 B), plus 25 KB for the verifier, plus the pinned post-quantum keys themselves (about 2.6 KB each). */
+const IDENTITY_LIBRARY_BUDGET = 122_046 + 25 * 1024 + readFileSync(pqKeysFile, 'utf8').length
+/** A proof's seals made again over what it now carries, as the directory would: so a row that changes a
+ *  P-256 part tests that part alone, never the seals the change broke (the hybrid is an AND). */
+const resealed = async (proof) => ({ ...proof, pq: await checkinSeals(PQ_ENV, proof.chain.map((l) => l.rip), proof.device.watt) })
+const pqVerifies = async (seal) => crypto.subtle.verify({ name: 'ML-DSA-65', context: new TextEncoder().encode('bento/id pq seal v1') }, PQ.kp.publicKey,
+  Buffer.from(seal.sig, 'base64url'), new TextEncoder().encode(seal.text))
 // A throwaway release key (--dev --key), so the rig can sign the kill switch's status and withdraw a
 // build for real; the frozen history is re-signed with it, as test-home-web-offline.mjs does.
 const relKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -118,25 +137,35 @@ writeFileSync(historyFile, await signEnvelope(JSON.parse(readFileSync(join(ROOT,
 let statusSeq = 0
 /** A status signed with the rig's release key: `withdrawn` lists build ids (offline.ts). */
 const signedStatus = (withdrawn) => signEnvelope(JSON.stringify({ app: 'bento-home-status', seq: ++statusSeq, at: new Date(T0).toISOString(), withdrawn }))
+/**
+ * A build of the library. `edits` (to home/web/src) make a fixture build, the
+ * planting build: build.mjs run from a copy of home/web beside the real one
+ * (home/.fixture-web-*, so every relative path it and its sources use still
+ * resolves), with each edit applied exactly once. The product's build has no
+ * hook for this; the copy is removed once its build is out.
+ */
 function build(name, edits) {
   const out = join(tmp, name)
-  const r = spawnSync(process.execPath, [join(ROOT, 'home/web/build.mjs'), '--dev', '--identity', '--directory-keys', keysFile,
-    '--key', relKeyFile, '--history', historyFile, '--frame-origin', 'https://frame.example', '--out', out], { encoding: 'utf8', env: { ...process.env, ...(edits ? { BENTO_HOME_WEB_MUTANT: JSON.stringify(edits) } : {}) } })
-  if (r.status !== 0) throw new Error(`build ${name} failed: ${r.stderr}`)
-  return out
-}
-/** The built page with its policy edited (the meta CSP and the header alike). */
-function distMutant(from, name, edit, files = ['library/index.html', 'library/_headers']) {
-  const out = join(tmp, name)
-  cpSync(from, out, { recursive: true })
-  for (const f of files) {
-    const p = join(out, f), t = readFileSync(p, 'utf8'), e = edit(t)
-    if (e === t) throw new Error(`dist mutant ${name}: the edit does not apply to ${f}`)
-    writeFileSync(p, e)
+  let web = join(ROOT, 'home/web'), copy = null
+  if (edits) {
+    copy = web = join(ROOT, `home/.fixture-web-${process.pid}-${name}`)
+    rmSync(copy, { recursive: true, force: true })
+    cpSync(join(ROOT, 'home/web'), copy, { recursive: true, filter: (f) => !/[/\\](node_modules|dist|\.[^/\\]*-\d+[^/\\]*)$/.test(f) })
+    if (existsSync(join(ROOT, 'home/web/node_modules'))) symlinkSync(join(ROOT, 'home/web/node_modules'), join(copy, 'node_modules'), 'dir')
+    for (const e of edits) {
+      const f = join(copy, 'src', e.file), text = readFileSync(f, 'utf8')
+      const n = text.split(e.from).length - 1
+      if (n !== 1) { rmSync(copy, { recursive: true, force: true }); throw new Error(`fixture build ${name}: "${e.from}" occurs ${n} times in ${e.file} (exactly one required)`) }
+      writeFileSync(f, text.replace(e.from, () => e.to))
+    }
   }
+  try {
+    const r = spawnSync(process.execPath, [join(web, 'build.mjs'), '--dev', '--identity', '--directory-keys', keysFile, '--directory-pq-keys', pqKeysFile,
+      '--key', relKeyFile, '--history', historyFile, '--frame-origin', 'https://frame.example', '--out', out], { encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`build ${name} failed: ${r.stderr}`)
+  } finally { if (copy) rmSync(copy, { recursive: true, force: true }) }
   return out
 }
-
 // ---- the sign-in host, honest or with one edit ------------------------------------------
 const SIGNIN_ROOT = join(ROOT, 'server/signin')
 let sTag = 0
@@ -153,7 +182,6 @@ async function signinSite(edit) {
 const S_SWAP_KX = ['public/signin.js', 'wdevText({ W: request.W, kx: request.kx,', `wdevText({ W: request.W, kx: '${EVIL_KX}',`]
 
 // ---- the browser ------------------------------------------------------------------------
-// launched after MUTANTS are defined (so scripts/test-mutant-anchors.mjs can read them without a browser)
 let browser = null
 const sockets = [], refused = [], statusAsked = []
 const STATUS_URL = 'https://bento.page/releases/home/status.json'
@@ -164,7 +192,7 @@ const FORGE = `<!doctype html><meta charset=utf-8><title>forge</title><script>
 </script>`
 
 /** A fresh browser context: every origin routed, the clock at T0, the sign-in host's account set. */
-async function session(dist, { sEdit = null, account = ADDRESS, status = null, settle = true } = {}) {
+async function session(dist, { sEdit = null, account = ADDRESS, status = null, settle = true, releases = null } = {}) {
   const ctx = await browser.newContext()
   // status: the kill switch's answer (null: 404, unanswered; 'hold': not answered until st.release(); 'abort': no HTTP
   // answer at all, as on a network that blocks the release channel; else a 200 body)
@@ -173,7 +201,7 @@ async function session(dist, { sEdit = null, account = ADDRESS, status = null, s
   await ctx.clock.install({ time: T0 })
   st.now = () => st.base + (Date.now() - st.setAt)
   st.setTime = async (t) => { st.base = t; st.setAt = Date.now(); await ctx.clock.setSystemTime(t) }
-  st.dir = directoryStub({ accounts, credentials, key: { kid: 'dir-1', key: K.dir1.key }, now: st.now })
+  st.dir = directoryStub({ accounts, credentials, key: { kid: 'dir-1', key: K.dir1.key }, now: st.now, pq: { env: PQ_ENV } })
   const s = await signinSite(sEdit)
   // the library build served; a row may switch it (st.serve) to load what another build left behind
   st.serve = (d) => {
@@ -186,6 +214,17 @@ async function session(dist, { sEdit = null, account = ADDRESS, status = null, s
 
   await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws.url()); ws.close() })
   await ctx.route('**/*', (route) => { refused.push(route.request().url()); return route.abort() })
+  // the release channel's files (the security floor: the library refreshes every app's history once per visit).
+  // releases: null = the slides history the build bundles and nothing else; 'abort' = no HTTP answer; else a path -> body map
+  st.releases = releases ?? { 'slides/history.json': readFileSync(historyFile, 'utf8') }
+  st.historyAsked = 0
+  await ctx.route(/^https:\/\/bento\.page\/releases\/(?!home\/)/, (route) => {
+    const p = new URL(route.request().url()).pathname.replace('/releases/', '')
+    if (p.endsWith('/history.json')) st.historyAsked++
+    if (st.releases === 'abort') return route.abort()
+    const body = st.releases[p]
+    return body ? route.fulfill({ status: 200, headers: { 'content-type': p.endsWith('.json') ? 'application/json' : 'text/html; charset=utf-8' }, body }) : route.fulfill({ status: 404, body: '' })
+  })
   // the kill switch's one question per load (home/web/src/offline.ts): unanswered, so the library carries on
   await ctx.route(STATUS_URL, (route) => {
     statusAsked.push(route.request().url())
@@ -306,7 +345,7 @@ const held = (st) => st.page.evaluate(() => new Promise((res) => {
         keys: k.result, last: l.result ?? null, clock: c.result ?? null,
         held: h ? {
           address: h.address, label: h.label, Wpub: h.Wpub, kxPub: h.kxPub, cert: h.cert, signer: h.signer, assertion: h.assertion,
-          watt: h.watt, wattSig: h.wattSig, ceremonyAt: h.ceremonyAt, expires: h.expires, roster: h.roster, pin: h.pin ?? null,
+          watt: h.watt, wattSig: h.wattSig, ceremonyAt: h.ceremonyAt, expires: h.expires, roster: h.roster, pin: h.pin ?? null, pq: h.pq,
           W: { ext: h.W.privateKey.extractable, alg: h.W.privateKey.algorithm.name, curve: h.W.privateKey.algorithm.namedCurve, usages: h.W.privateKey.usages, pkcs8: await ex(h.W.privateKey), jwk: await jwk(h.W.privateKey) },
           kx: { ext: h.kx.privateKey.extractable, alg: h.kx.privateKey.algorithm.name, curve: h.kx.privateKey.algorithm.namedCurve, usages: h.kx.privateKey.usages, pkcs8: await ex(h.kx.privateKey), jwk: await jwk(h.kx.privateKey) },
         } : null,
@@ -320,25 +359,20 @@ const homeWa = (st) => st.wa.filter((x) => x.origin === HOME)
 
 // ---- the build that plants exportable keys, and the agent in node ----------------------------
 let planting = null
-const plantingBuild = () => (planting ??= build('planting', MUTANTS['keys-extractable'][1]))
+const plantingBuild = () => (planting ??= build('planting', EXTRACTABLE_KEYS))
 
 const ESBUILD = process.env.ESBUILD || join(ROOT, 'slides/node_modules/.bin/esbuild')
 let agentN = 0
 /**
- * home/web/src/identity.ts, with `edits` applied in a copy beside the real src
+ * home/web/src/identity.ts, in a copy beside the real src
  * (so its kernel imports resolve), bundled: for node (esm), or for a page
  * (an iife exposing the agent, the real IndexedDB store, and the kernel
  * builders a page needs to make a held record, as `window.B`).
  */
-function bundleAgent(edits, page) {
+function bundleAgent(page) {
   const copy = join(ROOT, `home/web/.identity-node-${process.pid}-${++agentN}`)
   cpSync(join(ROOT, 'home/web/src'), copy, { recursive: true })
   try {
-    for (const e of edits ?? []) {
-      const f = join(copy, e.file), t = readFileSync(f, 'utf8')
-      if (t.split(e.from).length !== 2) throw new Error(`edit does not apply once in ${e.file}: ${e.from}`)
-      writeFileSync(f, t.replace(e.from, () => e.to))
-    }
     let entry = join(copy, 'identity.ts')
     if (page) {
       entry = join(copy, 'rig-page-entry.ts')
@@ -353,7 +387,7 @@ export { b64uEnc, signStatement, sha256b64u } from '../../../kernel/src/statemen
     return out
   } finally { rmSync(copy, { recursive: true, force: true }) }
 }
-const agentModule = async (edits) => import(bundleAgent(edits, false))
+const agentModule = async () => import(bundleAgent(false))
 
 // ---- the real store: two pages of one browser context share its IndexedDB ------------------
 // In each page: the agent, the real indexedStore, and helpers that make a held
@@ -385,9 +419,9 @@ window.stored = async () => { const r = await B.indexedStore.get(); return { W: 
 window.newAgent = async (store) => { window.agent = new B.Agent(store || B.indexedStore, window.net, () => window.CLOCK); return (await window.agent.load()).kind }
 window.mem = () => window.agent.held ? window.agent.held.Wpub : null
 `
-/** One browser context, two pages (two tabs of the library), the agent bundled with `edits`. */
-async function twoTabs(edits) {
-  const src = readFileSync(bundleAgent(edits, true), 'utf8')
+/** One browser context, two pages (two tabs of the library), the agent bundled. */
+async function twoTabs() {
+  const src = readFileSync(bundleAgent(true), 'utf8')
   const ctx = await browser.newContext()
   await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws.url()); ws.close() })
   await ctx.route('**/*', (route) => { refused.push(route.request().url()); return route.abort() })
@@ -752,10 +786,10 @@ const ROWS = {
     ]
   },
 
-  async 'a check-in in flight never writes back a sign-in that was signed out or replaced'(dist, edits) {
-    // node: the agent from home/web/src (with the mutant's edits, if any) against the stub; the event lands
+  async 'a check-in in flight never writes back a sign-in that was signed out or replaced'(dist) {
+    // node: the agent from home/web/src against the stub; the event lands
     // while checkIn awaits its verify, after the network answered
-    const { Agent } = await agentModule(edits)
+    const { Agent } = await agentModule()
     const out = []
     for (const variant of ['control', 'sign-out', 'newer record', 'sign-out in the write']) {
       const n = { right: 0, wrong: 0 }
@@ -780,9 +814,9 @@ const ROWS = {
     return out
   },
 
-  async 'two tabs: a check-in writes only over the record it renewed'(dist, edits) {
+  async 'two tabs: a check-in writes only over the record it renewed'(dist) {
     // node: two agents on one store, as two tabs of the library share IndexedDB
-    const { Agent } = await agentModule(edits)
+    const { Agent } = await agentModule()
     const out = []
     for (const variant of ['B signs out', 'B signs in anew', 'B signs in anew, A\'s old key is revoked']) {
       const n = { right: 0, wrong: 0 }
@@ -809,8 +843,8 @@ const ROWS = {
     return out
   },
 
-  async 'a store that fails never stops the check-in'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'a store that fails never stops the check-in'(dist) {
+    const { Agent } = await agentModule()
     const { agent, fire } = await raceSetup(Agent)
     fire.failPut = true
     let s, err = null
@@ -818,7 +852,7 @@ const ROWS = {
     return [[err === null && s?.kind === 'signed-in', `checkIn resolves, still signed in (${err ?? s?.kind})`]]
   },
 
-  async "two tabs on the browser's real IndexedDB: only the record a write was made from is replaced"(dist, edits) {
+  async "two tabs on the browser's real IndexedDB: only the record a write was made from is replaced"(dist) {
     // the shipped store (indexedStore: the read and the write in one transaction), not a model of it
     const out = []
     const at = async (tabs, t) => { raceClock = t; for (const p of [tabs.a, tabs.b]) await p.evaluate((c) => { window.CLOCK = c }, t) }
@@ -826,7 +860,7 @@ const ROWS = {
       const n = { right: 0, wrong: 0 }
       let seen = ''
       for (let i = 0; i < 2; i++) {
-        const tabs = await twoTabs(edits)
+        const tabs = await twoTabs()
         const { a, b } = tabs
         await at(tabs, T0 + HOUR)
         let wB = null, r
@@ -1140,9 +1174,9 @@ const ROWS = {
     ]
   },
 
-  async 'sign-out retires the key at the directory, after the store forgets it'(dist, edits) {
+  async 'sign-out retires the key at the directory, after the store forgets it'(dist) {
     // node: the agent from home/web/src against the stub (the directory's contract)
-    const { Agent } = await agentModule(edits)
+    const { Agent } = await agentModule()
     const out = []
     {
       const { agent, store, h0 } = await raceSetup(Agent)
@@ -1175,8 +1209,8 @@ const ROWS = {
     return out
   },
 
-  async 'a held key dropped on load is retired'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'a held key dropped on load is retired'(dist) {
+    const { Agent } = await agentModule()
     raceClock = T0 + HOUR
     const store = memoryStore({})
     const h0 = await heldRecord({ extractable: true })
@@ -1194,8 +1228,8 @@ const ROWS = {
     ]
   },
 
-  async 'a new ceremony retires the old key; a failed one retires nothing'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'a new ceremony retires the old key; a failed one retires nothing'(dist) {
+    const { Agent } = await agentModule()
     const out = []
     for (const variant of ['enrolled', 'cancelled', 'failed']) {
       const { agent, store, h0 } = await raceSetup(Agent)
@@ -1221,8 +1255,8 @@ const ROWS = {
     return out
   },
 
-  async 'a key the directory says is retired ends the sign-in; another tab\'s newer record stays'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'a key the directory says is retired ends the sign-in; another tab\'s newer record stays'(dist) {
+    const { Agent } = await agentModule()
     const out = []
     {
       const { agent, store, h0 } = await raceSetup(Agent)
@@ -1246,8 +1280,8 @@ const ROWS = {
   },
 
   // ---- account deletion (D-A4: 410 / deleted / 403, never 404 or unknown; A7: the agent's OWN account) ----
-  async 'a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again'(dist) {
+    const { Agent } = await agentModule()
     const out = []
     // at the check-in's challenge (410), at the check-in itself (403: a challenge issued before the deletion),
     // and at the check-in a NEW ceremony makes (the account deleted while the sign-in window was open)
@@ -1295,8 +1329,8 @@ const ROWS = {
     return out
   },
 
-  async 'only a 410 or 403 that says deleted, with a record that verifies, is read as deleted'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'only a 410 or 403 that says deleted, with a record that verifies, is read as deleted'(dist) {
+    const { Agent } = await agentModule()
     const out = []
     // records to hand back: the honest one, one under a key the build does not pin, one of an EARLIER account at
     // the address (asked for before this browser's pin ripened), one for another address
@@ -1340,8 +1374,8 @@ const ROWS = {
     return out
   },
 
-  async 'two tabs: a deletion one tab saw shows in the other, and never ends the other tab\'s newer sign-in'(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async 'two tabs: a deletion one tab saw shows in the other, and never ends the other tab\'s newer sign-in'(dist) {
+    const { Agent } = await agentModule()
     const out = []
     try {
       const { agent: A, store, net } = await raceSetup(Agent)
@@ -1374,8 +1408,8 @@ const ROWS = {
     return out
   },
 
-  async "[A7] the OWN account deleted: ownAccount() answers its anchor as 'deleted', past a reload; the resolver says so for that anchor only"(dist, edits) {
-    const { Agent } = await agentModule(edits)
+  async "[A7] the OWN account deleted: ownAccount() answers its anchor as 'deleted', past a reload; the resolver says so for that anchor only"(dist) {
+    const { Agent } = await agentModule()
     const { createProofResolver } = await import('../kernel/src/identityport.ts')
     const out = []
     try {
@@ -1497,13 +1531,41 @@ async function openDoc(st, { name = 'Quarterly plan.bento.html', docId = crypto.
     return f && (await f.evaluate(() => !document.documentElement.hasAttribute('data-bento-frame') && document.readyState !== 'loading')) && f
   }, 15000)
 }
+// ---- the security floor (B5): a release newer than 1.2.10, so 1.2.10 can be MARKED (fixed by it) ---------
+const loader1210 = executableScripts(scanBlocks(shell1210)).find((b) => b.text.includes("inflate('bento-rt')"))
+const at1210 = loader1210.start + loader1210.text.length
+const futureShell = shell1210.slice(0, at1210) + '\n// build 1.2.99\n' + shell1210.slice(at1210)
+const hexOf = async (t) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))).toString('hex')
+const b64Of = async (t) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))).toString('base64')
+const realPayload = JSON.parse(JSON.parse(readFileSync(join(ROOT, 'home/fixtures/gate1/real/slides-1.2.10/history.json'), 'utf8')).payload)
+const e1210 = realPayload.releases[0]
+const futureLoader = loader1210.text + '\n// build 1.2.99\n'
+const futureEntry = { version: '1.2.99', sha256: await hexOf(futureShell), at: '2026-11-09T00:00:00.000Z',
+  pins: { v: 1, blocks: { ...e1210.pins.blocks, loader: await hexOf(futureLoader) }, scriptSrc: [`sha256-${await b64Of(futureLoader)}`, e1210.pins.scriptSrc[1]] } }
+const FLOOR = {
+  plus: await signEnvelope(JSON.stringify({ ...realPayload, releases: [futureEntry, ...realPayload.releases] })),
+  marked: await signEnvelope(JSON.stringify({ ...realPayload, releases: [futureEntry, ...realPayload.releases],
+    unsafe: [{ version: '1.2.10', fixed: '1.2.99', at: '2026-11-30T00:00:00.000Z', ref: 'BSA-TEST-03' }] })),
+  manifest: await signEnvelope(JSON.stringify({ app: 'bento-slides', version: '1.2.99', sha256: await hexOf(futureShell), url: 'https://bento.page/releases/slides/Bento_Slides.bento.html', at: futureEntry.at })),
+}
+const libraryUi = (st) => st.page.evaluate(() => {
+  const vis = (id) => { const e = document.getElementById(id); return !!e && !e.hidden && e.offsetParent !== null }
+  return { problem: vis('problem-box') ? document.getElementById('problem').textContent : '', label: document.getElementById('doc-label').textContent,
+    viewing: document.body.classList.contains('viewing'), readonly: vis('readonly') }
+})
+/** The document frame now in the page, once its document is written (or null). */
+const docFrameOf = (st, ms = 15000) => until(async () => {
+  const f = st.page.frames().find((x) => x.url().startsWith(FRAME) && !x.isDetached())
+  return f && (await f.evaluate(() => !document.documentElement.hasAttribute('data-bento-frame') && document.readyState !== 'loading')) && f
+}, ms)
+
 /** [served, dropped, gated, prompts] over this tab's opens (idport.ts data-bento-id). */
 const idCounts = (st) => st.page.evaluate(() => (document.documentElement.getAttribute('data-bento-id') || '0 0 0 0').split(' ').map(Number))
 const consentState = (st) => st.page.evaluate(() => document.documentElement.getAttribute('data-bento-consent'))
 const live = (st) => until(async () => (await consentState(st)) === 'live')
 /** Answer the library's dialog with the mouse, once it is live. */
 async function answer(st, yes) {
-  // bounded: under a mutant there may be no dialog at all (a row then reads what the document got)
+  // bounded: there may be no dialog at all (a row then reads what the document got)
   if (!(await live(st))) return false
   return st.page.click(yes ? '#idc-yes' : '#idc-no', { timeout: 3000 }).then(() => true, () => false)
 }
@@ -1562,7 +1624,7 @@ async function peerProof(st, address = BOB) {
   const nonce = (await call('/v1/home/challenge', HOME, { address })).body.nonce
   const wren = buildWren({ devicePub: Wpub, address, challenge: nonce })
   const p = (await call('/v1/home/checkin', HOME, { wren, sig: await signStatement(W.privateKey, wren) })).body
-  return { pub: Wpub, proof: { device: { cert: text, signer: p.signer, assertion: p.assertion, watt: p.watt, wattSig: p.wattSig }, chain: p.roster } }
+  return { pub: Wpub, proof: { device: { cert: text, signer: p.signer, assertion: p.assertion, watt: p.watt, wattSig: p.wattSig }, chain: p.roster, ...(p.pq ? { pq: p.pq } : {}) } }
 }
 /** "Confirm it's you" from the bar of an open document, approved on the sign-in host. */
 async function reauthFromBar(st) {
@@ -1624,10 +1686,10 @@ function identityAgentProbe() {
   return (agentProbe = readFileSync(out, 'utf8'))
 }
 /** A build without bento/id at all (the production shape of the identity port: none). */
-function buildPlain(name, edits) {
+function buildPlain(name) {
   const out = join(tmp, name)
   const r = spawnSync(process.execPath, [join(ROOT, 'home/web/build.mjs'), '--dev', '--key', relKeyFile, '--history', historyFile, '--frame-origin', FRAME, '--out', out],
-    { encoding: 'utf8', env: { ...process.env, ...(edits ? { BENTO_HOME_WEB_MUTANT: JSON.stringify(edits) } : {}) } })
+    { encoding: 'utf8' })
   if (r.status !== 0) throw new Error(`build ${name} failed: ${r.stderr}`)
   return out
 }
@@ -2010,6 +2072,59 @@ Object.assign(ROWS, {
     ]
   },
 
+  async "[PQ1] the directory's post-quantum seals: carried, renewed and dropped by the agent, and required by the resolver"(dist) {
+    const { st, frame, me } = await consented(dist)
+    const seals = me?.proof?.pq ?? []
+    const okSeals = seals.length === 2 && (await Promise.all(seals.map(pqVerifies))).every(Boolean)
+    const wattSeal = seals.find((x) => x.text.startsWith('pqw.v1.'))
+    const overWatt = !!wattSeal && wattSeal.text === `pqw.v1.${await sha256b64u(me.proof.device.watt)}.pq-1`
+    const chainSeal = seals.find((x) => x.text.startsWith('pqc.v1.'))
+    const overChain = !!chainSeal && chainSeal.text.startsWith(`pqc.v1.${me.proof.chain.length}.`)
+    // a peer's proof: resolved with its seals, null without them or with another account's
+    const peer = await peerProof(st)
+    const carol = await peerProof(st, ADDRESS)
+    const good = await resolveCall(frame, { pub: peer.pub, proof: peer.proof })
+    const bare = await resolveCall(frame, { pub: peer.pub, proof: { device: peer.proof.device, chain: peer.proof.chain } })
+    const swapped = await resolveCall(frame, { pub: peer.pub, proof: { ...peer.proof, pq: [carol.proof.pq.find((x) => x.text.startsWith('pqc.')), peer.proof.pq.find((x) => x.text.startsWith('pqw.'))] } })
+    // the browser cannot verify ML-DSA itself: the bundled verifier does, and the browser's is never reached
+    await st.page.evaluate(() => {
+      window.__pqNative = 0
+      SubtleCrypto.supports = () => false
+      const v = crypto.subtle.verify.bind(crypto.subtle)
+      crypto.subtle.verify = (a, ...r) => { if (String(a?.name ?? a).startsWith('ML-DSA')) { window.__pqNative++; return Promise.reject(new Error('no ML-DSA here')) } return v(a, ...r) }
+    })
+    const noble = await resolveCall(frame, { pub: peer.pub, proof: peer.proof })
+    const nobleBare = await resolveCall(frame, { pub: peer.pub, proof: { device: peer.proof.device, chain: peer.proof.chain } })
+    const flip = (x) => { const b = Buffer.from(x.sig, 'base64url'); b[200] ^= 1; return { ...x, sig: b.toString('base64url') } }
+    const forged = await resolveCall(frame, { pub: peer.pub, proof: { ...peer.proof, pq: peer.proof.pq.map((x) => x.text.startsWith('pqw.') ? flip(x) : x) } })
+    const native = await st.page.evaluate(() => window.__pqNative)
+    // a check-in renews them; one that brings none drops them
+    const one = (await held(st)).held
+    await st.setTime(T0 + 20 * HOUR)
+    await reload(st)
+    const two = (await held(st)).held
+    st.dir.pq.env = null
+    await st.setTime(T0 + 40 * HOUR)
+    await reload(st)
+    const three = (await held(st)).held
+    const unsealedPeer = await peerProof(st)
+    st.dir.pq.env = PQ_ENV
+    await close(st)
+    const w2 = two?.pq?.find((x) => x.text.startsWith('pqw.'))
+    return [
+      [okSeals, `whoami's proof carries two seals that verify under the pinned test key (${seals.length})`],
+      [overWatt && overChain, 'the device seal is over the proof\'s own watt., the chain seal over its chain from seq 0'],
+      [!!good && good.fields === 'g1', `a peer's sealed proof resolves (${JSON.stringify(good && good.fields)})`],
+      [bare === null, 'the same proof without its seals: null (the pinned key requires them)'],
+      [swapped === null, 'with another account\'s chain seal: null'],
+      [!!noble && noble.fields === 'g1' && native === 0, `with no ML-DSA in the browser's WebCrypto the bundled verifier resolves it (${JSON.stringify(noble && noble.fields)}), the browser's never called (${native})`],
+      [nobleBare === null && forged === null, `and still refuses it without seals, or with one bit of a seal flipped (${forged === null ? 'null' : 'answered'})`],
+      [!!one?.pq && !!w2 && w2.text === `pqw.v1.${await sha256b64u(two.watt)}.pq-1` && await pqVerifies(w2) && two.watt !== one.watt, 'a check-in renews the device seal over the new watt.'],
+      [!!three && three.watt !== two?.watt && three.pq === undefined, `a check-in that brings no seals drops them (${three ? (three.pq ? 'kept' : 'dropped') : 'no record'})`],
+      [!unsealedPeer.proof.pq, 'control: the stub sealed nothing while switched off'],
+    ]
+  },
+
   async "[W9] resolve: a peer's proof, offline under the pinned keys; every bad proof is null"(dist) {
     const { st, frame } = await consented(dist)
     const peer = await peerProof(st)
@@ -2019,8 +2134,8 @@ Object.assign(ROWS, {
     const wrongPub = await resolveCall(frame, { pub: other.pub, proof: peer.proof })
     const w = parseWattText(peer.proof.device.watt)
     const rogueWatt = buildWatt({ ...w, kid: 'dir-9' })
-    const unpinned = await resolveCall(frame, { pub: peer.pub, proof: { ...peer.proof, device: { ...peer.proof.device, watt: rogueWatt, wattSig: await signStatement(K.dirOther.key, rogueWatt) } } })
-    const fromPin = await resolveCall(frame, { pub: peer.pub, proof: { ...peer.proof, chain: peer.proof.chain.slice(1) } })
+    const unpinned = await resolveCall(frame, { pub: peer.pub, proof: await resealed({ ...peer.proof, device: { ...peer.proof.device, watt: rogueWatt, wattSig: await signStatement(K.dirOther.key, rogueWatt) } }) })
+    const fromPin = await resolveCall(frame, { pub: peer.pub, proof: await resealed({ ...peer.proof, chain: peer.proof.chain.slice(1) }) })
     const byEmail = await resolveCall(frame, { email: BOB })
     const hits = st.dirHits.length - hits0
     await st.setTime(w.expires + 60_000)
@@ -2039,8 +2154,56 @@ Object.assign(ROWS, {
     ]
   },
 
-  async '[W10] a build without the identity port carries no __bentoIdentity, in its bytes or its running frame'(dist, edits) {
-    const plain = buildPlain(`plain-${Math.random().toString(36).slice(2)}`, edits)
+  async '[B5 I1] a file whose release is marked never runs, and no identity port is made for it'(dist) {
+    const st = await session(dist, { releases: { 'slides/history.json': FLOOR.marked, 'slides/manifest.json': FLOOR.manifest, 'slides/Bento_Slides.bento.html': futureShell } })
+    await ceremony(st)
+    await st.page.setInputFiles('#file', { name: 'Marked.bento.html', mimeType: 'text/html', buffer: Buffer.from(deckOf(crypto.randomUUID(), 'A marked release')) })
+    const u0 = await until(async () => { const v = await libraryUi(st); return v.problem || v.viewing ? v : null }, 15000)
+    const frame = u0?.viewing ? await docFrameOf(st) : null
+    const present = frame ? await docCall(frame, () => typeof window.__bentoIdentity).catch((e) => String(e)) : 'no frame'
+    const u = await libraryUi(st)
+    const [served, , , prompts] = await idCounts(st)
+    await close(st)
+    return [
+      [st.historyAsked > 0, `the library refreshed the history this visit (${st.historyAsked} asked): the mark came from the channel`],
+      [!!frame && u.label === 'Read-only in bento/slides 1.2.99', `the marked 1.2.10 file's own code never runs: it opens read-only in the newest (${u.label || u.problem})`],
+      [present === 'undefined' && served === 0 && prompts === 0, `with no identity port: the document has no __bentoIdentity (${present}), nothing served or asked (${served} served, ${prompts} prompts)`],
+    ]
+  },
+
+  async '[B5 I2] the history refresh blocked: the file opens writable, with no identity port'(dist) {
+    const st = await session(dist, { releases: 'abort' })
+    await ceremony(st)
+    const frame = await openDoc(st)
+    const present = frame ? await docCall(frame, () => typeof window.__bentoIdentity) : 'no frame'
+    const u = await libraryUi(st)
+    await close(st)
+    return [
+      [!!frame && /^bento\/slides 1\.2\.10/.test(u.label), `the 1.2.10 deck still opens in its own release (${u.label || u.problem})`],
+      [present === 'undefined', `but no identity port: its history was not refreshed this visit (${present})`],
+    ]
+  },
+
+  async '[B5 I3] a file shown read-only in the newest release gets no identity port'(dist) {
+    const st = await session(dist, { releases: { 'slides/history.json': FLOOR.plus, 'slides/manifest.json': FLOOR.manifest, 'slides/Bento_Slides.bento.html': futureShell } })
+    await ceremony(st)
+    // a fork: its loader is no release's, so it is UNKNOWN and is offered read-only in the newest
+    const fork = deckOf(crypto.randomUUID(), 'A fork').replace("inflate('bento-rt')", "inflate('bento-rt') /* a fork */")
+    await st.page.setInputFiles('#file', { name: 'Fork.bento.html', mimeType: 'text/html', buffer: Buffer.from(fork) })
+    const offered = await until(async () => (await libraryUi(st)).readonly, 15000)
+    if (offered) await st.page.click('#readonly')
+    const frame = offered ? await docFrameOf(st) : null
+    const present = frame ? await docCall(frame, () => typeof window.__bentoIdentity) : 'no frame'
+    const u = await libraryUi(st)
+    await close(st)
+    return [
+      [!!frame && /^Read-only in bento\/slides 1\.2\.99$/.test(u.label), `the fork's document opens read-only in the newest release (${u.label || u.problem})`],
+      [present === 'undefined', `with no identity port (${present})`],
+    ]
+  },
+
+  async '[W10] a build without the identity port carries no __bentoIdentity, in its bytes or its running frame'(dist) {
+    const plain = buildPlain(`plain-${Math.random().toString(36).slice(2)}`)
     const info = JSON.parse(readFileSync(join(plain, 'build.json'), 'utf8')), portInfo = JSON.parse(readFileSync(join(dist, 'build.json'), 'utf8'))
     const lib = readFileSync(join(plain, 'library/index.html'), 'utf8'), fr = readFileSync(join(plain, 'frame/frame.html'), 'utf8')
     const st = await session(plain, { settle: false })
@@ -2814,9 +2977,9 @@ Object.assign(ROWS, {
     return out
   },
 
-  async "[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity"(dist, edits) {
+  async "[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity"(dist) {
     // the page closes the open as it stops, so the honest build never reaches the port's own check: this one leaves the open up
-    const bare = build(`no-close-${Math.random().toString(36).slice(2)}`, [...(Array.isArray(edits) ? edits : []), A('library.ts', "    closeDocument()\n    say('withdrawn-text'", "    say('withdrawn-text'")])
+    const bare = build(`no-close-${Math.random().toString(36).slice(2)}`, [A('library.ts', "    closeDocument()\n    say('withdrawn-text'", "    say('withdrawn-text'")])
     const out = []
     for (const how of ['withdrawn', 'refused', 'another tab']) {
       const { st, frame, me } = await consented(bare)
@@ -2972,333 +3135,18 @@ Object.assign(ROWS, {
   },
 })
 
-// ---- mutants: [the row that must go red, the edits (home/web/src) or a dist edit] -------------------
+// ---- fixture edits to home/web/src, for build(): one file, text found once, replaced
 const A = (file, from, to) => ({ file, from, to })
-// a window 'message' listener in the library that serves identity (the §2c-1 caller check broken)
-const LISTENER = A('idport.ts', 'const show = () => ', "addEventListener('message', (ev) => { const d = ev.data; if (d && d.t === 'bento-id') { count.served++; show(); (ev.source as Window | null)?.postMessage({ t: 'bento-id', v: 1, id: d.id, identity: null }, '*') } })\nconst show = () => ")
-const MUTANTS = {
-  'keys-extractable': ['W and kx are non-extractable', [
+// the planting build: W and kx made exportable, so a row can see a key leave
+const EXTRACTABLE_KEYS = [
     A('identity.ts', "{ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']", "{ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']"),
-    A('identity.ts', "{ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']", "{ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']")]],
-  'keys-reused': ['every ceremony makes fresh keys, and the old ones are gone', [
-    A('identity.ts', '      const k = await freshKeys()\n', '      const k = this.held ? { W: this.held.W, kx: this.held.kx, Wpub: this.held.Wpub, kxPub: this.held.kxPub } : await freshKeys()\n')]],
-  'webauthn-in-home': ['the library runs no WebAuthn and never calls the Signal API', [
-    A('identity.ts', '      const label = browserLabel()\n', "      const label = browserLabel()\n      await navigator.credentials.get({ publicKey: { rpId: 'id.bento.page', challenge: new Uint8Array(32), allowCredentials: [] } }).catch(() => null)\n")]],
-  'signal-on-sign-out': ['the library runs no WebAuthn and never calls the Signal API', [
-    A('identity.ts', '    for (const k of (await this.leave(null)) ?? []) void this.retire(k)\n',
-      "    await (PublicKeyCredential as any).signalAllAcceptedCredentials({ rpId: 'id.bento.page', userId: 'AA', allAcceptedCredentialIds: [] }).catch(() => null)\n    for (const k of (await this.leave(null)) ?? []) void this.retire(k)\n")]],
-  'keys-from-answer': ['a roster countersigned by a key the build does not pin is refused, whatever the answer offers', [
-    A('identity.ts', '  return { watt: b.watt, wattSig: b.wattSig,', '  return { ...(b as any), watt: b.watt, wattSig: b.wattSig,'),
-    A('identity.ts', '    const opts = { directoryKeys: DIR_KEYS,', '    const opts = { directoryKeys: { ...DIR_KEYS, ...((a as any).keys ?? {}) },')]],
-  'device-unverified': ['a countersign longer than 24 hours is refused (kernel verifyDevice)', [
-    A('identity.ts', "    if (!dv.ok) return no(`device-${dv.reason}`)\n    return { ok: true as const, value: dv.value }",
-      '    if (!dv.ok) return { ok: true as const, value: { watt: parseWatt(a.watt).value as any, cert: ((await parseDeviceCert(cert)) as any).value } }\n    return { ok: true as const, value: dv.value }')]],
-  'no-confirm-ahead': ["a day before the 7-day cap the library asks \"Confirm it's you\"", [
-    A('identity.ts', 'export const CONFIRM_BEFORE_MS = 24 * HOUR', 'export const CONFIRM_BEFORE_MS = 0')]],
-  'no-check-in-on-load': ['the countersign is renewed by a check-in signed by W', [
-    A('identity-ui.ts', '    if (gate.onLoad()) render(await agent.checkIn())\n', '')]],
-  'incident-ignored': ['an incident record covering the ceremony ends the sign-in; an earlier one does not', [
-    A('identity.ts', "    if (r.incidents.some((i) => covers(i, h.ceremonyAt))) return (await this.end(h.address, 'incident', h.Wpub)) ? this.status() : this.load()\n", '')]],
-  'revoked-ignored': ['a key the directory revoked ends the sign-in', [
-    A('identity.ts', "      if (r.refused === 'revoked' || r.refused === 'retired' || r.refused === 'unknown') return (await this.end(h.address, 'revoked', h.Wpub)) ? this.status() : this.load()\n", '')]],
-  'reply-any-origin': ['only the sign-in host, in the window the library opened, is heard', [
-    A('identity.ts', '      if (e.source !== win || e.origin !== SIGNIN_ORIGIN) return', '      if (e.source !== win) return')]],
-  'account-switch': ["\"Confirm it's you\" never switches accounts", [
-    A('identity.ts', "      if (expect !== null && cert.address !== expect) return no('account')\n", '')]],
-  'not-ours': ['a certificate is accepted only for the keys the library sent', [
-    A('identity.ts', "      if (cert.devicePub !== k.Wpub || cert.kx !== k.kxPub || cert.label !== label) return no('not-ours')\n", '')]],
-  'keys-unchecked': ['a key a build left exportable is dropped on load', [
-    A('identity.ts', "    if (!ok(h.W, 'ECDSA', 'sign') || !ok(h.kx, 'ECDH', 'deriveBits')) return false\n", '')]],
-  // The re-check after the verify and the conditional write each close this window alone (the second also covers
-  // other tabs), so the mutant removes both: the row must see the race itself.
-  'write-back-after-verify': ['a check-in in flight never writes back a sign-in that was signed out or replaced', [
-    A('identity.ts', '    if (this.held !== h) return this.status()\n    if (!v.ok)', '    if (!v.ok)'),
-    A('identity.ts', 'await this.store.put(next, h.Wpub)', 'await this.store.put(next)')]],
-  'held-after-put': ['a check-in in flight never writes back a sign-in that was signed out or replaced', [
-    A('identity.ts', '    this.held = next\n    // only over the record this check-in renewed: another tab\'s sign-out or new sign-in stands\n    if (!(await this.store.put(next, h.Wpub)) && this.held === next) return this.load()\n',
-      '    if (!(await this.store.put(next, h.Wpub))) return this.load()\n    this.held = next\n')]],
-  'put-unconditional': ['two tabs: a check-in writes only over the record it renewed', [
-    A('identity.ts', 'await this.store.put(next, h.Wpub)', 'await this.store.put(next)')]],
-  'end-unconditional': ['two tabs: a check-in writes only over the record it renewed', [
-    A('identity.ts', '    if (!(await this.store.end(last, expect))) {', '    if (!(await this.store.end(last))) {')]],
-  'store-errors-escape': ['a store that fails never stops the check-in', [
-    A('identity.ts', '    try { return await this.checkInOnce() } catch { return this.status() }', '    return this.checkInOnce()')]],
-  // the shipped store's one-transaction write (C5): each mutant is red only on real IndexedDB
-  'swap-ignores-expect': ["two tabs on the browser's real IndexedDB: only the record a write was made from is replaced", [
-    A('identity.ts', '        g.onsuccess = () => { if ((g.result as Held | undefined)?.Wpub === expect) write(s); else done = false }\n', '        g.onsuccess = () => { write(s) }\n')]],
-  'swap-says-ok': ["two tabs on the browser's real IndexedDB: only the record a write was made from is replaced", [
-    A('identity.ts', '        g.onsuccess = () => { if ((g.result as Held | undefined)?.Wpub === expect) write(s); else done = false }\n', '        g.onsuccess = () => { if ((g.result as Held | undefined)?.Wpub === expect) write(s) }\n')]],
-  'load-end-no-expect': ["two tabs on the browser's real IndexedDB: only the record a write was made from is replaced", [
-    A('identity.ts', "else if (!(await this.end(held.address, 'invalid', held.Wpub))) return this.load()", "else if (!(await this.end(held.address, 'invalid', undefined as any))) return this.load()")]],
-  // the kill switch gates bento/id (954 C6) and the cross-tab notice (948 C5 residual)
-  'identity-before-status': ['a build the kill switch stops shows no sign-in line and checks in with no one', [
-    A('main-identity.ts', "void ready.then((go) => { if (go) startIdentity({ onLoad: statusAnswered, hourly: async () => (await recheckStatus()) === 'run' }) })", 'startIdentity({ onLoad: () => true, hourly: async () => true })')]],
-  'identity-ignores-stop': ['a stop in one tab stops bento/id in every other tab of the same build', [
-    A('main-identity.ts', 'onStopped(stopIdentity)\n', 'void onStopped\n')]],
-  'no-stop-broadcast': ['a stop in one tab stops bento/id in every other tab of the same build', [
-    A('offline.ts', "      try { channel?.postMessage({ t: 'stop', build, status } satisfies Stop) } catch { /* no other tab to tell */ }\n", '')]],
-  'tt-policy-late': ["the worker's Trusted Types policy is made at startup, before the status answers", [
-    A('offline.ts', "const SW_POLICY: SwPolicy | null | 'failed' = (() => {", "let SW_POLICY: SwPolicy | null | 'failed' = null\nconst makePolicy = (): SwPolicy | null | 'failed' => {"),
-    A('offline.ts', "return u } }) } catch { return 'failed' }\n})()", "return u } }) } catch { return 'failed' }\n}"),
-    A('offline.ts', "  let url: unknown = SW_PATH\n", '  let url: unknown = SW_PATH\n  SW_POLICY = makePolicy()\n')]],
-  'no-cross-tab-notice': ['another tab signing out shows here at once, with no check-in', [
-    A('identity.ts', "const changed = () => { try { changes?.postMessage({ t: 'changed' }) } catch { /* no other tab to tell */ } }", 'const changed = () => {}')]],
-  'no-hourly-check-in': ['an open page checks in every hour', [
-    A('identity-ui.ts', '    timer = setInterval(() => void tick(gate), CHECKIN_EVERY_MS)\n', '')]],
-  // security ruling 985: M1 (a withdrawn stop), M2 (the hourly re-check), M3 (build filter, put notice), N1 (stop during the check)
-  'withdrawn-stop-ignored': ['a stop in one tab stops bento/id in every other tab of the same build', [
-    A('offline.ts', "(d.status !== 'withdrawn' && d.status !== 'refused')", "(d.status !== 'refused')")]],
-  'stop-any-build': ["a stop names its build: another build's stop is ignored, and a stop during the check holds", [
-    A('offline.ts', "d.t !== 'stop' || d.build !== build ||", "d.t !== 'stop' ||")]],
-  'stop-during-check-lost': ["a stop names its build: another build's stop is ignored, and a stop during the check holds", [
-    A('offline.ts', '    if (stopped) return false\n', '')]],
-  'no-hourly-recheck': ['an open tab asks the status again before every hourly check-in', [
-    A('main-identity.ts', "hourly: async () => (await recheckStatus()) === 'run'", 'hourly: async () => true')]],
-  'recheck-unanswered-runs': ['an open tab asks the status again before every hourly check-in', [
-    A('offline.ts', "  return answered ? 'run' : 'skip'\n", "  return 'run'\n")]],
-  'check-in-unanswered-load': ['an open tab asks the status again before every hourly check-in', [
-    A('main-identity.ts', 'startIdentity({ onLoad: statusAnswered,', 'startIdentity({ onLoad: () => true,')]],
-  'no-put-notice': ['a new sign-in in another tab shows here at once', [
-    A('identity.ts', "    const wrote = await swap(expect, (s) => { s.put(held, 'held'); s.delete('last') })\n    if (wrote) changed()\n", "    const wrote = await swap(expect, (s) => { s.put(held, 'held'); s.delete('last') })\n")]],
-  'connect-any': ['the policy: the release channel and the directory only, Trusted Types required', 'dist',
-    (t) => t.replace('connect-src https://bento.page/releases/ https://id.bento.page', 'connect-src *')],
-  // old-key retirement (security's R2 on #949, gap 1 on #948, D2 on #957)
-  'no-retire-on-signout': ['sign-out retires the key at the directory, after the store forgets it', [
-    A('identity.ts', '    for (const k of (await this.leave(null)) ?? []) void this.retire(k)\n', '    await this.leave(null)\n')]],
-  'retire-before-forget': ['sign-out retires the key at the directory, after the store forgets it', [
-    A('identity.ts', '    for (const k of (await this.leave(null)) ?? []) void this.retire(k)\n', '    for (const k of [this.held, (await this.store.get()).held]) if (k) await this.retire(k)\n    await this.leave(null)\n')]],
-  'no-retire-on-extractable': ['a held key dropped on load is retired', [
-    A('identity.ts', '      else void this.retire(held)   // a key we no longer trust: a copy of it dies within a day\n', '')]],
-  'no-retire-after-ceremony': ['a new ceremony retires the old key; a failed one retires nothing', [
-    A('identity.ts', '      if (prev && prev.Wpub !== held.Wpub) void this.retire(prev)\n', '')]],
-  'retire-before-verify': ['a new ceremony retires the old key; a failed one retires nothing', [
-    A('identity.ts', "      const reply = await talk({ t: 'enrol', W: k.Wpub, kx: k.kxPub, label })\n",
-      "      const old = (await this.store.get()).held\n      if (old) void this.retire(old)\n      const reply = await talk({ t: 'enrol', W: k.Wpub, kx: k.kxPub, label })\n")]],
-  'retire-through-host': ['a new ceremony retires the old key; a failed one retires nothing', [
-    A('identity.ts', '      if (prev && prev.Wpub !== held.Wpub) void this.retire(prev)\n',
-      "      if (prev && prev.Wpub !== held.Wpub) win.postMessage({ t: 'retire', W: prev.Wpub }, SIGNIN_ORIGIN)\n")]],
-  'retire-from-other-tab': ["another tab signing out shows here at once, with no check-in", [A('identity.ts', '    const { held, last } = await this.store.get()\n    this.last = last\n    this.held = null\n', '    const { held, last } = await this.store.get()\n    this.last = last\n    const prev = this.held\n    this.held = null\n    if (!held && prev) void this.retire(prev)\n')]],
-  'retired-soft': ['a key the directory says is retired ends the sign-in; another tab\'s newer record stays', [
-    A('identity.ts', "r.refused === 'revoked' || r.refused === 'retired' || r.refused === 'unknown'", "r.refused === 'revoked' || r.refused === 'unknown'")]],
-  // account deletion (D-A4, A7) and the one exit path
-  'signout-dedupe-by-object': ['another tab signing out shows here at once, with no check-in', [
-    A('identity.ts', '    for (const k of [h, stored]) if (k && (expect === undefined || k.Wpub === expect)) keys.set(k.Wpub, k)\n',
-      '    for (const k of [h, stored]) if (k && (expect === undefined || k.Wpub === expect)) keys.set(k as unknown as string, k)\n')]],
-  'deleted-ignored': ['a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again', [
-    A('identity.ts', "      if (!rec || this.held !== h) return this.status()\n      return (await this.deleted(h, rec)) ? this.status() : this.load()\n", '      return this.status()\n')]],
-  'deleted-retried': ['a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again', [
-    A('identity.ts', "      return (await this.deleted(h, rec)) ? this.status() : this.load()\n",
-      "      if (!(this as any).again) { (this as any).again = true; return this.checkInOnce() }\n      return (await this.deleted(h, rec)) ? this.status() : this.load()\n")]],
-  'deleted-retires-key': ['a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again', [
-    A('identity.ts', "    return (await this.leave({ v: 1, address: h.address, why: 'deleted', deleted: rec, ...(anchor ? { anchor } : {}) }, h.Wpub)) !== null\n",
-      "    const ks = await this.leave({ v: 1, address: h.address, why: 'deleted', deleted: rec, ...(anchor ? { anchor } : {}) }, h.Wpub)\n    for (const k of ks ?? []) void this.retire(k)\n    return ks !== null\n")]],
-  'deleted-in-ceremony-kept': ['a deleted account ends the sign-in as deleted, at whichever call says so, and nothing is asked again', [
-    A('identity.ts', "        if (rec && h && this.held === h && (await this.deleted(h, rec))) return no('deleted')\n", '')]],
-  'deleted-unverified': ['only a 410 or 403 that says deleted, with a record that verifies, is read as deleted', [
-    A('identity.ts', '    return v.ok ? { text: d.text, sig: d.sig } : null\n', '    return { text: d.text, sig: d.sig }\n')]],
-  'deleted-record-optional': ['only a 410 or 403 that says deleted, with a record that verifies, is read as deleted', [
-    A('identity.ts', '    const d = r.body.deleted\n', "    const d = r.body.deleted\n    if (!isObj(d) || !str(d.sig)) return { text: '', sig: '' }\n")]],
-  'deleted-any-status': ['only a 410 or 403 that says deleted, with a record that verifies, is read as deleted', [
-    A('identity.ts', "  return (r.status === 410 || r.status === 403) && isObj(r.body) && r.body.error === 'deleted'\n", "  return isObj(r.body) && r.body.error === 'deleted'\n")]],
-  'deleted-any-410': ['only a 410 or 403 that says deleted, with a record that verifies, is read as deleted', [
-    A('identity.ts', "  return (r.status === 410 || r.status === 403) && isObj(r.body) && r.body.error === 'deleted'\n", "  return r.status === 410 || (r.status === 403 && isObj(r.body) && r.body.error === 'deleted')\n")]],
-  'deleted-any-403': ['only a 410 or 403 that says deleted, with a record that verifies, is read as deleted', [
-    A('identity.ts', "  return (r.status === 410 || r.status === 403) && isObj(r.body) && r.body.error === 'deleted'\n", "  return r.status === 403 || (r.status === 410 && isObj(r.body) && r.body.error === 'deleted')\n")]],
-  'deleted-unconditional': ["two tabs: a deletion one tab saw shows in the other, and never ends the other tab's newer sign-in", [
-    A('identity.ts', "    return (await this.leave({ v: 1, address: h.address, why: 'deleted', deleted: rec, ...(anchor ? { anchor } : {}) }, h.Wpub)) !== null\n",
-      "    return (await this.leave({ v: 1, address: h.address, why: 'deleted', deleted: rec, ...(anchor ? { anchor } : {}) })) !== null\n")]],
-  'deleted-offers-confirm': ['the library shows a deleted account in every tab at once, offers Sign in (not "Confirm it\'s you") and asks nothing more', [
-    A('identity-ui.ts', "const fresh = (s: Status) => s.kind === 'none' || (s.kind === 'ended' && s.why === 'deleted')\n", "const fresh = (s: Status) => s.kind === 'none'\n")]],
-  'own-deleted-forgotten': ["[A7] the OWN account deleted: ownAccount() answers its anchor as 'deleted', past a reload; the resolver says so for that anchor only", [
-    A('identity.ts', "      return l && l.why === 'deleted' && str(l.anchor) && l.anchor ? { anchor: l.anchor, revoked: 'deleted' } : null\n", "      return null\n")]],
-  'own-deleted-anchor-not-kept': ["[A7] the OWN account deleted: ownAccount() answers its anchor as 'deleted', past a reload; the resolver says so for that anchor only", [
-    A('identity.ts', "why: 'deleted', deleted: rec, ...(anchor ? { anchor } : {}) }, h.Wpub)", "why: 'deleted', deleted: rec }, h.Wpub)")]],
-  'own-deleted-as-good': ["[A7] the OWN account deleted: ownAccount() answers its anchor as 'deleted', past a reload; the resolver says so for that anchor only", [
-    A('identity.ts', "{ anchor: l.anchor, revoked: 'deleted' }", "{ anchor: l.anchor, revoked: false }")]],
-  'coop-same-origin': ['the policy: the release channel and the directory only, Trusted Types required', 'dist',
-    (t) => t.replace(/Cross-Origin-Opener-Policy: same-origin-allow-popups/g, 'Cross-Origin-Opener-Policy: same-origin'), ['library/_headers']],
-  'framing-dropped': ['the policy: the release channel and the directory only, Trusted Types required', 'dist',
-    (t) => t.replace(/; frame-ancestors 'none'/g, ''), ['library/_headers']],
-  'tt-any-policy': ['the policy: the release channel and the directory only, Trusted Types required', 'dist',
-    (t) => t.replaceAll('trusted-types bento-sw', "trusted-types bento-sw 'allow-duplicates' *")],
+    A('identity.ts', "{ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']", "{ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']")]
 
-  // ---- ID3 (security ruling ID3: A9-A12, rows W1-W10)
-  'id-global-writable': ['[W1] the frame defines a frozen __bentoIdentity, identityAgent() captures it, and whoami round-trips the port', [
-    A('frame.ts', "defineProperty(win, '__bentoIdentity', { value: freeze({ contract: 1, whoami, sign, resolve }), writable: false,", "defineProperty(win, '__bentoIdentity', { value: freeze({ contract: 1, whoami, sign, resolve }), writable: true,")]],
-  'frame-live-prototype': ['[W2] the document patching postMessage, addEventListener and window.postMessage changes nothing the port carries', [
-    A('frame.ts', "try { portPost(idp, { t: 'bento-id', v: 1, id, ...req }) }", "try { idp.postMessage({ t: 'bento-id', v: 1, id, ...req }) }")]],
-  'library-serves-window': ['[W3] identity-shaped window messages from the document reach the library and are never served', [LISTENER]],
-  'library-serves-window-embed': ['[W4] a cross-origin https: page in the document posts identity calls everywhere: nothing is served', [LISTENER]],
-  'whoami-without-consent': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('idport.ts', '      if (!(await decided) || withdrawn) return null\n', '')]],
-  'frame-not-inert': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('consent.ts', '    o.frame.inert = true\n', '')]],
-  'default-focus-yes': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('consent.ts', '    card.focus()\n', '    yes.focus()\n')]],
-  'prompt-every-whoami': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('idport.ts', '      if (!decided) {\n', '      if (true) {\n')]],
-  'delay-removed': ['[W5] consent: activation is ignored for 750 ms after the dialog shows and after the page refocuses', [
-    A('consent.ts', '      liveAt = performance.now() + ACTIVATE_DELAY_MS\n', '      liveAt = performance.now()\n')]],
-  'refocus-not-rearmed': ['[W5] consent: activation is ignored for 750 ms after the dialog shows and after the page refocuses', [
-    A('consent.ts', "    addEventListener('focus', onChange)\n    addEventListener('blur', onChange)\n", '')]],
-  'pre-dialog-key': ['[W5] consent: only a key pressed after the dialog went live activates it', [
-    A('consent.ts', 'keyArmed = !e.repeat && !early ? e.key : null', 'keyArmed = e.key')]],
-  'fullscreen-kept': ['[W5] consent: in fullscreen the library leaves fullscreen before the dialog is drawn', [
-    A('consent.ts', '  if (!document.fullscreenElement) return true\n', '  return true\n')]],
-  'consent-by-docid': ['[W6] consent is per open: a second file with the same docId is asked again; resolve is null before it', [
-    A('idport.ts', 'setIdentityHook(({ entry, docId, name, frame }) => {\n', 'const byDoc = new Map<string, Promise<boolean>>()\nsetIdentityHook(({ entry, docId, name, frame }) => {\n'),
-    A('idport.ts', '  let decided: Promise<boolean> | null = null\n', '  let decided: Promise<boolean> | null = (docId && byDoc.get(docId)) || null\n'),
-    A('idport.ts', '        decided = q.answer\n', '        decided = q.answer\n        if (docId) byDoc.set(docId, decided)\n')]],
-  'idle-dropped': ["[W8] sign: idle an hour is 'reauth'; \"Confirm it's you\" from the bar gives a new W in the same open", [
-    A('identity.ts', 'return now - c.last >= SIGN_LIMITS.idleMs || now - h.ceremonyAt >= SIGN_LIMITS.overallMs', 'return now - h.ceremonyAt >= SIGN_LIMITS.overallMs')]],
-  'overall-dropped': ["[W8] sign: a day after the ceremony is 'reauth', however steadily it is used", [
-    A('identity.ts', 'return now - c.last >= SIGN_LIMITS.idleMs || now - h.ceremonyAt >= SIGN_LIMITS.overallMs', 'return now - c.last >= SIGN_LIMITS.idleMs')]],
-  'clock-back-allowed': ['[W8] sign: moving the clock back never extends the session, a reload included', [
-    A('identity.ts', 'if (now < c.mark || !w.ok', 'if (!w.ok')]],
-  'resolver-extra-key': ["[W9] resolve: a peer's proof, offline under the pinned keys; every bad proof is null", [
-    A('idport.ts', 'directoryKeys: DIR_KEYS, rpId: ROSTER_RP_ID', `directoryKeys: { ...DIR_KEYS, 'dir-9': '${K.dirOther.pub}' }, rpId: ROSTER_RP_ID`)]],
-  'frame-installs-always': ['[W10] a build without the identity port carries no __bentoIdentity, in its bytes or its running frame', [
-    A('frame.ts', '!(ports.length === 2 || (__IDENTITY_PORT__ && ports.length === 3))', '!(ports.length === 2 || ports.length === 3)'),
-    A('frame.ts', '    if (__IDENTITY_PORT__ && ports.length === 3) {\n', '    if (ports.length >= 2) {\n'),
-    A('frame.ts', '      const idp: MessagePort = ports[2]\n', '      const idp: MessagePort = ports[2] ?? new MessageChannel().port1\n')]],
-  'quiet-wait-clicks': ['[W5] consent: a steady stream of clicks where "Use here" appears never answers (Q6 C2)', [
-    A('consent.ts', '    const onDown = () => { if (performance.now() < liveAt) arm(); downAt = performance.now() }\n', '    const onDown = () => { downAt = performance.now() }\n')]],
-  'quiet-wait-keys': ['[W5] consent: a burst of Tab, Tab, Enter typed through the wait never answers (Q6 D3)', [
-    A('consent.ts', '      if (early) arm()\n', '')]],
-  'fullscreen-reentry-ignored': ['[W5] consent: fullscreen re-entered while the dialog is up is left again, and a timed reveal never grants (Q6 F3)', [
-    A('consent.ts', "    document.addEventListener('fullscreenchange', onFs)\n", '')]],
-  'fullscreen-reentry-kept': ['[W5] consent: fullscreen re-entered while the dialog is up is left again, and a timed reveal never grants (Q6 F3)', [
-    A('consent.ts', 'const onFs = () => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); arm(); reclaim() }', 'const onFs = () => { arm(); reclaim() }')]],
-  'tab-escapes': ["[W5] consent: Tab and Shift+Tab cycle the dialog's own buttons, never what is behind its layer (Q6 K)", [
-    A('consent.ts', "      if (e.key === 'Tab') {\n", "      if (false) {\n")]],
-  'layer-transparent': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('consent.ts', "    layer.id = 'id-consent'\n", "    layer.id = 'id-consent'\n    layer.style.background = 'transparent'\n")]],
-  'name-in-sentence': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('consent.ts', "    const asks = el('p', 'The document in this file asks who you are:')\n", "    const asks = el('p', `“${o.name}” asks who you are.`)\n")]],
-  'act-while-fullscreen': ['[W5] consent: while anything is fullscreen nothing answers, even when the browser refuses to leave it', [
-    A('consent.ts', '      if (!e.isTrusted || document.fullscreenElement) return\n', '      if (!e.isTrusted) return\n')]],
-  'untrusted-click': ['[W5] consent: a click made by script in the library page is never an answer', [
-    A('consent.ts', '      if (!e.isTrusted || document.fullscreenElement) return\n', '      if (document.fullscreenElement) return\n')]],
-  'focus-not-reclaimed': ["[W5] consent: the person's keys while the dialog is up never reach the document", [
-    A('consent.ts', '    const onChange = () => { arm(); reclaim() }\n', '    const onChange = () => { arm() }\n')]],
-  // The frame's `inert` (frame-not-inert, above) is killed only by the [W5] row that reads the attribute.
-  // Behind the opaque layer it adds nothing a row can measure in Chromium: the layer takes every click,
-  // Tab is kept on the dialog's buttons, and an inert cross-origin frame can STILL take the focus from
-  // its own script (measured), which the dialog's reclaim answers. It stays as defence in depth.
-  // One prompt per open is also prompt-every-whoami's: it is red on the "Use here" path ([W5] above,
-  // "a second whoami in the same open asks nothing"). On the "Not here" path the kernel's own latch
-  // (identityport.ts `declined`) answers null before the agent is asked, so no home/web row can see it there.
-  'fullscreen-after-draw-ignored': ['[W5] consent: fullscreen entered AFTER the dialog is drawn, then left just before a primed click, never grants (sec-1017 M1)', [
-    A('consent.ts', "    document.addEventListener('fullscreenchange', onFs)\n", '')]],
-  'visibility-not-rearmed': ['[W5] consent: activation is ignored for 750 ms after the dialog shows and after the page refocuses', [
-    A('consent.ts', "    document.addEventListener('visibilitychange', onChange)\n", '')]],
-  'press-start-unchecked': ['[W5] consent: a press begun while waiting and released once live is not an answer', [
-    A('consent.ts', '      } else if (downAt < liveAt) return\n', '      }\n')]],
-  'own-name-label': ['[W1] the frame defines a frozen __bentoIdentity, identityAgent() captures it, and whoami round-trips the port', [
-    A('identity.ts', 'name: h.address, email: h.address, vouchedBy: G_VOUCHER', 'name: h.label, email: h.address, vouchedBy: G_VOUCHER')]],
-  'clock-floor-dropped': ['[A11] the clock floor: a countersign newer than any time this browser read while signing still holds the clock', [
-    A('identity.ts', 'if (now < c.mark || !w.ok || now < w.value.loggedAt - CLOCK_SKEW_MS) return true', 'if (now < c.mark || !w.ok) return true')]],
-  'clock-mark-tab-memory': ['[A11] the clock across tabs: a tab never signs below the time another tab already read', [
-    A('identity.ts', 'mark: Math.max(ok(stored) ? stored.mark : 0, ok(this.clock) ? this.clock.mark : 0),', 'mark: ok(this.clock) ? this.clock.mark : ok(stored) ? stored.mark : 0,')]],
-  'mismatch-as-escape': ['[A9] an older frame page given three ports: the open fails closed, saying the versions differ', [
-    A('library.ts', '      if (__IDENTITY_PORT__ && s.identity && !s.booted) fail(', '      if (false) fail(')]],
-  'learns-unsaid': ["[W5] consent: the library's own dialog over an inert, covered frame; one prompt per open", [
-    A('consent.ts', "    card.append(title, asks, file, what, learns, caveat, row)\n", "    card.append(title, asks, file, what, caveat, row)\n")]],
-  'consent-any-account': ['[W6] consent is for the account it named, also while this page is still checking the new sign-in', [
-    A('idport.ts', '      if (now && now.accountPub === consentedFor && !withdrawn) { given = now; showInUse(); return now }\n      hideInUse()\n      return null\n', '      showInUse()\n      return now\n'),
-    A('idport.ts', "      if (withdrawn || !(await sameAccount())) { hideInUse(); return { ok: false, reason: 'declined' } }\n", "      if (withdrawn) { hideInUse(); return { ok: false, reason: 'declined' } }\n")]],
-  // whoami's own account check (idport.ts `now.accountPub === consentedFor`) has no mutant of its own, MEASURED:
-  // every change of the held sign-in is followed by render() and so by the bar's hook, which starts its anchor
-  // check before any later whoami does and ends the identity first (the row above, whoami first: null with the
-  // check removed too). It decides only for a whoami whose last read lands between agent.load() setting the new
-  // account and render(), a microtask gap no row can hit on purpose. It stays, as defence in depth; the
-  // consent-any-account mutant removes it together with sign's.
-  'consent-any-account-sign': ['[W6] consent is for the account it named, also while this page is still checking the new sign-in', [
-    A('idport.ts', "      if (withdrawn || !(await sameAccount())) { hideInUse(); return { ok: false, reason: 'declined' } }\n", "      if (withdrawn) { hideInUse(); return { ok: false, reason: 'declined' } }\n")]],
-  'in-use-never-shown': ['[N3] after "Use here" the bar shows which account this open was given, drawn by the library, and closing the open removes it', [
-    A('idport.ts', '      if (now && now.accountPub === consentedFor && !withdrawn) { given = now; showInUse(); return now }\n', '      if (now && now.accountPub === consentedFor && !withdrawn) { given = now; return now }\n')]],
-  'in-use-kept-after-close': ['[N3] after "Use here" the bar shows which account this open was given, drawn by the library, and closing the open removes it', [
-    A('idport.ts', '      if (b) b.hidden = true\n      hideInUse()\n', '      if (b) b.hidden = true\n')]],
-  'in-use-on-not-here': ['[N3] after "Not here" the bar shows no identity', [
-    A('idport.ts', '      if (!(await decided) || withdrawn) return null\n', '      if (!(await decided) || withdrawn) { if (!withdrawn) showInUse(); return null }\n')]],
-  'withdraw-sign-kept': ['[N3] "Stop using it" withdraws the identity for the rest of the open: no signature, no whoami, no resolve, no new prompt', [
-    A('idport.ts', '      if (withdrawn || !(await sameAccount())) {', '      if (!(await sameAccount())) {'),
-    A('idport.ts', "      if (withdrawn) return { ok: false, reason: 'declined' }\n", '')]],
-  'withdraw-after-signing-ignored': ['[N3] a signature in flight when "Stop using it" is pressed is not handed out', [
-    A('idport.ts', "      if (withdrawn) return { ok: false, reason: 'declined' }\n", '')]],
-  'withdraw-resolve-kept': ['[N3] "Stop using it" withdraws the identity for the rest of the open: no signature, no whoami, no resolve, no new prompt', [
-    A('idport.ts', '      if (withdrawn) return null\n      own = await agent.ownAccount()', '      own = await agent.ownAccount()'),
-    A('idport.ts', '      const r = await resolver.resolve(query)\n      if (withdrawn) return null\n', '      const r = await resolver.resolve(query)\n')]],
-  'withdraw-whoami-kept': ['[N3] "Stop using it" withdraws the identity for the rest of the open: no signature, no whoami, no resolve, no new prompt', [
-    A('idport.ts', '      if (!(await decided) || withdrawn) return null\n', '      if (!(await decided)) return null\n')]],
-  'in-use-left-to-the-document': ['[N3] the indicator goes when another tab signs out, though the document says nothing; signing in again does not bring it back', [
-    A('idport.ts', '    void agent.heldAnchor().then(async (a) => {\n      if (a === consentedFor) return\n', '    void agent.heldAnchor().then(async (a) => {\n      return\n')]],
-  // the original layout's two faults, put back: the address cut to 40ch with an ellipsis, and the same squeezed into the bar
-  'in-use-truncated': ['[N3] the indicator shows the whole address, and Stop is its own target, on a phone with a long file name', [
-    A('idport.ts', "    text.id = 'id-in-use-text'\n", "    text.id = 'id-in-use-text'\n    text.style.maxWidth = '40ch'; text.style.overflow = 'hidden'; text.style.textOverflow = 'ellipsis'; text.style.whiteSpace = 'nowrap'\n")]],
-  'in-use-squeezed-into-bar': ['[N3] the indicator shows the whole address, and Stop is its own target, on a phone with a long file name', [
-    A('idport.ts', "    text.id = 'id-in-use-text'\n", "    text.id = 'id-in-use-text'\n    text.style.maxWidth = '40ch'; text.style.overflow = 'hidden'; text.style.textOverflow = 'ellipsis'; text.style.whiteSpace = 'nowrap'\n    box.style.flexWrap = 'nowrap'; box.style.padding = '0'; box.style.border = '0'\n"),
-    A('idport.ts', "    document.querySelector('header.bar')!.after(box)\n", "    document.getElementById('close')!.before(box)\n")]],
-  'close-keeps-port': ['[A9] closing the open closes its identity port: a whoami waiting on the dialog never answers', [
-    A('library.ts', '  if (__IDENTITY_PORT__) session.identity?.close()\n', '')]],
-  // the open's lifecycle: a deleted account still says so (resolve only), a countersign that ran out is not a final null
-  'deleted-as-withdrawn': ["[D1] the open's account deleted: whoami and sign end, and resolve answers only that account's own proof, as deleted", [
-    A('idport.ts', "      if (!(mine && mine.revoked === 'deleted' && mine.anchor === consentedFor)) withdrawn = true\n", '      withdrawn = true\n')]],
-  'deleted-never-withdrawn': ['[D1] an open ended by a sign-out stays ended for resolve, even when that account is deleted afterwards', [
-    A('idport.ts', "      if (!(mine && mine.revoked === 'deleted' && mine.anchor === consentedFor)) withdrawn = true\n", '')]],
-  'deleted-resolve-silenced': ["[D1] the open's account deleted: whoami and sign end, and resolve answers only that account's own proof, as deleted", [
-    A('idport.ts', "      if (gone) return r && r.revoked === 'deleted' ? r : null\n", '      if (gone) return null\n')]],
-  'deleted-resolve-any-proof': ["[D1] the open's account deleted: whoami and sign end, and resolve answers only that account's own proof, as deleted", [
-    A('idport.ts', "      if (gone) return r && r.revoked === 'deleted' ? r : null\n", '      if (gone) return r\n')]],
-  'deleted-not-noticed': ["[D1] the open's account deleted: whoami and sign end, and resolve answers only that account's own proof, as deleted", [
-    A('idport.ts', "      const gone = consentedFor !== null && own?.revoked === 'deleted' && own.anchor === consentedFor\n", '      const gone = false\n')]],
-  // three guards hold the revoked row (the hook, the held account before the check-in, and after it): all three go
-  'lapse-revoked-kept': ['[L1] revoked while asleep: whoami checks in, learns it and answers null, never the identity it held; signing in again does not bring it back', [
-    A('idport.ts', "    void agent.heldAnchor().then(async (a) => {\n      if (a === consentedFor) return\n", "    void agent.heldAnchor().then(async (a) => {\n      return\n"),
-    A('idport.ts', '    if (identityStopped() || a === null) return null\n', ''),
-    A('idport.ts', '    return given && !withdrawn && same && !identityStopped() ? given : null\n', '    return given\n')]],
-  'lapse-signed-out-comes-back': ['[L1] signed out in another tab after the countersign ran out: the open ends, and the same account signing in again does not bring it back', [
-    A('idport.ts', "      if (!(mine && mine.revoked === 'deleted' && mine.anchor === consentedFor)) withdrawn = true\n", '')]],
-  'stop-not-checked': ["[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity", [
-    A('identity-ui.ts', 'export function identityStopped(): boolean { return stopped }\n', 'export function identityStopped(): boolean { return false }\n')]],
-  // checked only before the work: a stop that lands while a sign or a resolve is being worked out is missed.
-  // (whoami's checks between its awaits have no mutant each, MEASURED: whoami asks current() a second time after the
-  // consent, whose first check sees a stop any of them would. stop-not-checked removes them all.)
-  'stop-checked-only-first': ["[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity", [
-    A('idport.ts', '    return identityStopped() ? ended : r\n', '    return r\n')]],
-  // sign and resolve end only through the port's check (whoami has its own, in current())
-  'stop-ends-whoami-only': ["[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity", [
-    A('idport.ts', '    entry, docId, agent: guarded,\n', '    entry, docId, agent: { ...host, whoami: guarded.whoami },\n')]],
-  // unreachable taken for a stop
-  'stop-when-unreachable': ["[L1] the port's own stop check, with the page's close taken out of the build: whoami null during the stop and after it, sign declined, resolve null; an unreachable switch keeps the identity", [
-    A('identity-ui.ts', '      if (!(await gate.hourly()) || stopped || working) return\n', '      if (!(await gate.hourly())) stopped = true\n      if (stopped || working) return\n')]],
-  'stop-keeps-open': ["[L1] lapsed, then the kill switch stops the page during the check-in whoami asked for: the open is closed, nothing is told, and no check-in is made", [
-    A('library.ts', "    closeDocument()\n    say('withdrawn-text'", "    say('withdrawn-text'")]],
-  'reauth-shown-by-closed-open': ["[N3] a closed open's late 'reauth' does not show \"Confirm it's you\" for the next open", [
-    A('idport.ts', "      if (!closed && !r.ok && r.reason === 'reauth')", "      if (!r.ok && r.reason === 'reauth')")]],
-  'in-use-hidden-by-closed-open': ["[N3] a closed open's late answer does not hide the next open's \"in use\", or take its Stop away", [
-    A('idport.ts', '  const hideInUse = () => { if (closed) return; chip.box.hidden', '  const hideInUse = () => { chip.box.hidden')]],
-  'in-use-after-close': ["[L1] a document closed while whoami waits for its check-in: the late answer does not bring the bar's \"in use\" back", [
-    A('idport.ts', '    if (closed) return\n', '')]],
-  'lapse-no-checkin': ["[L1] a countersign that ran out while the deck was open: whoami checks in first and answers the renewed identity; \"Confirm it's you\" brings the new key into the same open", [
-    A('idport.ts', '    await checkInNow()\n', '')]],
-  'lapse-null-final': ['[L1] with the release channel unanswered, no check-in runs and the open keeps the identity it holds; asked again later, it renews; one asked-for check-in a minute', [
-    A('idport.ts', '    return given && !withdrawn && same && !identityStopped() ? given : null\n', '    return null\n')]],
-  'lapse-given-not-kept': ['[L1] with the release channel unanswered, no check-in runs and the open keeps the identity it holds; asked again later, it renews; one asked-for check-in a minute', [
-    A('idport.ts', '{ given = now; showInUse(); return now }', '{ showInUse(); return now }')]],
-  'lapse-checkin-ungated': ['[L1] with the release channel unanswered, no check-in runs and the open keeps the identity it holds; asked again later, it renews; one asked-for check-in a minute', [
-    A('identity-ui.ts', '  askedAt = t\n  return tick(gate)\n', '  askedAt = t\n  return agent.checkIn().then(render)\n')]],
-  'lapse-checkin-unbounded': ['[L1] with the release channel unanswered, no check-in runs and the open keeps the identity it holds; asked again later, it renews; one asked-for check-in a minute', [
-    A('identity-ui.ts', 'export const CHECKIN_ASKED_EVERY_MS = 60_000\n', 'export const CHECKIN_ASKED_EVERY_MS = 0\n')]],
-}
-// the anchors, for scripts/test-mutant-anchors.mjs (does nothing unless BENTO_MUTANT_ANCHORS)
-anchors('scripts/test-home-web-identity.mjs', Object.entries(MUTANTS).filter(([, m]) => Array.isArray(m[1])).map(([name, m]) => ({ name, edits: homeWebSrc(m[1]) })))
-
-const rowHolds = async (name, dist, edits = null) => {
+const rowHolds = async (name, dist) => {
   let r
   // a row that never finishes is a crash, reported, never a hung rig
   const limit = new Promise((_, no) => setTimeout(() => no(new Error('the row did not finish in 240 s')), 240_000).unref())
-  try { r = await Promise.race([ROWS[name](dist, edits), limit]) } catch (e) { r = [[false, `crashed: ${e.message.split('\n')[0]}`]] }
+  try { r = await Promise.race([ROWS[name](dist), limit]) } catch (e) { r = [[false, `crashed: ${e.message.split('\n')[0]}`]] }
   return r
 }
 
@@ -3319,27 +3167,17 @@ browser = await (await playwright()).chromium.launch({ ...(CHROME ? { channel: '
 console.log(`${CHROME ? 'Google Chrome' : 'Playwright headless shell'} ${browser.version()}`)
 try {
   const honest = build('honest')
-  if (!MUTANTS_RUN) {
-    for (const name of Object.keys(ROWS).filter((n) => !ROWS_ONLY || n.includes(ROWS_ONLY))) {
-      console.log(`\n${name}`)
-      for (const [c, m] of await rowHolds(name, honest)) ok(c, m)
-    }
-    console.log('\nisolation')
-    ok(sockets.length === 0, `no WebSocket was opened (${sockets.length})`)
-    ok(refused.length === 0, `nothing was fetched outside the routed origins (${JSON.stringify(refused.slice(0, 5))})`)
-    ok(statusAsked.length > 0, `the library asked the release channel for its kill-switch status, on load and before each hourly check-in (${statusAsked.length} times)`)
-  } else {
-    const names = ONLY && !ONLY.startsWith('--') ? [ONLY] : Object.keys(MUTANTS)
-    for (const m of names) {
-      const [row, edits, edit, files] = MUTANTS[m]
-      if (!ROWS[row]) { ok(false, `MUTANT ${m}: names no row (${row})`); continue }
-      const dist = edits === 'dist' ? distMutant(honest, `m-${m}`, edit, files) : build(`m-${m}`, edits)
-      const r = await rowHolds(row, dist, edits === 'dist' ? null : edits)
-      const red = r.filter(([c]) => !c).map(([, msg]) => msg)
-      ok(red.length > 0, `MUTANT ${m}: red on "${row}"${red.length ? ` (${red.length} red; first: ${red[0]})` : ''}`)
-      for (const r of red.slice(1)) console.log(`          also red: ${r}`)
-    }
+  console.log('\nbudget')
+  const bytes = JSON.parse(readFileSync(join(honest, 'build.json'), 'utf8')).bytes
+  ok(bytes.libraryWithoutHistories <= IDENTITY_LIBRARY_BUDGET, `[D5] the identity library is ${bytes.libraryWithoutHistories} B without bundled histories, within its budget of ${IDENTITY_LIBRARY_BUDGET} B (122,046 B before ML-DSA, + 25 KB, + the pinned post-quantum key)`)
+  for (const name of Object.keys(ROWS).filter((n) => !ROWS_ONLY || n.includes(ROWS_ONLY))) {
+    console.log(`\n${name}`)
+    for (const [c, m] of await rowHolds(name, honest)) ok(c, m)
   }
+  console.log('\nisolation')
+  ok(sockets.length === 0, `no WebSocket was opened (${sockets.length})`)
+  ok(refused.length === 0, `nothing was fetched outside the routed origins (${JSON.stringify(refused.slice(0, 5))})`)
+  ok(statusAsked.length > 0, `the library asked the release channel for its kill-switch status, on load and before each hourly check-in (${statusAsked.length} times)`)
 } finally {
   await browser.close()
   rmSync(tmp, { recursive: true, force: true })

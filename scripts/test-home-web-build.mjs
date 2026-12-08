@@ -8,8 +8,8 @@
  *   PLAYWRIGHT_MODULE=… CHROME_PATH=… node scripts/test-home-web-build.mjs
  *
  * 1. home/web/build.mjs without --dev refuses every development seam: no
- *    --history (the frozen fixture fallback), --key (a test key),
- *    BENTO_HOME_WEB_MUTANT, and a history the library would refuse (wrong key,
+ *    --history (the frozen fixture fallback), --key (a test key), and a
+ *    history the library would refuse (wrong key,
  *    tampered, a second one for the same app), and a --directory-keys file.
  *    The bento/id agent (--identity) builds in production ONLY with the
  *    kernel's pinned directory keys (kernel/src/directory-keys.ts) and only
@@ -23,7 +23,7 @@
  * 2. scripts/release.mjs --home-web refuses before building anything: without
  *    --frame-origin, with home/web output inside the site (a child named
  *    `..hw` included), with a signing key that is not the release key unless
- *    --home-web-dev, with BENTO_HOME_WEB_MUTANT set, and without esbuild. Once
+ *    --home-web-dev, and without esbuild. Once
  *    the site is seeded, and still before anything is signed, it refuses a
  *    published app with no history and a published history the build would
  *    refuse. Each such run signs nothing and leaves no earlier home/web build
@@ -74,7 +74,7 @@ let n = 0
 function build(extra, env = {}) {
   const out = path.join(work, `build-${++n}`)
   const r = spawnSync(process.execPath, [path.join(ROOT, 'home/web/build.mjs'), '--out', out, '--frame-origin', FRAME, ...extra],
-    { encoding: 'utf8', env: { ...process.env, BENTO_HOME_WEB_MUTANT: '', ...env } })
+    { encoding: 'utf8', env: { ...process.env, ...env } })
   const info = fs.existsSync(path.join(out, 'build.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'build.json'), 'utf8')) : null
   const library = fs.existsSync(path.join(out, 'library/index.html')) ? fs.readFileSync(path.join(out, 'library/index.html'), 'utf8') : ''
   return { status: r.status, err: r.stderr, out, wrote: fs.existsSync(out), info, library }
@@ -83,15 +83,13 @@ const refusal = (r, pattern, msg) => ok(r.status !== 0 && !r.wrote && pattern.te
 
 section('home/web/build.mjs: a production build')
 const good = build(['--history', REAL_HISTORY])
-ok(good.status === 0 && good.info?.dev === false && good.info?.testKey === false && good.info?.mutant === null,
+ok(good.status === 0 && good.info?.dev === false && good.info?.testKey === false,
   `positive control: the release build (published history, release key, no --dev) succeeds (exit ${good.status}) and records dev:false, testKey:false`)
 ok(good.info?.histories?.length === 1 && good.library.includes(realHistory.sig),
   'positive control: the library page carries exactly the history it was given')
 refusal(build([]), /--history/, 'no --history: refused, not warned (no frozen-fixture fallback without --dev)')
 refusal(build(['--history', REAL_HISTORY, '--key', TEST_KEY]), /--key/, '--key (a test key): refused without --dev')
 refusal(build(['--history', TEST_HISTORY, '--key', TEST_KEY]), /--key/, '--key with a history that key signed: still refused without --dev')
-refusal(build(['--history', REAL_HISTORY], { BENTO_HOME_WEB_MUTANT: JSON.stringify({ file: 'verify.ts', from: 'x', to: 'y' }) }), /MUTANT/,
-  'BENTO_HOME_WEB_MUTANT set: refused without --dev')
 refusal(build(['--history', TEST_HISTORY]), /would refuse this history/, 'a history signed by another key than the release key: refused')
 refusal(build(['--history', TAMPERED_HISTORY]), /would refuse this history/, 'a history whose payload was changed after signing: refused')
 refusal(build(['--history', REAL_HISTORY, '--history', REAL_HISTORY]), /one per app/, 'two histories for the same app: refused')
@@ -111,8 +109,6 @@ if (!kernelPins) {
 // every development seam, with --identity added: still refused, nothing written
 refusal(build(['--identity']), /--history/, '--identity, no --history: refused')
 refusal(build(['--history', REAL_HISTORY, '--identity', '--key', TEST_KEY]), /--key/, '--identity, --key (a test key): refused without --dev')
-refusal(build(['--history', REAL_HISTORY, '--identity'], { BENTO_HOME_WEB_MUTANT: JSON.stringify({ file: 'verify.ts', from: 'x', to: 'y' }) }), /MUTANT/,
-  '--identity, BENTO_HOME_WEB_MUTANT set: refused without --dev')
 
 section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whose kernel pins directory keys')
 {
@@ -120,8 +116,10 @@ section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whos
   // (two kids, as the real one will carry dir-1 and dir-2). Only the copy has it.
   const copy = path.join(work, 'pinned-tree')
   for (const d of ['home/web', 'home/webext/src', 'kernel/src', 'scripts/lib']) {
-    fs.cpSync(path.join(ROOT, d), path.join(copy, d), { recursive: true, filter: (s) => !s.includes('node_modules') && !/[/\\](dist|\.mutant-src-|\.identity-node-)/.test(s.slice(path.join(ROOT, d).length)) })
+    fs.cpSync(path.join(ROOT, d), path.join(copy, d), { recursive: true, filter: (s) => !s.includes('node_modules') && !/[/\\](dist|\.identity-node-|\.fixture-web-)/.test(s.slice(path.join(ROOT, d).length)) })
   }
+  // the identity port bundles the ML-DSA verifier home/web/package.json pins: the copy reads the tree's install
+  if (fs.existsSync(path.join(ROOT, 'home/web/node_modules'))) fs.symlinkSync(path.join(ROOT, 'home/web/node_modules'), path.join(copy, 'home/web/node_modules'))
   const pub = async () => Buffer.from(await webcrypto.subtle.exportKey('raw', (await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])).publicKey)).toString('base64url')
   const PINS = { 'dir-1': await pub(), 'dir-2': await pub() }
   const pinsFile = path.join(copy, 'kernel/src/directory-keys.ts')
@@ -131,7 +129,7 @@ section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whos
   const pbuild = (extra, env = {}) => {
     const out = path.join(work, `pbuild-${++n}`)
     const r = spawnSync(process.execPath, [path.join(copy, 'home/web/build.mjs'), '--out', out, '--frame-origin', FRAME, ...extra],
-      { encoding: 'utf8', env: { ...process.env, BENTO_HOME_WEB_MUTANT: '', ESBUILD: ESB, ...env } })
+      { encoding: 'utf8', env: { ...process.env, ESBUILD: ESB, ...env } })
     const info = fs.existsSync(path.join(out, 'build.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'build.json'), 'utf8')) : null
     const read = (f) => fs.existsSync(path.join(out, f)) ? fs.readFileSync(path.join(out, f), 'utf8') : ''
     return { status: r.status, err: r.stderr, out, wrote: fs.existsSync(out), info, library: read('library/index.html'), headers: read('library/_headers') }
@@ -147,7 +145,7 @@ section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whos
     'connect-src is exactly the release channel and the directory, in the meta policy and the header')
   ok(/frame-ancestors 'none'/.test(p.headers) && /Cross-Origin-Opener-Policy: same-origin-allow-popups/.test(p.headers) && /require-trusted-types-for 'script'; trusted-types bento-sw/.test(p.headers),
     "frame-ancestors 'none', COOP same-origin-allow-popups, Trusted Types required with the one policy")
-  ok(p.library.includes('https://signin.id.bento.page') && !p.library.includes('BENTO_HOME_WEB_MUTANT'), 'the agent opens the sign-in host at its one origin')
+  ok(p.library.includes('https://signin.id.bento.page'), 'the agent opens the sign-in host at its one origin')
   // bento/id's hosting rules for bento/home, offline over this build (scripts/check-home-web-hosting.mjs),
   // and each rule red on a copy of the build that breaks it
   {
@@ -182,8 +180,6 @@ section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whos
     'production --identity with --directory-keys, even where the kernel pins keys: refused')
   refusal(pbuild(['--history', REAL_HISTORY, '--identity', '--key', TEST_KEY]), /--key/, 'production --identity with --key, where the kernel pins keys: refused')
   refusal(pbuild(['--identity']), /--history/, 'production --identity without --history, where the kernel pins keys: refused')
-  refusal(pbuild(['--history', REAL_HISTORY, '--identity'], { BENTO_HOME_WEB_MUTANT: JSON.stringify({ file: 'verify.ts', from: 'x', to: 'y' }) }), /MUTANT/,
-    'production --identity with BENTO_HOME_WEB_MUTANT, where the kernel pins keys: refused')
   // The identity PORT build (--dev --identity --directory-keys) pins TEST keys only: a key file naming a
   // production kid, or a production key under any kid, is refused; and so is a production module that is
   // there but cannot be read (it is never taken for "no production keys": that would let any file through).
@@ -198,6 +194,31 @@ section('home/web/build.mjs: a production IDENTITY build, in a scratch copy whos
     refusal(portBuild({ 'test-9': other }), /the production key module cannot be read/, 'identity-port build: a malformed production key module is refused, never read as "none"')
     writePins('export const DIRECTORY_KEYS = {\n')
     refusal(portBuild({ 'test-9': other }), /the production key module cannot be read/, 'identity-port build: a production key module that does not parse is refused')
+    writePins(`export const DIRECTORY_KEYS: Readonly<Record<string, string>> = Object.freeze(${JSON.stringify(PINS)})\n`)
+  }
+  // the post-quantum pins: the kernel's DIRECTORY_PQ_KEYS in production; a port build's TEST file only beside its test P-256 keys
+  {
+    const mldsa = async () => Buffer.from(await webcrypto.subtle.exportKey('raw-public', (await webcrypto.subtle.generateKey({ name: 'ML-DSA-65' }, true, ['sign', 'verify'])).publicKey)).toString('base64url')
+    const PQPINS = { 'pq-1': { alg: 'ML-DSA-65', pub: await mldsa() } }
+    const withPq = (pq) => writePins(`export const DIRECTORY_KEYS: Readonly<Record<string, string>> = Object.freeze(${JSON.stringify(PINS)})\nexport const DIRECTORY_PQ_KEYS = ${JSON.stringify(pq)}\n`)
+    const prodNoPq = pbuild(['--history', REAL_HISTORY, '--identity'])
+    ok(prodNoPq.status === 0 && JSON.stringify(prodNoPq.info?.directoryPqKids) === '[]', `production, no DIRECTORY_PQ_KEYS export: builds, pinning no post-quantum key (${JSON.stringify(prodNoPq.info?.directoryPqKids)})`)
+    withPq(PQPINS)
+    const prodPq = pbuild(['--history', REAL_HISTORY, '--identity'])
+    ok(prodPq.status === 0 && JSON.stringify(prodPq.info?.directoryPqKids) === '["pq-1"]', `production: the kernel's DIRECTORY_PQ_KEYS are the build's post-quantum pins (${JSON.stringify(prodPq.info?.directoryPqKids)})`)
+    withPq({ 'pq-1': { alg: 'ML-DSA-65' } })
+    refusal(pbuild(['--history', REAL_HISTORY, '--identity']), /DIRECTORY_PQ_KEYS is not/, 'production: a malformed DIRECTORY_PQ_KEYS is refused')
+    withPq(PQPINS)
+    const other = await pub(), otherPq = await mldsa()
+    const pqPort = (pq) => pbuild(['--dev', '--history', REAL_HISTORY, '--identity', '--directory-keys', W(`port-keys-${++n}.json`, JSON.stringify({ 'test-9': other })), '--directory-pq-keys', W(`pq-keys-${++n}.json`, JSON.stringify(pq))])
+    refusal(pqPort({ 'pq-1': { alg: 'ML-DSA-65', pub: otherPq } }), /pq-1 is a production post-quantum key/, 'port build: a test post-quantum file reusing a production kid is refused')
+    refusal(pqPort({ 'pq-9': PQPINS['pq-1'] }), /pq-9 is a production post-quantum key/, 'port build: a production post-quantum key under another kid is refused')
+    const okPq = pqPort({ 'pq-9': { alg: 'ML-DSA-65', pub: otherPq } })
+    ok(okPq.status === 0 && okPq.info?.identityPort === true && JSON.stringify(okPq.info?.directoryPqKids) === '["pq-9"]' && okPq.library?.includes(otherPq),
+      `control: disjoint test post-quantum keys build the port, pinned into the library its resolver runs in (exit ${okPq.status})`)
+    refusal(pqPort({ 'pq-9': { alg: 'ML-DSA-65' } }), /is not \{"<kid>": \{alg, pub\}\}/, 'port build: a malformed test post-quantum file is refused')
+    refusal(pbuild(['--history', REAL_HISTORY, '--identity', '--directory-pq-keys', W(`pq-keys-${++n}.json`, JSON.stringify({ 'pq-9': { alg: 'ML-DSA-65', pub: otherPq } }))]), /--directory-pq-keys/, 'production: --directory-pq-keys is refused')
+    refusal(pbuild(['--dev', '--history', REAL_HISTORY, '--identity', '--directory-pq-keys', W(`pq-keys-${++n}.json`, JSON.stringify({ 'pq-9': { alg: 'ML-DSA-65', pub: otherPq } }))]), /needs --identity --directory-keys/, '--dev --identity --directory-pq-keys without a test P-256 key file: refused')
     writePins(`export const DIRECTORY_KEYS: Readonly<Record<string, string>> = Object.freeze(${JSON.stringify(PINS)})\n`)
   }
   // absent fields: a module that exports nothing, an empty set, no module
@@ -239,7 +260,7 @@ const LOOKS_LIKE_RELEASE = keyFile('release-public-only.json', releasePublicKey(
 function release(extra, outName, { published = null, env = {} } = {}) {
   const site = path.join(work, outName)
   const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release.mjs'), '--app', 'slides', '--no-build', '--out', site, '--allow-missing-published', ...extra],
-    { encoding: 'utf8', env: { ...process.env, BENTO_HOME_WEB_MUTANT: '', BENTO_SITE_DIR: published ?? path.join(work, 'no-such-published-tree'), ...env } })
+    { encoding: 'utf8', env: { ...process.env, BENTO_SITE_DIR: published ?? path.join(work, 'no-such-published-tree'), ...env } })
   return { ...r, site, touched: fs.existsSync(site) }
 }
 /** What a release signs: if none of these exist, nothing was signed. */
@@ -365,8 +386,6 @@ for (const [name, published, env, pattern, msg, extraArgs = []] of [
     'a published app (spaces) with a manifest and no history'],
   ['seed-bad-history', { 'releases/spaces/manifest.json': '{}', 'releases/spaces/history.json': JSON.stringify(realHistory) }, {}, /published history would be refused/,
     'a published history the build would refuse (not signed by the build\'s key)'],
-  ['mutant-env', null, { BENTO_HOME_WEB_MUTANT: JSON.stringify({ file: 'verify.ts', from: 'x', to: 'y' }) }, /BENTO_HOME_WEB_MUTANT/,
-    'BENTO_HOME_WEB_MUTANT in the environment (even for a development build)'],
   ['no-esbuild', null, { ESBUILD: path.join(work, 'no-such-esbuild') }, /esbuild/, 'esbuild missing'],
   ...(fs.existsSync(path.join(ROOT, 'kernel/src/directory-keys.ts')) ? [] : [['identity-unpinned', null, {}, /--home-web-identity: no pinned directory keys/,
     '--home-web-identity while the kernel pins no directory keys', ['--home-web-identity']]]),
@@ -383,10 +402,10 @@ for (const [name, published, env, pattern, msg, extraArgs = []] of [
   const out = path.join(work, 'check-only')
   const hist = W('spaces-history.json', SPACES_HISTORY)
   const r = spawnSync(process.execPath, [path.join(ROOT, 'home/web/build.mjs'), '--check', '--out', out, '--frame-origin', FRAME, '--dev', '--key', W('throwaway-pub.json', JSON.stringify(JSON.parse(fs.readFileSync(THROWAWAY, 'utf8')).public)), '--history', hist],
-    { encoding: 'utf8', env: { ...process.env, BENTO_HOME_WEB_MUTANT: '' } })
+    { encoding: 'utf8', env: process.env })
   ok(r.status === 0 && !fs.existsSync(out), `positive control: build.mjs --check takes a history its key signed, and writes nothing (exit ${r.status})`)
   const bad = spawnSync(process.execPath, [path.join(ROOT, 'home/web/build.mjs'), '--check', '--out', out, '--frame-origin', FRAME, '--history', hist],
-    { encoding: 'utf8', env: { ...process.env, BENTO_HOME_WEB_MUTANT: '' } })
+    { encoding: 'utf8', env: process.env })
   ok(bad.status !== 0 && /would refuse this history/.test(bad.stderr) && !fs.existsSync(out), '--check refuses the same history under the release key, and writes nothing')
 }
 
@@ -414,8 +433,7 @@ section('which histories: every published app')
 
 // --- 3. a rehearsal release with --home-web ------------------------------------------
 section('release.mjs --home-web --home-web-dev: a rehearsal (throwaway key)')
-if (process.env.BENTO_HWB_NO_REHEARSAL) console.log('  note  rehearsal not run: this is a mutant copy (test-home-web-build-mutants.mjs); the plain rig runs it')
-else {
+{
   const shell = path.join(ROOT, `slides/dist-single/${APPS.slides.shell}`)
   if (!fs.existsSync(shell)) { console.error(`no built slides shell at ${shell}: cd slides && npm run build:single`); process.exit(1) }
   const hw = staleOut('rehearsal.home-web')

@@ -10,7 +10,7 @@
 // Real MessageChannels (structured clone), real signatures: the chains and
 // device certificates are built here with the deterministic test keys of
 // scripts/lib/roster-build.ts, so nothing in a row is a stub of a verifier.
-// Rows carry a tag the mutant rig (test-identityport-mutants.ts) aims at:
+// Rows carry a tag:
 //   [K1 wire]       closed ops, exact keys, symbol keys and non-plain protos
 //                   refused, ids only go up, drops counted, close at maxDrops,
 //                   rate and in-flight caps, no origin read, no window posted
@@ -37,10 +37,34 @@
 //   [A7 own]        own-account status for the own anchor only; the peer path
 //                   makes no network request and lapses with the watt.
 //   [tofu]          firstSeen and changed are per open
+//   [PQ absent]     a proof without `pq` is judged as before, returned as given
+//   [PQ unknown]    with no post-quantum pin, well-formed seals of any
+//                   algorithm: accepted, ignored, never rescue a proof that
+//                   fails on its P-256 half
+//   [PQ malformed]  a present but malformed `pq` refuses the proof
+//   [PQ duplicate]  one seal per algorithm, key and kind
+//   [PQ size]       per-seal bounds, at most PQ_MAX_SEALS, counted in the cap
+//   [PQ pins]       the post-quantum pin set's shape; a pin of an algorithm
+//                   this code does not verify requires nothing
+//   [PQ seals]      a pinned ML-DSA-65 key REQUIRES both seals under one
+//                   pinned kid, over exactly this chain and this watt., with
+//                   the context, really signed (pqseal.ts); the P-256 half is
+//                   still required; a proof failing it never touches the
+//                   longest chain; the directory's own sealer agrees
+//   [PQ verifier]   native WebCrypto when SubtleCrypto.supports says so, else
+//                   the host's injected verifier; neither fails closed
+//   [PQ 1.3.1]      the bento/slides 1.3.1 kernel (git archive of the release
+//                   commit; missing is a FAIL) agrees on every proof without
+//                   `pq`, and its sessions carry one with seals unchanged
 
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { collect, collectControl } from './lib/port-collect.ts'
+// @ts-ignore: a .mjs helper
+import { shallowFetch } from './lib/ci-fetch.mjs'
 import { sha256b64u, signStatement } from '../kernel/src/statements.ts'
 import { buildDeviceCert, buildWatt, buildInc, type CertKind } from '../kernel/src/devices.ts'
 import { ADDRESS, CONSENT_RP, DIRECTORY_KEYS, H, K, NOW, RP, ORIGIN, T, assertion, chainOf, cosign, ecdsa, nonce, pubOf, type Spec, type Link } from './lib/roster-build.ts'
@@ -413,19 +437,21 @@ function open(o: Record<string, unknown> = {}) {
   const s = P.serveIdentity(ch.port1, { entry: (o.entry as string) ?? 'entry-1', docId: o.docId === undefined ? 'doc-1' : o.docId as string | null, agent: host, limits: o.limits as never, now: o.now as never })
   return { s, port: ch.port2 as Port, calls, close: () => { s.close(); ch.port2.close() } }
 }
-async function raw(port: Port, msgs: unknown[], ms = 40): Promise<Array<Record<string, unknown>>> {
-  const got: Array<Record<string, unknown>> = []
-  const fn = (e: MessageEvent) => got.push(e.data)
-  port.addEventListener('message', fn); port.start()
-  for (const m of msgs) port.postMessage(m)
-  await sleep(ms)
-  port.removeEventListener('message', fn)
-  return got
-}
+/** Post on the document's end and collect what comes back: stops once every message is answered, else listens the whole `ms` (scripts/lib/port-collect.ts). */
+const raw = (port: Port, msgs: unknown[], ms = 40) => collect<Record<string, unknown>>(port, msgs, ms)
 const M = (id: number, op: string, x: Record<string, unknown> = {}) => ({ t: 'bento-id', v: 1, id, op, ...x })
 const identity = { name: ADDRESS, email: ADDRESS, vouchedBy: 'id.bento.page', accountPub: await anchorOf(base), devicePub: W.pub, proof: await proofOf(base) }
 const resolved = { name: ADDRESS, email: ADDRESS, vouchedBy: 'id.bento.page', accountPub: await anchorOf(base), firstSeen: NOW, changed: false, tier: 'passkey', accountSince: T, fields: 'g1' }
 const goodPayload = 'prove.' + 'A'.repeat(22) + '.w' + 'a'.repeat(20)
+
+section('[collect]', 'the rig\'s listening window: it stops early only when every message is answered')
+{
+  const c = await collectControl((id) => M(id, 'whoami'), (m) => ({ t: 'bento-id', v: 1, id: (m as { id: number }).id, identity: null }), 400)
+  ok(c.late.got === 1, `a reply arriving late, inside the window, is collected: an "expects nothing" row would go red on it (${c.late.got} collected)`)
+  ok(c.partial.got === 2, `one message answered at once and one late: both collected, no stop while one is unanswered (${c.partial.got})`)
+  ok(c.prompt.got === 2 && c.prompt.took < 200, `every message answered at once: collected without waiting out the window (${c.prompt.got} in ${c.prompt.took.toFixed(1)} ms)`)
+  ok(c.stray.got === 2, `a reply to an id never sent does not end the wait: the late answer is still collected (${c.stray.got})`)
+}
 
 section('[K1 wire]', 'the schema: closed ops, exact keys, plain objects, ids that only go up')
 {
@@ -663,6 +689,430 @@ section('[R1b resolve]', 'end to end: the port serving the real resolver')
   ok(r[1]?.identity === null && r[2]?.identity === null, 'another pub, and no proof: null')
   ok(rv.stats.nulls['no-proof'] === 1 && rv.stats.nulls.pub === 1, `misses counted (${JSON.stringify(rv.stats.nulls)})`)
   h.close()
+}
+
+// ======================================================================================
+// The reserved post-quantum field (identity.ts PqSeal, identityport.ts parseProof):
+// room for a second, post-quantum signature later. Today a well-formed `pq` is
+// accepted and ignored, a malformed one refuses the proof, and nothing about a
+// proof without one changes.
+const sigOf = (bytes: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString('base64url')
+const ML_DSA_65_SIG = 3309, ML_DSA_65_PUB = 1952
+const seal = (o: Record<string, unknown> = {}) => ({ alg: 'ML-DSA-65', kid: 'pq-1', text: 'pqc.v1.2.' + 'A'.repeat(43) + '.pq-1', sig: sigOf(ML_DSA_65_SIG), ...o })
+const wseal = (o: Record<string, unknown> = {}) => seal({ text: 'pqw.v1.' + 'B'.repeat(43) + '.pq-1', ...o })
+const withPq = (proof: unknown, pq: unknown) => ({ ...(clone(proof) as Record<string, unknown>), pq })
+const answer = async (q: unknown, o: Record<string, unknown> = {}) => JSON.stringify(await resolver(o).resolve(q))
+const parsed = (p: unknown) => { const r = P.parseProof(p); return r === null ? 'null' : r === 'cap' ? 'cap' : 'proof' }
+
+section('[PQ absent]', 'a proof without `pq` is judged exactly as before')
+{
+  clock = NOW
+  const good = await proofOf(base)
+  const r = P.parseProof(good)
+  ok(r === good, 'parseProof returns the proof it was given (no copy, nothing added)')
+  ok(!('pq' in good) && JSON.stringify(r) === JSON.stringify(good), 'no pq key appears, and its JSON (what idh hashes) is byte for byte the same')
+  const a = await answer({ pub: W.pub, proof: clone(good) })
+  ok(JSON.parse(a)?.fields === 'g1', 'positive control: it resolves')
+  const own = withPq(good, undefined)
+  ok(Object.hasOwn(own, 'pq') && P.parseProof(own) === null, 'a pq key that is present but undefined is not absence: not a proof')
+  ok(P.parseIdentityRequest(M(1, 'resolve', { pub: W.pub, proof: good }), 0) !== 'proof', 'the port takes a proof without pq')
+  const c = P.checkPublic(identity)
+  ok(c.identity?.proof === identity.proof && !('pq' in (c.identity?.proof ?? {})), 'whoami carries a proof without pq as it is')
+}
+
+section('[PQ unknown]', 'well-formed seals, under algorithms nothing here knows, are accepted and ignored')
+{
+  clock = NOW
+  const good = await proofOf(base)
+  const plain = await answer({ pub: W.pub, proof: clone(good) })
+  const pqs: Array<[string, unknown[]]> = [
+    ['ML-DSA-65 chain and device seals', [seal(), wseal()]],
+    ['an algorithm no one has heard of', [seal({ alg: 'XQ-DSA-9000' }), wseal({ alg: 'x.y_z-1' })]],
+    ['ML-DSA-87 and SLH-DSA beside ML-DSA-65', [seal(), seal({ alg: 'ML-DSA-87', sig: sigOf(4627) }), seal({ alg: 'SLH-DSA-SHA2-128s', kid: 'pq-2', sig: sigOf(7856) })]],
+    ['a seal of a kind not yet named', [seal({ text: 'zz9.anything:at~all' })]],
+  ]
+  for (const [what, pq] of pqs) {
+    const p = withPq(good, pq)
+    ok(P.parseProof(p) === p, `${what}: parsed, returned as given`)
+    ok(await answer({ pub: W.pub, proof: p }) === plain, `${what}: the same answer as the proof without it`)
+  }
+  // the seals are never read: a seal that cannot be valid does not change the answer either way
+  ok(await answer({ pub: W.pub, proof: withPq(good, [seal({ sig: 'A' })]) }) === plain, 'a seal whose signature cannot be right: the same answer (nothing checks it yet)')
+  // a well-formed pq never rescues a proof that fails on its P-256 half
+  const tampered = withPq(good, [seal(), wseal()]) as { device: Record<string, string> }; tampered.device.cert = tampered.device.cert.replace('wdev.', 'wdev.x')
+  const z = resolver()
+  ok(await z.resolve({ pub: W.pub, proof: tampered }) === null && z.stats.nulls.device === 1, 'a tampered certificate with seals: null (device)')
+  ok(await answer({ pub: W.pub, proof: withPq(await proofOf(badRip), [seal(), wseal()]) }) === 'null', 'a rip. by an unpinned key with seals: null')
+  ok(await answer({ pub: W.pub, proof: withPq(await proofOf(base, { kid: 'dir-9', wattBy: 'dirOther' }), [seal({ kid: 'dir-9' }), wseal({ kid: 'dir-9' })]) }) === 'null',
+    'a watt. by an unpinned kid with seals naming that kid: null')
+  ok(await answer({ pub: W2.pub, proof: withPq(good, [seal(), wseal()]) }) === 'null', 'seals do not bind a proof to another pub: null')
+  ok(await answer({ pub: W.pub, proof: withPq(good, [seal()]) }, { directoryKeys: { 'dir-2': DIRECTORY_KEYS['dir-2'] } }) === 'null', 'without dir-1 pinned, seals change nothing: null')
+  // through the port, both ways
+  const sp = withPq(identity.proof, [seal(), wseal()])
+  const rv = resolver()
+  const h = open({ agent: { resolve: (q: unknown) => rv.resolve(q), whoami: () => ({ ...identity, proof: sp }) } })
+  const rw = await raw(h.port, [M(1, 'whoami')])
+  const got = (rw[0]?.identity as { proof?: { pq?: unknown[] } } | null)?.proof
+  ok(JSON.stringify(got) === JSON.stringify(sp) && got?.pq?.length === 2, 'whoami carries a proof with seals whole')
+  const rr = await raw(h.port, [M(2, 'resolve', { pub: W.pub, proof: withPq(identity.proof, [seal(), wseal()]) })], 400)
+  ok((rr[0]?.identity as Record<string, unknown>)?.fields === 'g1' && h.s.stats.dropped === 0, 'resolve with seals through the port: answered, nothing dropped')
+  h.close()
+}
+
+section('[PQ malformed]', 'a present but malformed `pq` refuses the proof, never reaches the agent, and never passes it')
+{
+  clock = NOW
+  const good = await proofOf(base)
+  const decorated = [seal()] as unknown[] & { extra?: number }; decorated.extra = 1
+  const sparse = [seal()] as unknown[]; sparse.length = 2
+  const symArr = [seal()] as unknown[] & Record<symbol, number>; symArr[Symbol('s')] = 1
+  const getterArr = [seal()] as unknown[]; Object.defineProperty(getterArr, 0, { get: () => seal(), enumerable: true })
+  const protoArr = Object.setPrototypeOf([seal()], Object.create(Array.prototype)) as unknown[]
+  const getterSeal = seal() as Record<string, unknown>; Object.defineProperty(getterSeal, 'sig', { get: () => 'A', enumerable: true })
+  const symSeal = seal() as Record<PropertyKey, unknown>; symSeal[Symbol('k')] = 1
+  const protoSeal = Object.assign(Object.create({ x: 1 }), seal())
+  const { sig: _s, ...noSig } = seal()
+  const { alg: _a, ...noAlg } = seal()
+  const bad: Array<[string, unknown]> = [
+    ['null', null], ['a string', 'pqc.x'], ['a number', 5], ['true', true], ['an object, not a list', seal()], ['an empty list', []],
+    ['a list holding null', [null]], ['a list holding a string', ['pqc.x']], ['a list holding a list', [[seal()]]],
+    ['a list with an extra property', decorated], ['a sparse list', sparse], ['a list with a symbol key', symArr], ['a list element behind a getter', getterArr],
+    ['a list with another prototype', protoArr],
+    ['a seal with an extra key', [seal({ pub: 'A' })]], ['a seal with no sig', [noSig]], ['a seal with no alg', [noAlg]], ['a seal with a number for sig', [seal({ sig: 5 })]],
+    ['a seal behind a getter', [getterSeal]], ['a seal with a symbol key', [symSeal]], ['a seal with another prototype', [protoSeal]],
+    ['an empty alg', [seal({ alg: '' })]], ['an alg with a space', [seal({ alg: 'ML DSA' })]], ['an alg starting with a dash', [seal({ alg: '-ML' })]], ['an alg of 33 chars', [seal({ alg: 'A'.repeat(33) })]],
+    ['an empty kid', [seal({ kid: '' })]], ['an upper-case kid', [seal({ kid: 'PQ-1' })]], ['a kid starting with a dash', [seal({ kid: '-pq' })]], ['a kid of 64 chars', [seal({ kid: 'a'.repeat(64) })]],
+    ['a text with no kind label', [seal({ text: 'nolabel' })]], ['a text starting with a dot', [seal({ text: '.x' })]], ['an upper-case kind', [seal({ text: 'PQC.x' })]],
+    ['a text that ends at the dot', [seal({ text: 'pqc.' })]], ['a text with a space', [seal({ text: 'pqc.a b' })]], ['a text with non-ASCII', [seal({ text: 'pqc.é' })]],
+    ['a kind label of 17 chars', [seal({ text: 'a'.repeat(17) + '.x' })]],
+    ['an empty sig', [seal({ sig: '' })]], ['a sig in standard base64', [seal({ sig: 'ab+/' })]], ['a padded sig', [seal({ sig: 'AA==' })]],
+  ]
+  for (const [what, pq] of bad) {
+    const p = withPq(good, pq)
+    // withPq clones, which strips symbols, getters and prototypes: put the hostile value back as is
+    ;(p as Record<string, unknown>).pq = pq
+    ok(P.parseProof(p) === null, `${what}: not a proof`)
+  }
+  // the resolver and the port, for a few of them
+  for (const [what, pq] of [bad[0], bad[5], bad[14], bad[29]]) {
+    const z = resolver()
+    ok(await z.resolve({ pub: W.pub, proof: withPq(good, pq) }) === null && z.stats.nulls.proof === 1, `${what}: the resolver answers null, counted as proof`)
+  }
+  const h = open()
+  await raw(h.port, [M(1, 'whoami')])
+  const r = await raw(h.port, [M(2, 'resolve', { pub: W.pub, proof: withPq(good, [seal({ kid: 'PQ-1' })]) }), M(3, 'resolve', { pub: W.pub, proof: withPq(good, []) })])
+  ok(r.length === 0 && h.s.stats.byReason.proof === 2 && !h.calls.some((c) => c.op === 'resolve'), 'through the port: dropped as proof, the agent never asked')
+  h.close()
+  const hw = open({ agent: { whoami: () => ({ ...identity, proof: withPq(identity.proof, [seal({ alg: '' })]) }) } })
+  const rw = (await raw(hw.port, [M(1, 'whoami')]))[0]?.identity as Record<string, unknown>
+  ok(rw && rw.devicePub === W.pub && rw.proof === undefined, 'whoami with a malformed pq: the identity without the proof')
+  hw.close()
+  // a malformed pq on a proof that fails anyway: still null, never something else
+  const tampered = withPq(good, [seal({ alg: '' })]) as { device: Record<string, string> }; tampered.device.cert += 'x'
+  ok(P.parseProof(tampered) === null && await answer({ pub: W.pub, proof: tampered }) === 'null', 'a malformed pq on a failing proof: null')
+}
+
+section('[PQ duplicate]', 'one seal per algorithm, key and kind: a later verifier never picks between two')
+{
+  const good = await proofOf(base)
+  ok(parsed(withPq(good, [seal(), seal()])) === 'null', 'the same seal twice: not a proof')
+  ok(parsed(withPq(good, [seal(), seal({ sig: sigOf(ML_DSA_65_SIG), text: 'pqc.v1.3.' + 'C'.repeat(43) + '.pq-1' })])) === 'null', 'two chain seals by one key, over different texts: not a proof')
+  ok(parsed(withPq(good, [wseal(), seal(), wseal({ sig: sigOf(10) })])) === 'null', 'a device seal twice, apart in the list: not a proof')
+  ok(parsed(withPq(good, [seal(), seal({ kid: 'pq-2' })])) === 'proof', 'the same kind under two keys (a rotation): a proof')
+  ok(parsed(withPq(good, [seal(), wseal()])) === 'proof', 'two kinds under one key: a proof')
+  ok(parsed(withPq(good, [seal(), seal({ alg: 'ML-DSA-87' })])) === 'proof', 'the same kind and key under two algorithms: a proof')
+  // a duplicated key in JSON text: JSON.parse keeps the last, and the proof is judged by what is left
+  const text = JSON.stringify(good)
+  const goodPq = JSON.stringify([seal()]), badPq = JSON.stringify([seal({ alg: '' })])
+  const dup = (first: string, last: string) => JSON.parse(text.slice(0, -1) + `,"pq":${first},"pq":${last}}`)
+  const last = dup(badPq, goodPq)
+  ok(parsed(last) === 'proof' && JSON.stringify(last.pq) === goodPq, 'JSON with "pq" twice, the last well-formed: judged by the last (a proof)')
+  ok(parsed(dup(goodPq, badPq)) === 'null', 'JSON with "pq" twice, the last malformed: not a proof')
+}
+
+section('[PQ size]', 'seals are bounded one by one and count toward the proof cap')
+{
+  const good = await proofOf(base)
+  const pad = (n: number) => 'pqc.' + 'x'.repeat(n - 4)
+  ok(parsed(withPq(good, [seal({ text: pad(P.PQ_TEXT_MAX) })])) === 'proof', `a text of PQ_TEXT_MAX (${P.PQ_TEXT_MAX}): a proof`)
+  ok(parsed(withPq(good, [seal({ text: pad(P.PQ_TEXT_MAX + 1) })])) === 'null', 'one character longer: not a proof')
+  ok(parsed(withPq(good, [seal({ sig: 'A'.repeat(P.PQ_SIG_MAX) })])) === 'proof', `a signature of PQ_SIG_MAX (${P.PQ_SIG_MAX}): a proof`)
+  ok(parsed(withPq(good, [seal({ sig: 'A'.repeat(P.PQ_SIG_MAX + 1) })])) === 'null', 'one character longer: not a proof')
+  ok(parsed(withPq(good, [seal({ sig: 'A'.repeat(200_000) })])) === 'null', 'a 200,000-character signature: not a proof (malformed before the cap)')
+  const many = (n: number) => Array.from({ length: n }, (_, i) => seal({ kid: `pq-${i}`, sig: sigOf(32) }))
+  ok(parsed(withPq(good, many(P.PQ_MAX_SEALS))) === 'proof', `PQ_MAX_SEALS (${P.PQ_MAX_SEALS}) seals: a proof`)
+  ok(parsed(withPq(good, many(P.PQ_MAX_SEALS + 1))) === 'null', 'one more: not a proof')
+  ok(P.PQ_SIG_MAX >= Math.ceil(7856 / 3) * 4 && P.PQ_SIG_MAX >= Math.ceil(4627 / 3) * 4, 'PQ_SIG_MAX holds an SLH-DSA-128s and an ML-DSA-87 signature')
+  // two ML-DSA-65 seals: about 9 KB on a two-link proof, well under the cap
+  const two = withPq(good, [seal(), wseal()])
+  const grew = new TextEncoder().encode(JSON.stringify(two)).length - new TextEncoder().encode(JSON.stringify(good)).length
+  ok(grew > 8800 && grew < 9400 && parsed(two) === 'proof', `two ML-DSA-65 seals add ${grew} bytes`)
+  // the cap counts the seals: fill a proof with seals until it is exactly at PROOF_MAX_BYTES, then one over
+  const fill = (extra: number) => {
+    const base8 = withPq(good, many(P.PQ_MAX_SEALS)) as { pq: Array<{ sig: string }> }
+    let left = I.PROOF_MAX_BYTES + extra - new TextEncoder().encode(JSON.stringify(base8)).length
+    for (const e of base8.pq) { const add = Math.min(left, P.PQ_SIG_MAX - e.sig.length); e.sig += 'A'.repeat(add); left -= add }
+    return base8
+  }
+  const atCap = fill(0), overCap = fill(1)
+  ok(new TextEncoder().encode(JSON.stringify(atCap)).length === I.PROOF_MAX_BYTES && parsed(atCap) === 'proof', 'seals that take the proof to exactly PROOF_MAX_BYTES: a proof')
+  ok(new TextEncoder().encode(JSON.stringify(overCap)).length === I.PROOF_MAX_BYTES + 1 && parsed(overCap) === 'cap', 'one byte over, in the seals: cap')
+  const z = resolver()
+  ok(await z.resolve({ pub: W.pub, proof: overCap }) === null && z.stats.nulls.cap === 1, 'the resolver: null, counted as cap')
+  const hw = open({ agent: { whoami: () => ({ ...identity, proof: overCap }) } })
+  const rw = (await raw(hw.port, [M(1, 'whoami')]))[0]?.identity as Record<string, unknown>
+  ok(rw && rw.proof === undefined && hw.s.stats.proofCapped === 1, 'whoami: the identity without the proof, counted as capped')
+  hw.close()
+}
+
+section('[PQ pins]', 'the post-quantum key set: {"<kid>": {alg, pub}}, shape-checked, otherwise unused')
+{
+  clock = NOW
+  const good = await proofOf(base)
+  const pub = sigOf(ML_DSA_65_PUB)
+  const pins = { 'pq-1': { alg: 'ML-DSA-65', pub }, 'pq-2': { alg: 'SLH-DSA-SHA2-128s', pub: sigOf(32) } }
+  const parsedPins = P.parsePqPins(pins)
+  ok(parsedPins !== null && Object.isFrozen(parsedPins) && Object.isFrozen(parsedPins['pq-1']) && parsedPins['pq-1'].pub === pub, 'a pin set parses, frozen')
+  ok(P.parsePqPins({}) !== null, 'an empty set parses (no post-quantum key pinned)')
+  const getterPin = { 'pq-1': { alg: 'ML-DSA-65', pub } }; Object.defineProperty(getterPin, 'pq-2', { get: () => ({ alg: 'ML-DSA-65', pub }), enumerable: true })
+  const symPin = { ...pins } as Record<PropertyKey, unknown>; symPin[Symbol('k')] = 1
+  const badPins: Array<[string, unknown]> = [
+    ['null', null], ['a list', [pins['pq-1']]], ['a string', 'pq-1'], ['a P-256 style value', { 'pq-1': pubOf('pk1') }],
+    ['a pin with no alg', { 'pq-1': { pub } }], ['a pin with an extra key', { 'pq-1': { alg: 'ML-DSA-65', pub, use: 'sig' } }],
+    ['an empty alg', { 'pq-1': { alg: '', pub } }], ['an alg with a space', { 'pq-1': { alg: 'ML DSA', pub } }],
+    ['an upper-case kid', { 'PQ-1': { alg: 'ML-DSA-65', pub } }], ['an empty kid', { '': { alg: 'ML-DSA-65', pub } }],
+    ['a pub over PQ_PUB_MAX', { 'pq-1': { alg: 'ML-DSA-65', pub: 'A'.repeat(P.PQ_PUB_MAX + 1) } }], ['a pub in standard base64', { 'pq-1': { alg: 'ML-DSA-65', pub: 'ab+/' } }],
+    ['an empty pub', { 'pq-1': { alg: 'ML-DSA-65', pub: '' } }], ['a pin behind a getter', getterPin], ['a symbol key', symPin],
+    ['another prototype', Object.assign(Object.create({ x: 1 }), pins)],
+  ]
+  for (const [what, v] of badPins) ok(P.parsePqPins(v) === null, `${what}: not a pin set`)
+  ok(P.parsePqPins({ 'pq-1': { alg: 'ML-DSA-87', pub: 'A'.repeat(P.PQ_PUB_MAX) } }) !== null, `a pub of PQ_PUB_MAX (${P.PQ_PUB_MAX}): a pin set`)
+  // a resolver given a malformed set refuses to start; absent or empty is today
+  let threw = 0
+  for (const [, v] of badPins) { try { resolver({ directoryPqKeys: v }); } catch { threw++ } }
+  ok(threw === badPins.length, `a malformed set: createProofResolver throws (${threw}/${badPins.length})`)
+  const plain = await answer({ pub: W.pub, proof: clone(good) })
+  ok(await answer({ pub: W.pub, proof: clone(good) }, { directoryPqKeys: {} }) === plain, 'an empty set: the same answer')
+  // a pin of an algorithm this code does not verify is never trusted and requires nothing
+  const unknownPins = { 'pq-2': pins['pq-2'], 'pq-3': { alg: 'ML-DSA-99', pub } }
+  ok(await answer({ pub: W.pub, proof: clone(good) }, { directoryPqKeys: unknownPins }) === plain, 'pinned SLH-DSA and an unknown ML-DSA-99 only: a proof WITHOUT seals resolves as before')
+  ok(await answer({ pub: W.pub, proof: withPq(good, [seal({ kid: 'pq-2', alg: 'SLH-DSA-SHA2-128s', text: 'pqc.v1.2.' + 'A'.repeat(43) + '.pq-2', sig: 'A' })]) }, { directoryPqKeys: unknownPins }) === plain,
+    'pinned unknown algorithms: a seal that cannot be valid under one changes nothing (never checked, never trusted)')
+  ok(await answer({ pub: W.pub, proof: withPq(await proofOf(badRip), [seal(), wseal()]) }, { directoryPqKeys: unknownPins }) === 'null', 'pinned unknown algorithms, with seals: a bad rip. is still null')
+  // a pinned ML-DSA-65 key is one this code verifies: seals become required ([PQ seals])
+  ok(await answer({ pub: W.pub, proof: clone(good) }, { directoryPqKeys: pins }) === 'null', 'pinned ML-DSA-65 beside SLH-DSA: a proof WITHOUT seals is null')
+}
+
+section('[PQ seals]', 'a pinned ML-DSA-65 key requires both seals, under one pinned kid, over exactly this proof')
+{
+  clock = NOW
+  const S = await import(join(KS, 'pqseal.ts'))
+  const te = new TextEncoder()
+  const ctx = te.encode(S.PQ_SEAL_CONTEXT)
+  const gen = async () => {
+    const kp = (await crypto.subtle.generateKey({ name: 'ML-DSA-65' } as never, true, ['sign', 'verify'])) as CryptoKeyPair
+    return { kp, pub: Buffer.from(await crypto.subtle.exportKey('raw-public' as never, kp.publicKey)).toString('base64url'),
+      seed: Buffer.from(await crypto.subtle.exportKey('raw-seed' as never, kp.privateKey)).toString('base64url') }
+  }
+  const K1 = await gen(), K2 = await gen()
+  const sign = async (key: CryptoKey, text: string, context = ctx) => Buffer.from(await crypto.subtle.sign({ name: 'ML-DSA-65', context } as never, key, te.encode(text))).toString('base64url')
+  type Proofish = { device: { watt: string }; chain: Array<{ rip: string }> }
+  const sealsFor = async (p: unknown, o: { key?: CryptoKey; kid?: string; alg?: string; rips?: string[]; watt?: string; context?: Uint8Array; textKid?: string } = {}) => {
+    const q = p as Proofish, key = o.key ?? K1.kp.privateKey, kid = o.kid ?? 'pq-1', tk = o.textKid ?? kid
+    const ct = await S.chainSealText(o.rips ?? q.chain.map((l) => l.rip), tk), wt = await S.deviceSealText(o.watt ?? q.device.watt, tk)
+    return [{ alg: o.alg ?? 'ML-DSA-65', kid, text: ct, sig: await sign(key, ct, o.context) }, { alg: o.alg ?? 'ML-DSA-65', kid, text: wt, sig: await sign(key, wt, o.context) }]
+  }
+  const PINS = { 'pq-1': { alg: 'ML-DSA-65', pub: K1.pub } }
+  const good = await proofOf(base)
+  const plain = await answer({ pub: W.pub, proof: clone(good) })
+  const [cs, ws] = await sealsFor(good)
+  const pinned = (q: unknown, pins: unknown = PINS, o: Record<string, unknown> = {}) => answer(q, { directoryPqKeys: pins, ...o })
+  ok(JSON.parse(plain)?.fields === 'g1', 'positive control: the proof resolves with no pin')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ws]) }) === plain, 'pinned pq-1, both seals real: the same answer as before')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [ws, cs]) }) === plain, 'in either order')
+  const z = resolver({ directoryPqKeys: PINS })
+  ok(await z.resolve({ pub: W.pub, proof: clone(good) }) === null && z.stats.nulls.pq === 1, 'no seals at all: null, counted as pq')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs]) }) === 'null', 'the chain seal alone: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [ws]) }) === 'null', 'the device seal alone: null')
+  // over exactly this chain
+  const removedProof = await proofOf(removed, { signer: 'pk2' })
+  ok(JSON.parse(await answer({ pub: W.pub, proof: clone(removedProof) }))?.fields === 'g1', 'control: the three-link removal chain resolves with no pin')
+  const [rcs, rws] = await sealsFor(removedProof)
+  ok(await pinned({ pub: W.pub, proof: withPq(removedProof, [rcs, rws]) }) !== 'null', 'control: sealed over its own chain, it resolves pinned')
+  ok(await pinned({ pub: W.pub, proof: withPq(removedProof, [cs, rws]) }) === 'null', 'a chain seal over another chain (the two-link one): null')
+  const [pcs] = await sealsFor(removedProof, { rips: removedProof.chain.slice(0, 2).map((l: { rip: string }) => l.rip) })
+  ok(await pinned({ pub: W.pub, proof: withPq(removedProof, [pcs, rws]) }) === 'null', 'a chain seal over a prefix of the chain: null')
+  const [, ows] = await sealsFor(good, { watt: (await proofOf(base, { loggedAt: C + 1000 })).device.watt as string })
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ows]) }) === 'null', 'a device seal over another watt.: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [{ ...cs, text: cs.text + 'x' }, ws]) }) === 'null', 'a chain seal text not exactly the expected one: null')
+  // under one pinned kid, the algorithm it is pinned for
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { kid: 'pq-2' })) }) === 'null', 'seals under a kid that is not pinned (same key): null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { textKid: 'pq-2' })) }) === 'null', 'seals whose texts name another kid than their own: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { kid: 'pq-2', textKid: 'pq-1' })) }) === 'null', 'seals labelled pq-2 over texts naming pq-1: null (the label is the kid it is checked under)')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { alg: 'ML-DSA-87' })) }) === 'null', 'seals labelled with another algorithm: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { key: K2.kp.privateKey })) }) === 'null', 'seals made by another key under the pinned kid: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { context: new Uint8Array(0) })) }) === 'null', 'seals made without the context string: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, await sealsFor(good, { context: te.encode('bento/id pq seal v2') })) }) === 'null', 'seals made under another context string: null')
+  const flip = (sig: string) => { const b = Buffer.from(sig, 'base64url'); b[100] ^= 1; return b.toString('base64url') }
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [{ ...cs, sig: flip(cs.sig) }, ws]) }) === 'null', 'a chain seal with one bit flipped: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, { ...ws, sig: flip(ws.sig) }]) }) === 'null', 'a device seal with one bit flipped: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [{ ...cs, sig: Buffer.from(cs.sig, 'base64url').subarray(0, 3308).toString('base64url') }, ws]) }) === 'null', 'a signature one byte short: null')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ws]) }, { 'pq-1': { alg: 'ML-DSA-65', pub: K1.pub.slice(0, -4) } }) === 'null', 'a pinned key of the wrong length: every proof null (fail closed)')
+  // two pinned kids: either may seal (a rotation), but one kid carries both seals
+  const TWO = { ...PINS, 'pq-2': { alg: 'ML-DSA-65', pub: K2.pub } }
+  const [cs2, ws2] = await sealsFor(good, { key: K2.kp.privateKey, kid: 'pq-2' })
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs2, ws2]) }, TWO) === plain, 'pq-1 and pq-2 pinned, seals under pq-2: resolves (a rotation)')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ws, cs2, ws2]) }, TWO) === plain, 'seals under both: resolves')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ws2]) }, TWO) === 'null', 'the chain seal under pq-1 and the device seal under pq-2: null (one kid carries both)')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs2, ws2]) }) === 'null', 'seals under pq-2 when only pq-1 is pinned: null')
+  // unknown algorithms beside: ignored either way
+  const extra = [seal({ alg: 'SLH-DSA-SHA2-128s', kid: 'pq-9', sig: 'A' }), wseal({ alg: 'XQ-DSA', kid: 'pq-9', sig: 'A' })]
+  ok(await pinned({ pub: W.pub, proof: withPq(good, [cs, ws, ...extra]) }, { ...PINS, 'pq-9': { alg: 'SLH-DSA-SHA2-128s', pub: K2.pub } }) === plain, 'seals under an algorithm not verified here, beside good ones: ignored')
+  ok(await pinned({ pub: W.pub, proof: withPq(good, extra) }, { ...PINS, 'pq-9': { alg: 'SLH-DSA-SHA2-128s', pub: K2.pub } }) === 'null', 'only seals under the unverified algorithm\'s kid: null (they count for nothing)')
+  // the P-256 half is still required: the seals are an AND
+  const tampered = withPq(good, [cs, ws]) as { device: Record<string, string> }; tampered.device.cert = tampered.device.cert.replace('wdev.', 'wdev.x')
+  ok(await pinned({ pub: W.pub, proof: tampered }) === 'null', 'good seals, a tampered certificate: null')
+  const bad = await proofOf(badRip)
+  ok(await pinned({ pub: W.pub, proof: withPq(bad, await sealsFor(bad)) }) === 'null', 'good seals over a chain with a rip. by an unpinned P-256 key: null')
+  const badW = await proofOf(base, { wattBy: 'dirOther' })
+  ok(await pinned({ pub: W.pub, proof: withPq(badW, await sealsFor(badW)) }) === 'null', 'good seals over a watt. signed by another P-256 key: null')
+  ok(await pinned({ pub: W2.pub, proof: withPq(good, [cs, ws]) }) === 'null', 'good seals do not bind the proof to another pub: null')
+  // a proof failing the seals never becomes (or forks) the anchor's longest chain
+  const fork = await proofOf(withCk)
+  ok(JSON.parse(await answer({ pub: W.pub, proof: clone(fork) }))?.fields === 'g1', 'control: a chain forking from the base at seq 1 resolves alone')
+  const rv = resolver({ directoryPqKeys: PINS })
+  const r1 = await rv.resolve({ pub: W.pub, proof: clone(fork) })
+  const r2 = await rv.resolve({ pub: W.pub, proof: withPq(good, [cs, ws]) })
+  ok(r1 === null && r2 !== null && rv.stats.forks === 0 && rv.stats.nulls.pq === 1, `an unsealed fork first, then the sealed proof: the sealed one resolves, no fork recorded (${JSON.stringify(rv.stats)})`)
+  const rx = resolver()
+  await rx.resolve({ pub: W.pub, proof: clone(fork) })
+  ok(await rx.resolve({ pub: W.pub, proof: clone(good) }) === null && rx.stats.forks === 1, 'contrast, unpinned: the fork first poisons the anchor')
+  // the directory's own sealer (server/directory/src/pqseal.js) and this verifier agree
+  const DS = await import(join(ROOT, 'server/directory/src/pqseal.js'))
+  let same = 0
+  for (let n = 1; n <= 5; n++) {
+    const rips = Array.from({ length: n }, (_, i) => `rip.${i}.` + 'x'.repeat(i * 7))
+    if (await DS.chainSealText(rips, 'pq-1') === await S.chainSealText(rips, 'pq-1') && await DS.deviceSealText(rips[0], 'pq-4') === await S.deviceSealText(rips[0], 'pq-4')) same++
+  }
+  ok(same === 5 && DS.PQ_CONTEXT === S.PQ_SEAL_CONTEXT && DS.PQ_ALG === 'ML-DSA-65', 'the directory\'s seal texts and context are this verifier\'s (chains of 1 to 5 links)')
+  const made = await DS.checkinSeals({ PQ_SEALS: 'on', DIR_PQ_KEY: K1.seed, DIR_PQ_KID: 'pq-1' }, removedProof.chain.map((l: { rip: string }) => l.rip), removedProof.device.watt)
+  ok(await pinned({ pub: W.pub, proof: withPq(removedProof, made) }) !== 'null' && await pinned({ pub: W.pub, proof: withPq(removedProof, made) }) === await answer({ pub: W.pub, proof: clone(removedProof) }),
+    'seals the directory makes at a check-in resolve here, pinned, to the unpinned answer')
+}
+
+section('[PQ verifier]', 'native WebCrypto when SubtleCrypto.supports says so, else the injected verifier; neither fails closed')
+{
+  clock = NOW
+  const S = await import(join(KS, 'pqseal.ts'))
+  const te = new TextEncoder()
+  const kp = (await crypto.subtle.generateKey({ name: 'ML-DSA-65' } as never, true, ['sign', 'verify'])) as CryptoKeyPair
+  const pub = Buffer.from(await crypto.subtle.exportKey('raw-public' as never, kp.publicKey)).toString('base64url')
+  const good = await proofOf(base)
+  const sign = async (t: string) => Buffer.from(await crypto.subtle.sign({ name: 'ML-DSA-65', context: te.encode(S.PQ_SEAL_CONTEXT) } as never, kp.privateKey, te.encode(t))).toString('base64url')
+  const ct = await S.chainSealText(good.chain.map((l: { rip: string }) => l.rip), 'pq-1'), wt = await S.deviceSealText(good.device.watt as string, 'pq-1')
+  const sealed = withPq(good, [{ alg: 'ML-DSA-65', kid: 'pq-1', text: ct, sig: await sign(ct) }, { alg: 'ML-DSA-65', kid: 'pq-1', text: wt, sig: await sign(wt) }])
+  const PINS = { 'pq-1': { alg: 'ML-DSA-65', pub } }
+  const plain = await answer({ pub: W.pub, proof: clone(good) })
+  const SC = globalThis.SubtleCrypto as unknown as { supports?: unknown }
+  const realSupports = SC.supports
+  ok(typeof realSupports === 'function' && S.nativeVerifies('ML-DSA-65') === true && S.nativeVerifies('ML-DSA-99') === false, 'this Node: SubtleCrypto.supports says it verifies ML-DSA-65, and not a made-up algorithm')
+  let calls = 0
+  const spy = (r: (a: string, p: Uint8Array, m: Uint8Array, s: Uint8Array, c: Uint8Array) => unknown) =>
+    (a: string, p: Uint8Array, m: Uint8Array, s: Uint8Array, c: Uint8Array) => { calls++; return r(a, p, m, s, c) }
+  const honest = spy((a, p, m, s, c) => S.nativeVerify(a, p, m, s, c))
+  ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: honest }) === plain && calls === 0, 'native available: it is used, the injected verifier is never called')
+  try {
+    for (const [what, sup] of [['supports says no', () => false], ['no supports at all', undefined], ['supports throws', () => { throw new Error('x') }],
+      ['supports imports the key but cannot verify with a context', (op: string) => op === 'importKey']] as const) {
+      SC.supports = sup
+      calls = 0
+      ok(S.nativeVerifies('ML-DSA-65') === false, `${what}: not native`)
+      ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS }) === 'null', `${what}, nothing injected: a well-sealed proof is null (fail closed, never P-256 alone)`)
+      ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: honest }) === plain && calls === 2, `${what}: the injected verifier checks both seals (${calls} calls)`)
+    }
+    SC.supports = () => false
+    const args: unknown[][] = []
+    const record = (a: string, p: Uint8Array, m: Uint8Array, s: Uint8Array, c: Uint8Array) => { args.push([a, p.length, new TextDecoder().decode(m), s.length, new TextDecoder().decode(c)]); return S.nativeVerify(a, p, m, s, c) }
+    await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: record })
+    ok(JSON.stringify(args) === JSON.stringify([['ML-DSA-65', 1952, ct, 3309, S.PQ_SEAL_CONTEXT], ['ML-DSA-65', 1952, wt, 3309, S.PQ_SEAL_CONTEXT]]),
+      'the injected verifier gets the algorithm, the raw 1,952-byte key, the seal text, the 3,309-byte signature and the context')
+    ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: () => false }) === 'null', 'an injected verifier that says no: null')
+    ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: () => { throw new Error('boom') } }) === 'null', 'one that throws: null, never a throw out of resolve')
+    ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: () => 1 as unknown as boolean }) === 'null', 'one that answers truthy but not true: null')
+    ok(await answer({ pub: W.pub, proof: clone(good) }, { directoryPqKeys: PINS, pqVerify: () => true }) === 'null', 'even a verifier that says yes to everything cannot pass a proof WITHOUT seals')
+    const yes = () => true
+    ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: PINS, pqVerify: yes }) === plain, 'control: a yes-verifier passes the sealed proof')
+    const short = withPq(good, (sealed as { pq: Array<Record<string, string>> }).pq.map((x) => ({ ...x, sig: Buffer.from(x.sig, 'base64url').subarray(0, 3308).toString('base64url') })))
+    ok(await answer({ pub: W.pub, proof: short }, { directoryPqKeys: PINS, pqVerify: yes }) === 'null', 'a yes-verifier still never sees a 3,308-byte signature: the lengths are checked first')
+    ok(await answer({ pub: W.pub, proof: clone(sealed) }, { directoryPqKeys: { 'pq-1': { alg: 'ML-DSA-65', pub: pub.slice(0, -4) } }, pqVerify: yes }) === 'null', 'nor a pinned key of the wrong length')
+  } finally {
+    SC.supports = realSupports
+  }
+  ok(S.nativeVerifies('ML-DSA-65') === true, 'supports is put back')
+}
+
+section('[PQ 1.3.1]', 'the released kernel (bento/slides 1.3.1) and this one agree on every proof without `pq`')
+{
+  // The released code, not a reconstruction: kernel/src at v1.3.1 (f090c424),
+  // extracted with git archive. Slides ships the session's proof carrier
+  // (sync/idproof.ts); the parser and resolver run in hosts. A commit that
+  // cannot be had is a FAILURE, never a skip.
+  const REF = 'f090c424e7c5eff8b8e76166237f2e70ef868a83'
+  const git = (...args: string[]) => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const has = () => { try { git('cat-file', '-e', `${REF}^{commit}`); return true } catch { return false } }
+  if (!has()) {
+    try { const why = shallowFetch(ROOT, ['origin', REF]); if (why) console.log(`  (1.3.1 is not in this clone and was not fetched: ${why}. Run: git fetch origin ${REF})`) }
+    catch (e) { console.log(`  (fetch of 1.3.1 failed: ${String((e as Error).message).split('\n')[0]})`) }
+  }
+  ok(has(), 'the 1.3.1 release commit is available')
+  if (has()) {
+    const dir = mkdtempSync(join(tmpdir(), 'identityport-131-'))
+    try {
+      execFileSync('sh', ['-c', 'git -C "$1" archive "$2" kernel/src | tar -x -C "$3"', 'sh', ROOT, REF, dir])
+      // sync/idproof.ts has a parameter property, which Node's strip-only TypeScript refuses: from here on, .ts
+      // loads through esbuild, the shipped build's own transpiler (lib/ts-resolve-hooks.mjs, as test-sync-proofs.ts)
+      const { register } = await import('node:module')
+      register('./lib/ts-resolve-hooks.mjs', import.meta.url)
+      const OP = await import(join(dir, 'kernel/src/identityport.ts'))
+      const OI = await import(join(dir, 'kernel/src/sync/idproof.ts'))
+      const NI = await import(join(KS, 'sync/idproof.ts'))
+      clock = NOW
+      const good = await proofOf(base)
+      const oldResolver = () => OP.createProofResolver({ directoryKeys: DIRECTORY_KEYS, rpId: RP, origins: [ORIGIN], consentRp: CONSENT_RP, now: () => clock })
+      const oldAnswer = async (q: unknown) => JSON.stringify(await oldResolver().resolve(q))
+      ok(JSON.parse(await oldAnswer({ pub: W.pub, proof: clone(good) }))?.fields === 'g1', 'positive control: 1.3.1 resolves a proof without pq')
+      // every proof without pq: the same verdict, the same answer
+      const big = clone(good); (big.chain[0] as Record<string, unknown>).ros = 'x'.repeat(I.PROOF_MAX_BYTES)
+      const tampered = clone(good); (tampered.device as Record<string, string>).cert += 'x'
+      const extra = { ...clone(good), sig: 'x' }
+      const noDevice = { chain: clone(good.chain) }
+      const corpus: Array<[string, unknown, string]> = [
+        ['a two-link proof', good, W.pub], ['the same proof for another pub', good, W2.pub], ['a tampered certificate', tampered, W.pub],
+        ['a removal chain', await proofOf(removed, { signer: 'pk2' }), W.pub], ['a reset chain', await proofOf(reset), W.pub], ['a chain with a ck', await proofOf(withCk), W.pub],
+        ['an unpinned rip.', await proofOf(badRip), W.pub], ['an unpinned watt. kid', await proofOf(base, { kid: 'dir-9', wattBy: 'dirOther' }), W.pub],
+        ['over the cap', big, W.pub], ['an extra top-level key', extra, W.pub], ['no device', noDevice, W.pub], ['an empty chain', { device: good.device, chain: [] }, W.pub],
+      ]
+      for (const [what, p, pub] of corpus) {
+        const oldParse = OP.parseProof(clone(p)), newParse = P.parseProof(clone(p))
+        const kind = (r: unknown) => r === null ? 'null' : r === 'cap' ? 'cap' : 'proof'
+        ok(kind(oldParse) === kind(newParse) && (kind(newParse) !== 'proof' || JSON.stringify(newParse) === JSON.stringify(oldParse)),
+          `${what}: parseProof agrees (${kind(oldParse)})`)
+        const [a, b] = [await oldAnswer({ pub, proof: clone(p) }), await answer({ pub, proof: clone(p) })]
+        ok(a === b, `${what}: the same answer (${a.slice(0, 40)})`)
+      }
+      // the shipped carrier: 1.3.1 sessions hash and carry a proof with seals verbatim, as they will once seals exist
+      const sealed = withPq(good, [seal(), wseal()])
+      const [oh, nh] = [await OI.proofHash(sealed), await NI.proofHash(sealed)]
+      ok(oh !== null && oh === nh && oh === Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(sealed)))).toString('base64url'),
+        '1.3.1 sessions carry a proof with seals: proofHash takes it, the same hash as this kernel')
+      ok(await OI.proofHash(good) === await NI.proofHash(good), 'and a proof without seals hashes the same in both')
+      // why the field is reserved now: an agent built before it refuses the WHOLE proof
+      ok(OP.parseProof(sealed) === null && P.parseProof(sealed) === sealed,
+        'contrast: 1.3.1\'s parser refuses a proof with seals (no identity at all); this one accepts and ignores them')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

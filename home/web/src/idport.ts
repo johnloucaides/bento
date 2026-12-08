@@ -4,8 +4,10 @@
 // bento/id for the documents bento/home opens in a browser (security ruling
 // ID3): the library's end of the identity port. An IDENTITY-PORT BUILD ONLY
 // (build.mjs: --dev --identity with a test key file). A production build
-// bundles none of this, and its frame accepts no third port, until the
-// security floor (B5) exists.
+// bundles none of this, and its frame accepts no third port. The security
+// floor (B5) is in place: library.ts asks for a port only for a writable open
+// above the floor whose history was refreshed this visit, and the hook below
+// refuses a marked release again.
 //
 // For each open, library.ts calls the hook below. It makes a channel, hands one
 // end to the frame (frame.ts turns it into the frozen `__bentoIdentity`), and
@@ -31,7 +33,9 @@
 //            A11). 'reauth' shows "Confirm it's you" in the bar.
 //   resolve  a peer's proof, checked OFFLINE under the pinned directory keys by
 //            the kernel's resolver (createProofResolver), one per open: no
-//            network, no state shared between opens. When the consented
+//            network, no state shared between opens. A pinned post-quantum
+//            directory key makes the directory's seals required (the
+//            browser's WebCrypto verifies them, else pqverify.ts). When the consented
 //            account is DELETED, whoami and sign end as for any account no
 //            longer held, but resolve stays, for one answer only: a proof of
 //            that same account, marked 'deleted' (ownAccount, A7), so the
@@ -41,15 +45,20 @@
 // For the rigs, the root element carries data-bento-id: "<served> <dropped>
 // <gated> <prompts>" summed over this tab's opens.
 
-import { setIdentityHook } from './library.ts'
+import { setIdentityHook, heldHistory } from './library.ts'
+import { markOf } from '../../../kernel/src/gate1.ts'
 import { agent, checkInNow, confirmItsYou, identityStopped, onSignInChanged } from './identity-ui.ts'
 import { askConsent } from './consent.ts'
 import { serveIdentity, createProofResolver, type IdentityHost, type IdentitySession } from '../../../kernel/src/identityport.ts'
 import type { PublicIdentity } from '../../../kernel/src/identity.ts'
 import { ROSTER_RP_ID, ROSTER_WEB_ORIGINS } from '../../../kernel/src/roster.ts'
+import { noblePqVerify } from './pqverify.ts'
 
 declare const __DIRECTORY_KEYS__: Record<string, string>
 const DIR_KEYS: Readonly<Record<string, string>> = Object.freeze({ ...__DIRECTORY_KEYS__ })
+/** the pinned post-quantum directory keys ({"<kid>": {alg, pub}}; empty until one is pinned) */
+declare const __DIRECTORY_PQ_KEYS__: Record<string, { alg: string; pub: string }>
+const DIR_PQ_KEYS = Object.freeze({ ...__DIRECTORY_PQ_KEYS__ })
 
 const count = { served: 0, dropped: 0, gated: 0, prompts: 0 }
 const show = () => document.documentElement.setAttribute('data-bento-id', `${count.served} ${count.dropped} ${count.gated} ${count.prompts}`)
@@ -96,7 +105,11 @@ function inUse(): { box: HTMLElement; text: HTMLElement; stop: HTMLButtonElement
   return { box, text: document.getElementById('id-in-use-text')!, stop: document.getElementById('id-withdraw') as HTMLButtonElement }
 }
 
-setIdentityHook(({ entry, docId, name, frame }) => {
+setIdentityHook(({ entry, docId, name, frame, release }) => {
+  // the security floor, again here (library.ts already never asks for a marked release): no identity port
+  // for code from a release marked as having a known security problem
+  const h = heldHistory(release.appId)
+  if (!h || markOf(h, release.version) !== null) { count.gated++; show(); return null }
   const { port1, port2 } = new MessageChannel()
   // this open's answer to "may this document know who I am": asked at most once
   let decided: Promise<boolean> | null = null
@@ -162,6 +175,7 @@ setIdentityHook(({ entry, docId, name, frame }) => {
   let own: { anchor: string; revoked: false | 'deleted' } | null = null
   const resolver = createProofResolver({
     directoryKeys: DIR_KEYS, rpId: ROSTER_RP_ID, origins: ROSTER_WEB_ORIGINS, now: () => Date.now(),
+    directoryPqKeys: DIR_PQ_KEYS, pqVerify: noblePqVerify,
     incidents: () => agent.incidents(), own: () => own,
   })
   const host: IdentityHost = {

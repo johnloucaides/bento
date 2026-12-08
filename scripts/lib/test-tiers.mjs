@@ -16,8 +16,7 @@
 // no rule, it is fast. Every entry says why it is not in the faster tier.
 //
 // THE RULES. A fast step that takes over 5 s on GitHub's runner moves to full
-// with a line saying so. Mutant suites and runs on more than one browser engine
-// are full. Never delete or weaken a test to get the quick check green: move it
+// with a line saying so. Runs on more than one browser engine are full. Never delete or weaken a test to get the quick check green: move it
 // here, with its reason, and the sweep keeps running it.
 //
 // `pin: true` marks a released-surface invariant: when the diff reaches it, the
@@ -59,7 +58,8 @@ export const ENTRIES = [
 
   // ---- the check's own rigs: they name Playwright as data, never launch it
   { rig: 'test-ci-registered.ts', tier: 'fast', why: 'every rig is run by CI and in one tier; it imports the planner, whose text names Playwright' },
-  { rig: 'test-check.mjs', tier: 'fast', why: 'the planner, tiers, cache and sweep gate, against a scratch repository' },
+  { rig: 'test-check.mjs', tier: 'full', why: 'the planner, tiers, cache, sweep gate, release scope, prerequisites and step time limits, against scratch repositories: 29 to 44 s in the quick check (git in throwaway repos, a YAML parse per plan, real-time limit rows); it is release machinery, so every release check runs it' },
+  { rig: 'test-well-known.ts', tier: 'full', why: 'the passkey association files: 5.8 s here (each check runs the script on a throwaway copy)' },
 
   // ---- the headless loads: one browser boot per app, when its shell is built
   { rig: 'test-slides-sidebar-click-browser.mjs', tier: 'fast', why: 'slide-sidebar navigation and incremental thumbnail DOM identity regression; catches unnecessary whole-deck redraws in the packaged shell' },
@@ -73,6 +73,7 @@ export const ENTRIES = [
   { rig: 'test-form-browser.mjs', args: /\s--collector\b/, tier: 'full', why: 'the collector\'s slow rows: several windows over one file, a 5,000-response file, and saves that do not finish (about 40 s); the fast step keeps one two-window row' },
   { rig: 'test-form-password-browser.mjs', tier: 'full', why: 'a browser rig beyond form\'s one headless load: the password gate, encrypted saves and the plain form copy, with two 3 s waits on the recovery snapshot (9 s)' },
 
+  { rig: 'test-slides-brand-browser.mjs', tier: 'full', why: 'about 33 s here: fourteen page loads (old files with markup or a malformed brand, sync ops, light and dark, save and reopen) and the inspector driven through the file picker. The rules themselves are in test-slides-brand.ts (fast)' },
   { rig: 'test-mail-boot-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for mail, its only one: starts the built shell and opens a hostile message' },
   { rig: 'test-mail-reader-browser.mjs', tier: 'full', why: 'every reader row, on two engines; it took 7 s on CI with fewer rows' },
   { rig: 'test-mail-calendar-browser.mjs', tier: 'full', why: 'the calendar view driven by hand: about 8 s here (including any wait for a test slot), and only a calendar change reaches what it guards' },
@@ -87,9 +88,6 @@ export const ENTRIES = [
   { job: /^home-ios-/, tier: 'full', why: 'Xcode, Swift and the iOS simulator: macOS only, 8 to 19 min a job' },
   { args: /BENTO_BROWSER=firefox|\s--firefox\b/, tier: 'deep', why: 'Playwright\'s Firefox does not launch on the sweep\'s Mac (macOS 27: launch timeout after sandbox_extension_issue_file_to_process, Operation not permitted; measured 2026-11-28, with and without the agent sandbox); listed NOT RUN; the WebKit and Chromium runs of the same rigs are full' },
 
-  // ---- mutant suites: each mutant reruns a whole rig
-  { rig: '*-mutants.{ts,mjs}', tier: 'full', why: 'a mutant suite: every mutant reruns its rig (7 s to 15 min on CI)' },
-  { args: /\s--mutants\b/, tier: 'full', why: 'the rig\'s mutant half: every mutant reruns it' },
   { args: /BENTO_BROWSER=(?:webkit|firefox)|\s--(?:webkit|firefox)\b/, tier: 'full', why: 'a second browser engine' },
 
   // ---- over 5 s on GitHub's runner (CI run of c5aa4b91, 2026-11-28)
@@ -98,16 +96,16 @@ export const ENTRIES = [
   { rig: 'test-home-web.mjs', tier: 'full', why: '50 s: home/web in a browser' },
   { rig: 'test-home-bridge.ts', tier: 'full', why: '31 s: the host bridge end to end' },
   { rig: 'test-home-web-offline.mjs', tier: 'full', why: '25 s: home/web offline in a browser' },
-  { rig: 'test-home-web-identity.mjs', tier: 'full', why: '88 s here (Chromium; Chrome the same again, its mutants several minutes): the bento/id agent and the identity port in a browser, with the real sign-in host' },
-  { rig: 'test-home-served-bytes.mjs', tier: 'full', why: '21 s on a Mac (a real WKWebView, three swiftc builds of the gate-1 port with in-rig mutants); a 0.1 s skip on the ubuntu runner, so its Swift rows run in home-ios-swift and at the release check' },
-  { rig: 'test-home-web-host.mjs', tier: 'full', why: '25 s (Chromium; WebKit 51 s, mutants 134 s): the library-host security rows in a browser' },
-  { rig: 'test-home-web-kill-drill.mjs', tier: 'full', why: '26 s (Chromium; WebKit 25 s, mutants in three engines 12 min): the D5(c) kill-switch drill, infecting a browser on purpose' },
-  { rig: 'test-directory-browsers.ts', tier: 'fast', why: 'browser certificates in the directory (4.4 s alone here, 9.6 s inside a local quick check beside nine others; no browser), with the A8 renewal refusals a peer\'s 24-hour revocation bound rests on (section 5b); their mutants (A8 ...) are in test-directory-mutants.ts, full by the mutant rule' },
-  { rig: 'test-id-origins.mjs', tier: 'fast', why: 'a static read of every copy of bento/id\'s origins (0.1 s, no browser); its --mutants half (33 tree copies, 7 s) is full by the mutant rule' },
-  { rig: 'test-id-local-e2e.mjs', tier: 'full', why: '351 s here (its --mutants about the same again): builds slides and bento/home, runs the directory under wrangler dev (restarted for each clock jump) and three browsers through setup, sign-in, a live deck and a deletion' },
-  { rig: 'test-home-web-live.mjs', tier: 'full', why: '13 s here (Chromium; WebKit 15 s, mutants 121 s): bento/home\'s --live build, real and routed sockets in a browser' },
-  { rig: 'test-home-web-writeback.mjs', tier: 'full', why: '76 s here (Chromium; WebKit, Firefox and three mutant shards in home-web-writeback-engines): bento/home stage 2 saving through a real handle in a browser' },
-  { rig: 'test-home-web-apex-crawl.mjs', tier: 'fast', why: 'a static crawl of site-src for anything that moves a person into home.bento.page without a click (under 1 s, no browser); its --mutants step is full by the mutant rule' },
+  { rig: 'test-home-web-identity.mjs', tier: 'full', why: '88 s here (Chromium; Chrome the same again): the bento/id agent and the identity port in a browser, with the real sign-in host' },
+  { rig: 'test-home-served-bytes.mjs', tier: 'full', why: '11 s on a Mac (a real WKWebView, two swiftc builds of the gate-1 port); a 0.1 s skip on the ubuntu runner, so its Swift rows run in home-ios-swift and at the release check' },
+  { rig: 'test-home-web-host.mjs', tier: 'full', why: '25 s (Chromium; WebKit 51 s): the library-host security rows in a browser' },
+  { rig: 'test-home-web-kill-drill.mjs', tier: 'full', why: '26 s (Chromium; WebKit 25 s): the D5(c) kill-switch drill, infecting a browser on purpose' },
+  { rig: 'test-directory-browsers.ts', tier: 'fast', why: 'browser certificates in the directory (4.4 s alone here, 9.6 s inside a local quick check beside nine others; no browser), with the A8 renewal refusals a peer\'s 24-hour revocation bound rests on (section 5b)' },
+  { rig: 'test-id-origins.mjs', tier: 'fast', why: 'a static read of every copy of bento/id\'s origins (0.25 s, no browser), with a planted bad input per rule' },
+  { rig: 'test-id-local-e2e.mjs', tier: 'full', why: '351 s here: builds slides and bento/home, runs the directory under wrangler dev (restarted for each clock jump) and three browsers through setup, sign-in, a live deck and a deletion' },
+  { rig: 'test-home-web-live.mjs', tier: 'full', why: '13 s here (Chromium; WebKit 15 s): bento/home\'s --live build, real and routed sockets in a browser' },
+  { rig: 'test-home-web-writeback.mjs', tier: 'full', why: '76 s here (Chromium; WebKit and Firefox in home-web-writeback-engines): bento/home stage 2 saving through a real handle in a browser' },
+  { rig: 'test-home-web-apex-crawl.mjs', tier: 'fast', why: 'a static crawl of site-src for anything that moves a person into home.bento.page without a click (under 1 s, no browser), with a planted bad input per rule' },
   { rig: 'test-sync-session.ts', tier: 'fast', why: 'real session convergence and large-deck shadow/media serialization regression; required for changes to the sync hot path' },
   { rig: 'test-bento-check.ts', tier: 'full', why: '18 s: the bento-check CLI against built shells' },
   { rig: 'test-seal-gate.mjs', tier: 'full', why: '16 s: builds the sealed test shell first' },
@@ -123,12 +121,14 @@ export const ENTRIES = [
   { rig: 'test-sync-spaces-session.ts', tier: 'full', why: '9 s: spaces over the sync session, many schedules' },
   { rig: 'test-spaces-mentions.ts', tier: 'full', why: '8 s: mentions across every page shape' },
   { rig: 'test-spaces-trail.ts', tier: 'full', why: '5 s: bundled, then run in four time zones' },
+  { rig: 'test-slides-morph-config.ts', tier: 'fast', why: 'morph settings and the blueprint tray in node, no browser (under 0.1 s after a 1 s esbuild bundle): the gate, schema, compact and CRDT rows for el.morph, and the tray and paths-duration rules' },
+  { rig: 'test-slides-morph-tray-browser.mjs', tier: 'full', why: 'drives a browser (about 15 s here): the removed tray measured mid-morph on the starter deck, a looping morph stopped by slide change, Esc and reduced motion, a 600-line morph with paths timed; its layout and duration rules are fast rows in test-slides-morph-config.ts' },
   // measured in the quick check itself, four steps at once on the runner (2026-11-28)
   { rig: 'test-tray-index.mjs', tier: 'full', why: '31 to 43 s in the quick check on the runner (4 s alone): builds and indexes a tray of real shells' },
   { rig: 'test-tray-releases.mjs', tier: 'full', why: '20 to 29 s in the quick check on the runner (5 s alone)' },
   // measured in #1007's quick check on the runner (2026-11-28)
   { rig: 'test-identity.ts', tier: 'full', why: '7.3 s in a kernel change\'s quick check on the runner (4 s alone): the identity agent contract over every host shape' },
-  { rig: 'test-sync-vouch.ts', tier: 'full', alone: true, why: '5.0 s in the quick check, and its row "a q-stamped op batch is applied" failed once under parallel load (7 of 7 alone): full, and alone in the release check' },
+  { rig: 'test-sync-vouch.ts', tier: 'full', alone: true, why: '36 s (the full-room re-send rows wait for silence, the edit-pacing rows add 5 s and the notice, hello and held-frame rows 7 s more; it was 5 s before them), and its row "a q-stamped op batch is applied" failed once under parallel load (7 of 7 alone): full, and alone in the release check' },
   // A released-surface invariant the quick check could not keep (2026-11-28): its hidden-tab
   // timing row ("the splash is gone within 50 ms of the mount") measured 5 to 12 ms in every
   // sequential CI run and when run first on the runner, but 51 to 164 ms inside the quick

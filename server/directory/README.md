@@ -164,6 +164,29 @@ ripeness can be read and every request on an account that holds one answers
 500. `DIR_RETIRED_KEYS` never names the current `DIR_KID`, and holds nothing
 but points; anything else refuses to decide.
 
+**The post-quantum seals** (`src/pqseal.js`). Beside every check-in's P-256
+countersign, the directory can hand out two ML-DSA-65 seals: one over the
+account's whole chain from seq 0 (`pqc.v1.`), one over that check-in's
+`watt.` (`pqw.v1.`). Peers will require both halves. The key is a 32-byte
+ML-DSA-65 seed minted offline, and needs the `webcrypto_modern_algorithms`
+compatibility flag (set in `wrangler.toml`):
+
+```sh
+node server/directory/pqkeys.mjs keygen --out <offline path>/pq-key.json   # prints DIR_PQ_KID, the public key and the kernel's pin line
+node server/directory/pqkeys.mjs secret --key <offline path>/pq-key.json | npx wrangler secret put DIR_PQ_KEY
+```
+
+Seals are made only while `PQ_SEALS` is exactly `"on"` (it ships `"off"`). An
+identity proof that carries seals is refused outright by an agent built
+before the kernel accepted the field, so the switch stays off until every
+host that resolves proofs runs that kernel. While it is on, a seal key that
+is missing or does not import fails the check-in closed. The order, all the
+maintainer's: deploy the directory with the key and `PQ_SEALS = "on"`; wait
+24 hours, so every live browser has checked in and every live chain and
+certificate carries seals (that is the re-attestation: seals are made at each
+check-in, never stored); then deploy the agents that REQUIRE seals, which pin
+the public key in `kernel/src/directory-keys.ts`.
+
 ## Testing
 
 ```sh
@@ -172,7 +195,6 @@ node scripts/test-directory-roster.ts   # the passkey roster, setup links, the v
 node scripts/test-directory-browsers.ts # browser certificates: challenges, enrolment, renewal, the 7-day cap, revocation
 node scripts/test-directory-lever.ts    # the incident lever, its records, D1 both ways, and lever.mjs's drill and dry run
 node scripts/test-directory-log.ts      # the roster log: VRF vectors, leaf grammar, tree, checkpoints, a test witness, time rules, routes
-node scripts/test-directory-mutants.ts  # each rule loosened in turn must turn a rig red
 node scripts/test-directory-void-page.mjs [--chrome]  # the void page in a real browser (Playwright; PLAYWRIGHT_MODULE)
 ```
 
@@ -263,8 +285,7 @@ wrangler var can be) that re-derives every signature with `node:crypto`; the
 signer is also held to AWS's published example vectors
 (`fixtures/sigv4-aws-vectors.json`), and SNS events are signed with a TEST key
 made for each run, in a self-signed certificate the rig builds (no key file is
-kept in the repo).
-`node scripts/test-directory-ses-mutants.ts` loosens each rule in turn.
+kept in the repo). Each rule has a rig row.
 
 ## Licence
 

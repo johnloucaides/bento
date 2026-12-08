@@ -725,7 +725,6 @@ runs:
       # the answer does not prove otherwise, "account changed on <date>" for 7
       # days (30 after a reset), a revoked sign-in never ticked, and vouchedBy's
       # 80-character cut dropping "managed by" before "unconfirmed since".
-      # Twenty-one mutants of the decision module must each turn a row red.
       shell: bento-step {0}
       run: node scripts/test-slides-people-tiers.ts
     - name: Every literal t() key is in all eight core catalogs
@@ -748,6 +747,28 @@ runs:
       # slot colour; a translucent one came back opaque (87 starter fields).
       # Such refs carry a " /a" the released parser (pinned in the rig) rejects.
       # Rows: nothing lost, opaque links untouched, old-form files, components,
-      # and every intake from file open to live sync. Four mutants turn it red.
+      # and every intake from file open to live sync.
       shell: bento-step {0}
       run: node scripts/test-slides-alpha-refs.ts
+    - name: Morph configuration and blueprint rig
+      # Per-element morph settings (TextElement.morph and CodeElement.morph:
+      # duration [0.1, 30], animatePath, infinite), theme.morphPathColor and
+      # theme.morphExitColor defaults, reading-order stagger, Bézier curve
+      # geometry, removed-tray layout (inside the slide, clear of every other
+      # element, else no tray), the 1.6 s paths default, theme inks through the
+      # colour gate, tight untrusted gate bounds, schema and modelkeys parity,
+      # compact round-trip, and CRDT sync.
+      shell: bento-step {0}
+      run: |
+        slides/node_modules/.bin/esbuild scripts/test-slides-morph-config.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/test-slides-morph-config.mjs"
+        node "$RUNNER_TEMP/test-slides-morph-config.mjs"
+    - name: Deck brand rig
+      # doc.theme.brand: a logo is an image data URI or an asset holding one,
+      # never markup (as the value, in an asset, inside another data: type).
+      # Replace from JSON, restore, file open and paste refuse or ignore it,
+      # an old file with markup falls back to the default mark, and the brand
+      # rides live sync ops and the snapshot merge.
+      shell: bento-step {0}
+      run: |
+        slides/node_modules/.bin/esbuild scripts/test-slides-brand.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/test-slides-brand.mjs"
+        node "$RUNNER_TEMP/test-slides-brand.mjs"

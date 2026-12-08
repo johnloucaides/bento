@@ -17876,6 +17876,53 @@ identity port (`home/web/src/idport.ts`).
 - Guarded by `scripts/test-home-web-identity.mjs` (rows [L1] and [D1], with
   mutants) and the end-to-end rig `scripts/test-id-local-e2e.mjs`.
 
+## 2026-11-30 — Release history: `unsafe` marks (the security floor)
+
+A release found to have a known security problem is MARKED in the signed
+release history, so a host can refuse to run it and offer the release that
+fixes it.
+
+- **The mark lives in the history, not a separate file.** One new optional
+  top-level list `unsafe` in the `history.json` payload, each item exactly
+  `{version, fixed, at, ref}`. `v` stays 1 (additive). A second signed file
+  would need its own type tag, its own anti-rollback state and its own fetch,
+  and could disagree with the history it refers to; inside the history the
+  mark is atomic with the release that fixes it and rides every existing path.
+- **The floor is a set, not a number.** A release is below the floor iff it is
+  marked. `fixed` must be a strictly newer release in the same history, so the
+  newest release can never be marked and "open it in the newest" is always
+  well-defined.
+- **A fix can be marked later.** If the release that fixed an earlier one turns
+  out to have a problem too, it is marked with its own newer fix; the older
+  mark keeps naming it, unchanged. Because every `fixed` is strictly newer, a
+  chain of marks can't loop and always ends at an unmarked release. Requiring
+  an unmarked `fixed` would combine with permanent marks so that a bad fix
+  could never be marked at all.
+- **Strict grammar.** The payload's top-level keys are exactly `app`, `v`,
+  `releases` and the optional `unsafe`; anything else is refused, so a typo
+  can never silently drop a mark. Marks are unique, newest-first, at most 256;
+  `ref` is an advisory id (letters, digits, `.`, `_`, `-`, at most 40), the
+  only mark text a host shows.
+- **A mark is permanent.** `acceptHistory` refuses an incoming history that
+  lacks or changes a held mark, even at the same newest release: a mark may be
+  added without a new release, so "the newest version did not go back" alone
+  would let a replay of the pre-mark history lift it.
+- **The genuine verdict carries the mark.** `verifyServed` and
+  `verifyServedHeld` answer `genuine` with a required `unsafe` field (the mark,
+  or null). Genuine still means "this is our release"; the floor is the host's
+  second question. The type makes a TypeScript host see the field; it does not
+  make any host act on it. At this entry NO host refuses a marked release.
+  bento/home in a browser is the first to enforce marks. The browser extension
+  (plain JavaScript: its `prepare()` reads only `genuine` and would run a marked
+  release) and the native hosts do not: each must refuse marked releases
+  before it launches.
+- **Shipped behaviour is unchanged.** No shipped app imports gate 1, published
+  histories carry no marks and verify exactly as before, and neither the update
+  manifest nor the shipped self-updater changes. Native hosts parse histories
+  leniently today and must port these rules before they offer identity.
+- Guarded by `scripts/test-gate1.ts` (rows G1-G4, G6 over
+  `home/fixtures/gate1/floor/cases.json`, which is not part of the conformance
+  corpus) and five mutants in `scripts/test-gate1-mutants.ts`.
 ## 2026-11-30 — bento/talk: a missing message or file is not a deleted one (provisional, recommended; unreleased)
 
 Replaces two "known limits" of *files in messages* and the pin cleanup rule of
@@ -17973,6 +18020,26 @@ there is no route to delete either. An upload already running is not stopped.
 - **A reply or forward quotes text.** The composer has no HTML, so nothing from
   a message's markup leaves the sealed frame that way.
 
+## 2026-11-30: slides opts in to a host's declared relay
+
+Follows the kernel entry on `window.__bentoHostNet` (#1016), which said no app
+called `allowHostRelay()` yet. Slides now does, once, at boot (#1052).
+
+- **With no declaration nothing changes.** An embedded view (framed, opaque,
+  no storage) opens no socket, as before. No production host declares a
+  relay: bento/home's production frame declares `relay: null`.
+- **In an embedded view the editor does not join another relay by itself.**
+  The share gate and `collab.on` apply as they do everywhere else. The kernel
+  refuses any relay but the declared one on every path, sharing from the Share
+  panel included, so no socket opens. The editor's check only keeps its
+  automatic join (`tryJoin`) from starting a transport the kernel would close
+  at once.
+- **An audience copy joins by its own path** (`audienceMode` in main.ts), not
+  the editor's, so there the kernel's rule on the declaration is what holds it.
+- spaces and type do not opt in yet. dash stays out.
+
+Guarded by `scripts/test-slides-host-relay.mjs` and the `[policy]` rows of
+`scripts/test-net-hostrelay.ts`.
 ## 2026-11-30 — bento/mail: what is written out, and what is stored beside a file (provisional, recommended; unreleased)
 
 - **One way out, with an exact check.** `outgoing()` filters account fields
@@ -18300,3 +18367,313 @@ section O of `scripts/test-draw-editor-browser.mjs`.
 
 Guarded by `scripts/test-draw-router.ts`, `scripts/test-draw-store.ts` and
 section P of `scripts/test-draw-editor-browser.mjs`.
+
+## 2026-11-30: bento/home's live notice follows the connection, not a version (provisional)
+
+A live document opened in bento/home gets a line saying it is not live here.
+With slides joining through a declared relay, that line has to go when the
+document really is live. **Provisional:** asked of the document at runtime.
+
+- **No version list, nothing new in the signed history.** Which release joins
+  is not something the page should guess, and a notice is no reason to change
+  what the release key signs.
+- **"Live" means the relay accepted the connection.** It does not mean the
+  room has caught up or that edits have been saved. A transport that has only
+  started is not live. `bento.sync.online()` is `'open'` only
+  once the relay's socket has opened. For every join but an audience one, the
+  Room makes its 400 and 403 checks, on any credentials presented, before it
+  accepts the socket, so a refused one never opens. It does not wait for the
+  relay's `ready`. Only an audience join can be refused by opening the socket
+  and closing it (4002, 4003), so an audience copy is never asked and keeps the
+  line. A copy joins as audience by its invite's role, so the page reads that
+  as well as the copy's own. The relay can also close a socket it accepted (a
+  revoked key); the next answer brings the line back.
+- **Both ways, by a poll.** The transport's one status callback is the
+  editor's and nothing public carries an event, so the library asks every
+  2 seconds and stops when the open closes. Silence brings the line back. A
+  change shows up to one poll late, and a silent drop only once the document's
+  heartbeat notices.
+- **The answer is untrusted.** Only `true`, for the newest question on this
+  open's port, hides the line. It decides nothing about the relay, writing or
+  identity, and it is asked only where the frame lets a relay through and the
+  open is writable. Apps that do not report keep the line.
+- The line has its own element, so it never overwrites a save message.
+
+Guarded by `scripts/test-home-web-live.mjs` `[Lj]`, `[Lk]`, `[Ln]` and `[L5]`.
+
+## 2026-11-30 — bento/home in a browser: the security floor (marked releases never run)
+
+The library honours the `unsafe` marks in the signed release history.
+
+- **One refresh per visit, at start.** The library fetches every app's signed
+  history from the release channel once per visit, as soon as the kill switch
+  has answered, so a mark published after the build was made reaches this
+  visit. An open waits for it at most 4 s, then judges against what it holds
+  (the histories the build bundles are the floor offline). This reverses "a
+  file from a bundled release costs no request": it now costs the visit's one
+  refresh, and no request of its own.
+- **A marked release never runs.** A genuine file whose release is marked is
+  treated like a file that does not verify: its code never runs, the page says
+  which release and which advisory, and its document is offered read-only in
+  the newest release. The mark is checked again, against the history held at
+  that moment, just before the document's frame is made and again at its
+  handshake, so one that lands while a file opens still stops it.
+- **The newest is the newest.** The release shown must be the newest in the
+  held history, and unmarked. An older manifest is validly signed too, so one
+  replayed by the channel must not choose the release.
+- **A mark that lands after the document starts does not stop its code**, or a
+  relay connection it made: closing the document would lose what the person
+  typed. The page says so at once, the file is not written again, and the next
+  save is refused but held, so Save a copy gets the edits out. Nor does the
+  floor cover a refresh that is blocked or slower than 4 s: opens then use the
+  held histories, live session included. No production frame has a relay
+  today. Before one does, a live session must wait for a fresh history, and a
+  live open must close when its release is marked. Neither is built.
+- **Identity only above the floor, and only fresh.** In an identity-port build,
+  an open gets a port only when it runs the file's own release, writable,
+  unmarked, and this visit's refresh reached the channel for that app. A
+  read-only open (which used to get one) and an open after a failed refresh get
+  none; the port's own hook refuses a marked release again. A port is made only
+  after the visit's one refresh has been taken, so a mark never lands on an
+  open that has one, and there is nothing to close.
+- **Fresh means signed and not behind, not proven current.** Held histories
+  last one visit. On a later visit, a replayed history from before a mark is
+  taken as fresh unless the build bundles the mark, and identity is then
+  offered. Keeping the newest accepted history across visits, or signing a
+  time limit into it, would close this. Provisional (recommended): neither for
+  the first launch, because each deploy rebundles the histories. This limit
+  needs the maintainer's acceptance before launch.
+- Guarded by `scripts/test-home-web.mjs` ([B5] rows), `scripts/test-home-web-writeback.mjs`
+  ([B5 W1], [B5 R1], [B5 R2]) and `scripts/test-home-web-identity.mjs` ([B5 I1]-[B5 I3]), each with
+  a mutant. The library's byte budget goes from 40 KB to 44 KB for it.
+
+## 2026-11-30 — bento/home in a browser: a file of a marked release opens read-only in the newest, and updates on request (M1)
+
+Maintainer ruling M1: bento/home normally runs a file with the release it
+carries; if that release is marked as having a known security problem, the
+file opens read-only in the newest release, and is written only after the
+person accepts the update.
+
+- **No button to open it.** The file is genuine and the person asked to open
+  it, so its document opens read-only in the newest release at once (never
+  its own code), with its live session removed, no file handle and no
+  identity. A notice names the release, the advisory id and the newest
+  version, and offers **Update this file**. If the newest release cannot be
+  fetched or verified, nothing opens and the file is unchanged; the marked
+  code is never a fallback.
+- **An encrypted file is not shown read-only.** Its live session is inside the
+  ciphertext, where it can't be removed, so the newest release would get the
+  room and its keys once unlocked. Only a body in the app's own plaintext
+  format is shown (an allowlist). For anything else nothing runs: the page
+  gives the reason and offers only Update this file.
+- **Update keeps the file's data, not only its document.** On the click, the
+  write-back's own rules (`resplice`) put these into the newest shell: the
+  original document text exactly, live session included; every carried data
+  block (language packs); and the title, or the app's generic title for an
+  encrypted body. The first-page preview is dropped, as in every save from
+  this page. Packs matter because the update writes in place with no backup,
+  so one left out would be lost. The result is judged: it must be the newest
+  release in the held history and unmarked, so a replayed older manifest can
+  neither open a marked file nor update it. It is written in place through the
+  open's handle, never over a file that changed since it was read; without a
+  handle it downloads as a new file. It then opens like any genuine file of
+  the newest release: writable, with its own live credentials and identity
+  eligibility. Unsaved changes made in the read-only view are not carried: the
+  person is asked first.
+- The advisory id is the only mark text shown; the mark ships with the fix, so
+  it discloses nothing new.
+- Guarded by `scripts/test-home-web.mjs` ([B5 H1]-[B5 H3]),
+  `scripts/test-home-web-writeback.mjs` ([B5 H2] through a handle, [B5 H4] to
+  [B5 H9]) and
+  `scripts/test-home-web-identity.mjs` ([B5 I1]), each with a mutant.
+
+## 2026-12-06 — slides: a deck's brand logo is an inline picture, never markup
+
+`doc.theme.brand` (#1082) lets a deck replace the editor top bar's mark and
+wordmark. The bar is the app's own chrome, so what a document puts there is
+held to the narrowest form that does the job.
+
+- **A logo is an image data URI** (`data:image/png|jpeg|webp|gif|avif|svg+xml`),
+  drawn only through an `<img>`. An SVG logo is a `data:image/svg+xml` URI: an
+  image document, so nothing in it reaches the app's page. Raw markup is not a
+  logo source, even sanitized, and neither is a remote URL, any other `data:`
+  type, or an `asset:` reference.
+- **Inline in theme.brand, not in doc.assets.** An older bento/slides prunes,
+  on save, every asset it does not know is referenced, so a logo kept there
+  would be lost the first time an older copy saved a branded deck. Inline, it
+  survives (checked against the 1.3.1 code). The cost: the theme travels whole
+  in a live-sync op, so a logo is capped at 256 KB, which keeps two logos well
+  inside one relay frame.
+- **The name is text, at most 200 characters**, capped on screen at 220px; a
+  logo is 20px tall and at most 140px wide.
+- **Field by field, and malformed is harmless.** A brand whose logo fails keeps
+  its valid name and other logo. Replace from JSON, restore and loadDoc drop a
+  bad field and report it; a file or a peer carrying one (markup, a name that
+  is not a string, a brand that is not an object) keeps the value, per format
+  additivity, and the bar shows the default mark. The inspector edits only the
+  valid fields.
+- **The editor sets it** in the Deck section (Brand name, Logo, Dark logo,
+  Remove brand); the pickers use the image-insert path, so a logo gets the
+  same checks and shrinking as any picture.
+
+Guarded by `scripts/test-slides-brand.ts` and
+`scripts/test-slides-brand-browser.mjs` (and its `--mutants`).
+
+## 2026-12-06 — bento/id: an identity proof has room for a second, post-quantum signature later
+
+An identity proof (`IdentityProof`, the certificates a peer checks offline) is
+parsed with exact key sets, so any field added to it later would make every
+agent built before that field refuse the whole proof and show no identity. The
+proof now reserves one optional field, `pq`, so that a post-quantum signature
+by the directory, beside its P-256 ones, can be added later without that break.
+
+- **Nothing makes or checks a seal yet.** `pq` is a list of 1 to 8 seals, each
+  exactly `{alg, kid, text, sig}`: an algorithm name, the directory key id, the
+  signed text (a kind label, a dot, printable ASCII; at most 1,024 characters)
+  and a base64url signature (at most 11,264 characters). A well-formed `pq` is
+  accepted and ignored, whatever algorithm it names; it never changes an
+  answer, and never makes a proof resolve that would not resolve without it.
+- **A malformed `pq` refuses the proof**, like any other malformed field: a
+  `pq` that is present must be well-formed (a key holding `undefined` is not
+  absence). One seal per algorithm, key and kind, so a later verifier never
+  picks between two. Seals count toward the 64 KiB proof cap.
+- **Post-quantum keys are pinned apart from the P-256 ones**, as
+  `{"<kid>": {alg, pub}}` (`parsePqPins`), so a later algorithm is a new entry,
+  never a new shape. A malformed set stops the resolver from starting. This
+  code verifies no post-quantum algorithm, so a pinned key neither requires a
+  seal nor makes one count; a key whose algorithm an agent cannot verify is
+  never trusted.
+- **A proof without `pq` is judged exactly as before**: checked against the
+  bento/slides 1.3.1 kernel, which also carries a proof with seals to the room
+  unchanged (its parser, which only hosts run, refuses one: the reason for
+  reserving the field before any seal exists).
+
+Guarded by `scripts/test-identityport.ts` (the `[PQ …]` sections) and
+`scripts/test-identityport-mutants.ts`.
+
+## 2026-12-06 — bento/id: the directory seals with ML-DSA-65 beside its P-256 countersign
+
+bento/id's directory countersigns every roster link and every browser
+certificate with P-256. A quantum computer able to break P-256 could forge
+those countersigns for every account at once. So the directory now also signs
+with ML-DSA-65, and peers will require both signatures (hybrid: neither alone
+is enough). This is the directory half; peers' checks come in their own change.
+
+- **Two seals per browser check-in**, each `{alg: "ML-DSA-65", kid, text,
+  sig}`, in the check-in answer's `pq`, which the agent puts in its identity
+  proof's `pq` field unchanged:
+  - `pqc.v1.<n>.<chainHash>.<kid>`, where `chainHash` is base64url SHA-256 of
+    the concatenated SHA-256 of each `rip.` text, over all `n` links from
+    seq 0. Each `rip.` commits to its `ros.`, and each `ros.` to the one before,
+    so one seal binds the whole chain.
+  - `pqw.v1.<b64u(SHA-256(watt))>.<kid>`, over that check-in's `watt.`.
+  - ML-DSA-65, pure, with the context string `bento/id pq seal v1`.
+- **Sealed at check-in, never stored.** Every live browser renews its `watt.`
+  at least every 24 hours, so within 24 hours of the switch going on, every
+  live chain and certificate is sealed by the directory as it stands then.
+  That is the re-attestation before peers require seals; there is no separate
+  pass over stored chains.
+- **Behind a switch that ships off.** Seals are made only while `PQ_SEALS` is
+  exactly `"on"`. An agent built before identity proofs had room for a second
+  signature refuses a proof that carries one, so the switch stays off until
+  every host that resolves proofs runs a kernel that accepts it. While on, a
+  missing or broken key fails the check-in closed: nothing is renewed.
+- **The key** is a 32-byte ML-DSA-65 seed, minted offline by the maintainer
+  (`server/directory/pqkeys.mjs`), held only as the directory's `DIR_PQ_KEY`
+  secret, imported non-extractable, and needs the Workers compatibility flag
+  `webcrypto_modern_algorithms`.
+- **Deploy order (the maintainer's):** deploy the directory with the key and
+  the switch on; wait 24 hours; then deploy the agents that require seals.
+
+Guarded by `scripts/test-directory-browsers.ts` (section 5b).
+
+## 2026-12-06 — bento/id: a peer that pins a post-quantum key requires the directory's seals
+
+The directory can now seal each check-in with ML-DSA-65 beside its P-256
+countersign (previous entry). This is the peer half: `kernel/src/pqseal.ts`,
+called from the identity resolver.
+
+- **The rule.** When an agent pins at least one post-quantum directory key
+  (`directoryPqKeys`) whose algorithm this code verifies (today only
+  ML-DSA-65), a proof resolves only if both seals are present under ONE such
+  pinned kid, and both verify:
+  - a chain seal over exactly the proof's chain, from seq 0;
+  - a device seal over exactly the proof's `watt.`.
+  - The seals must be labelled with that kid and algorithm and signed with the
+    context `bento/id pq seal v1`.
+  - The P-256 checks still run unchanged, so the result is an AND, never an OR.
+- **Pins and seals that count for nothing.** A pin whose algorithm this code
+  does not verify is never trusted and requires nothing. A seal under an
+  unpinned kid or an unverified algorithm is ignored. With no verified pin,
+  seals are not read.
+- **Order.** The seals are checked right after the chain, before it can
+  become (or fork) the anchor's longest chain. A proof that fails them
+  cannot poison the anchor.
+- **Verifier.**
+  - Native WebCrypto is used when `SubtleCrypto.supports` says it can import
+    the key and verify with a context.
+  - Otherwise the host's injected verifier (`pqVerify`) is used. The kernel
+    bundles no post-quantum library; the web host bundles one.
+  - With neither, every proof is null. It is never P-256 alone.
+  - Key and signature lengths are checked before any verifier runs.
+- **Enforcement starts with the pin.** Nothing pins a post-quantum key yet.
+  Pinning one in `kernel/src/directory-keys.ts` is a later kernel change, and
+  it follows the deploy order: deploy the directory with seals switched on,
+  wait 24 hours so every live browser has checked in and been sealed, then
+  release the builds that pin the key.
+
+Guarded by `scripts/test-identityport.ts` ([PQ seals], [PQ verifier], [PQ pins])
+and its mutant rig.
+
+## 2026-12-06 — bento/home: the identity build carries the seals and a pinned ML-DSA verifier
+
+- **The agent carries the directory's seals.** It keeps the seals from the same check-in as its countersign and its
+  chain from seq 0, and puts them in its proof. A check-in that brings none drops them. Seals that would make
+  the proof unparseable are dropped and the proof kept.
+- **The verifier.** The resolver uses the browser's WebCrypto when it verifies ML-DSA-65. Otherwise it uses
+  `@noble/post-quantum`, pinned to exactly 0.7.1 in `home/web/package.json` and its lockfile (ML-DSA only, verify
+  only). A build that resolves proofs refuses any other installed version.
+- **Pins.**
+  - A production identity build pins the kernel's `DIRECTORY_PQ_KEYS` (none yet).
+  - A development port build pins only test keys (`--directory-pq-keys`, beside `--directory-keys`). A
+    production post-quantum kid or key there is refused.
+- **Byte budget (D5).** The identity library, without bundled histories, may be at most what it was before ML-DSA
+  (122,046 bytes), plus 25 KB for the verifier, plus the pinned post-quantum keys themselves. Each pinned key is
+  about 2.6 KB of base64url, which the "+25 KB" estimate did not count.
+- **Known gaps before enforcement (for the pre-launch audit).** Pinning a post-quantum key makes seals required.
+  These two gaps must be closed or accepted before that pin ships:
+  - **Native device certificates (dev2) carry no seals.** Only the web check-in (`/v1/home/checkin`) seals. A
+    native host's proofs would be refused by every peer that requires seals, until natives have a check-in path
+    that seals.
+  - **Only the web check-in seals.** A chain is re-attested only when one of its browsers checks in. An account
+    whose browsers are all offline through the 24-hour wait is sealed at its next check-in. Until then, its proofs
+    are refused by peers that require seals. Nothing else (a link, a deletion record, an incident record) carries
+    a seal.
+- **Known item, not post-quantum (for the pre-launch audit).** The [N3] row in `scripts/test-home-web-identity.mjs`
+  ("Stop using it" withdraws the identity for the rest of the open) does not check that `whoami` answers null after
+  the withdrawal. Removing the `withdrawn` test from idport.ts's whoami leaves that row green, on main as well as
+  here.
+
+## 2026-12-06 — No mutant suites; a change's rows are shown red on base
+
+- **Decision (maintainer).** The repo keeps no mutant suites. Every `scripts/test-*-mutants` rig, the anchor,
+  guard, scope and tree machinery under `scripts/lib/`, the desktop host's `lock-mutants.py`, and every
+  `--mutants` flag and its CI step are gone. This supersedes the earlier entries that ask for mutants, anchored
+  mutants, or "named rows and mutants" as a condition of approval, including the security conditions on #893's
+  lock rig. Those entries stay as history.
+- **What replaces them: red on base.** When a change edits source and also edits a rig that reads that source,
+  `scripts/check.mjs --affected` runs the head's rig against the base's source. It must go red there on a row,
+  or fail to load a file or export that the change adds. If it passes on base, or crashes without a red row, the
+  check fails. A row that held before the change still holds on base, so the rows that go red are the ones the
+  change made meaningful.
+- **Waiver.** A change with no behaviour change (a refactor, or a rig for behaviour that already held) carries
+  `Red-on-base: none — <reason>`, or `Red-on-base: <rig> none — <reason>` for one rig, in the pull request's
+  last commit message (CI fetches only that one; locally every commit since the base counts). It is printed as
+  waived and never counted as shown.
+- **Where it runs.** On a pull request, and locally with `--affected`. Not on a push to main. A rig in the full
+  tier, or one whose base needs a shell build past the run's budget, is listed NOT RUN. The PR body then carries
+  the output of `node scripts/check.mjs --red-on-base <rig>`. `scripts/test-red-on-base.mjs` (fast) holds it,
+  including the control: a changed row that does not reach the change makes the check fail.
+- **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
+  fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
+  per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.

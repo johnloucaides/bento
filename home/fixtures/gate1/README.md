@@ -63,6 +63,16 @@ The releases in the history:
 - **1.2.0** has its own runtime;
 - **0.9.0** is from before previews, so it saves no remover.
 
+### The security floor (`floor/`, NOT part of this corpus)
+
+`floor/cases.json` holds the rows for `unsafe` marks in a history (a release
+marked as having a known security problem, and the release that fixes it):
+the grammar, anti-rollback of marks, and the mark a genuine verdict carries.
+They apply to the synthetic history above and are read by
+`scripts/test-gate1.ts` only. They are kept out of `expected.json` on purpose:
+the native ports don't implement the floor yet, and must port these rows
+before they offer identity.
+
 ## Encodings, per field (never compare across them)
 
 | field | encoding |
@@ -202,15 +212,15 @@ A differential fuzz between the reference and a port can't see a bug they share,
 and two such bugs were found in the reference: `/` as an attribute separator, and
 a case fold that changed the string's length.
 
-The oracle mutates genuine files the ways scanners disagree. It loads every
-mutant gate1 calls GENUINE with no CSP, in BOTH Chromium and WebKit
+The oracle varies genuine files the ways scanners disagree. It loads every
+variant gate1 calls GENUINE with no CSP, in BOTH Chromium and WebKit
 (`ORACLE_ENGINES`), and fails unless exactly the loader and the remover ran. One
 engine isn't enough: a Chromium-only run missed a bypass that a WebKit run found.
 
 Each failure is written to `oracle-failures/` with that release's unsigned
 `history.json`. Every file there is expected UNKNOWN against it. A port can run
 the folder as is; then promote the case into the generator as a declared row. A
-port that lifts the mutant generator should take the text between the
+port that lifts the variant generator should take the text between the
 `// --- a synthetic release` and `// --- the browsers` markers.
 
 ## Changing the rules

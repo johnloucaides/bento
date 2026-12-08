@@ -11,6 +11,31 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **Blueprint paths for formula and code morphs.** A formula or code block on a
+  Morph slide can show its paths while you present (Animate → Show paths): each
+  moving symbol travels along a drawn curve, symbols leave in reading order, and
+  what was removed is framed in red and set aside in a small tray. The tray
+  stays on the slide and clear of everything else on it; when there is no room,
+  the removed symbols fade where they stood. With paths shown the morph takes
+  1.6 seconds unless you set its time, so the paths can be followed. The block
+  can also set its own morph time and replay its morph in a loop, and the deck
+  can choose the path and removal colours. Large morphs with paths stay
+  responsive: paths are drawn for the first 400 symbols. Older versions of Bento open these
+  files and play an ordinary morph. A chart now also follows a deck's own morph
+  duration, and charts paired by morph name animate their data like charts
+  paired by id. Thanks to tikurahul.
+- **Brand a deck.** The Deck section of the slide panel has Brand name, Logo
+  and Dark logo rows. They replace the bento/slides mark and name in the
+  editor's top bar for this deck, and Remove brand puts them back. A logo is a
+  picture (PNG, JPEG, WebP, GIF, AVIF or SVG) of up to 256 KB, stored in the
+  file and always shown as an image. Older versions of Bento ignore the brand
+  and keep it when they save. Thanks to tikurahul.
+
+## [1.3.1] — 2026-12-05
+
+- **Security: update this file. This release fixes issues in live editing
+  found in our own review.** What they were is described here once people
+  have had time to update.
 - **Speaker notes start folded, and fold out of the way.** A new editor
   opens with the whole canvas; folded, the notes take no room at all. A notes
   button beside Slideshow shows and hides them, and carries a dot when the

@@ -107,7 +107,7 @@ jobs:
         # K5 (security): a differential fuzz can't see a bug the reference and a
         # port SHARE, and both the "/" attribute separator and the length-changing
         # case fold were shared. So genuine files are mutated the ways scanners
-        # split, and every mutant gate1 calls GENUINE is loaded with NO CSP, in
+        # split, and every variant gate1 calls GENUINE is loaded with NO CSP, in
         # Chromium AND WebKit: exactly the loader and the remover may run. A fixed seed, plus a short
         # random run whose seed is printed for replay. Any failure is written to
         # home/fixtures/gate1/oracle-failures/ as a corpus row.
@@ -187,6 +187,13 @@ jobs:
         # primary in both themes, and N language rebuilds leaving one set of
         # window/document listeners and bar observers.
         run: node scripts/test-slides-topbar-browser.mjs
+      - name: Deck brand in Chromium
+        # The top bar draws a brand logo only as an <img>, 20px tall and at most
+        # 140px wide, light and dark; a name is text, capped; an old file with
+        # markup or a malformed brand opens on the default mark, also by a sync
+        # op; the Deck section's Brand rows set, change and remove it with undo;
+        # save → reopen keeps the logo inline.
+        run: node scripts/test-slides-brand-browser.mjs
       - name: A slide can be dragged to the end of the sidebar in Chromium
         # #761: the gap after the last thumbnail and the New slide button both
         # accept a slide drag and land it last, its states travelling with it;
@@ -397,6 +404,17 @@ jobs:
         # of box scale + spring travel; a positive control shows the travel is
         # on screen and the spring-scale counter-scale would miss.
         run: node scripts/test-slides-math-morph-browser.mjs
+      - name: A code morph's removed tray stays clear of other elements in Chromium
+        # #1101: with paths shown, the starter deck's slide 5 to 6 code morph
+        # parks its removed tokens in a tray measured by getBoundingClientRect
+        # mid-morph: inside the slide and off every other element's box. With
+        # the caption pulled up under the code (the old rule's tray lands on it
+        # and on the tile, the positive control) there is no room and no tray:
+        # the removed tokens fade where they stood. With no duration named the
+        # morph runs the 1.6 s paths default, not the deck's 0.65 s. A looping
+        # morph stops on leaving the slide, on Esc and with reduced motion; a
+        # 600-line code morph with paths enters within 1.5 s.
+        run: node scripts/test-slides-morph-tray-browser.mjs
       - name: A file another program changed, in Chromium
         # Real file handles, handed in through launchQueue: an outside edit
         # brings up the banner and is never overwritten (auto-save and Cmd-S);
@@ -409,9 +427,7 @@ jobs:
         # The saved live deck in a sandboxed frame: with the host's relay
         # declared it joins its room on the real relay Room and the owner sees
         # it; with nothing declared, a null relay or another relay, it opens no
-        # socket and (none, null) never starts a relay transport. Its --mutants
-        # (slides never opts in; tryJoin ignores or skips the declaration) are
-        # the full tier's.
+        # socket and (none, null) never starts a relay transport.
         run: node scripts/test-slides-host-relay.mjs
 
   slides-editor-browser:
