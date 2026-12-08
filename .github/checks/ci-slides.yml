@@ -284,6 +284,8 @@ jobs:
         # during a write stays dirty, writes never overlap, the dot goes out
         # only when the deck on screen is the one on disk.
         run: node scripts/test-slides-save-browser.mjs
+      - name: Representative 141 MB deck edit, recovery and native save benchmark
+        run: node scripts/test-slides-large-deck-browser.mjs
       - name: Saved document layout in Chromium
         # A deck with a picture saves as the document on one line and the
         # picture data LAST on its own line ("assets":…) — so an agent can stop
