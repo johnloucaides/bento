@@ -34,8 +34,9 @@ import { startPresentation } from '../present'
 import { walkSource, wouldPair } from './morph'
 // serializeFile (plain output) is deliberately NOT imported here: every path
 // in this file writes a real file for a person, so all of them must inherit an
-// active password. serializeAuto is the only encryption-aware serializer.
-import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, embeddedDocBlock, fileBase, fileChangedOnDisk, hasFileHandle, hostCan, isBodySealed, isEncryptionActive, keepMineOverDisk, onFileChangedOnDisk, openedFileName, parseEnvelope, readDiskVersion, saveFile, serializeAuto, setEncryptionPassword, suggestedFileName, writeDocumentRevision, writeUpdatedFileAs, type EncEnvelope } from '../save'
+// active password. Document-copy saves use the encryption-aware kernel writer.
+import { copy as copyDocumentValue } from '../../../kernel/src/documentvalue.ts'
+import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, embeddedDocBlock, fileBase, fileChangedOnDisk, hasFileHandle, hostCan, isBodySealed, isEncryptionActive, keepMineOverDisk, onFileChangedOnDisk, openedFileName, parseEnvelope, readDiskVersion, saveFile, setEncryptionPassword, suggestedFileName, writeDocumentRevision, writeDocumentCopy, type EncEnvelope } from '../save'
 import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
@@ -1364,11 +1365,11 @@ export class Editor {
 
   /** A sealed hand-out: present-only player file, no editor, no live session. */
   private async savePresentationPackage() {
-    const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').BentoDoc
+    const clone = copyDocumentValue(this.store.doc)
     clone.readonly = true
     stripCollabSecrets(clone) // a sealed package must not join (or leak) the live room
     try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'presentonly' })
+      const ok = await writeDocumentCopy(clone, { suffix: 'presentonly' })
       if (ok) this.toast(t('Presentation package saved — it opens straight into the show'))
     } catch {
       this.toast(t('Saving failed'))
@@ -1411,10 +1412,10 @@ export class Editor {
     copy.docId = this.store.doc.docId // same document: the audience follows THIS deck
     if (missingAssets.length) this.toast(t('Some offloaded images are not on this machine yet and will be missing from the copy'))
     try {
-      // serializeAuto, like every other copy written for a person: an active
+      // The document-copy writer, like every other copy written for a person: an active
       // password reaches the file. A viewer of an encrypted deck needs the
       // password, which is what encrypting the deck meant.
-      const ok = await writeUpdatedFileAs(await serializeAuto(copy), copy, { suffix: 'audience', keepHandle: false })
+      const ok = await writeDocumentCopy(copy, { suffix: 'audience' })
       if (ok) this.toast(t('Audience copy saved — it opens into the show and follows you while you are live'))
     } catch {
       this.toast(t('Saving failed'))
@@ -1453,7 +1454,7 @@ export class Editor {
     }
     const clone = readerCopy(this.store.doc)
     try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'viewonly' })
+      const ok = await writeDocumentCopy(clone, { suffix: 'viewonly' })
       if (ok) this.toast(t('Read-only copy saved — it follows the live session, view only'))
     } catch {
       this.toast(t('Saving failed'))
@@ -1480,7 +1481,7 @@ export class Editor {
     // it — a v2 room is verified through the owner→invite→member chain.
     const clone = await inviteCopy(this.store.doc, c.ownerPriv)
     try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'invite' })
+      const ok = await writeDocumentCopy(clone, { suffix: 'invite' })
       if (ok) this.toast(t('Editor copy saved — recipients join live with edit access'))
     } catch {
       this.toast(t('Saving failed'))
@@ -1628,16 +1629,16 @@ export class Editor {
   }
 
   private async saveAsTemplate() {
-    const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').BentoDoc
+    const clone = copyDocumentValue(this.store.doc)
     clone.template = true
     stripCollabSecrets(clone) // instances mint their own credentials
     delete (clone as { docId?: string }).docId
     try {
-      // serializeAuto, never serializeFile: a template is the copy people hand
+      // The encryption-aware writer, never serializeFile: a template is the copy people hand
       // around, and a password-protected deck saved as one wrote its body in
       // PLAINTEXT while the preview veto still made the file thumbnail as
       // locked — it looked protected and was readable in any text editor.
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'template' })
+      const ok = await writeDocumentCopy(clone, { suffix: 'template' })
       if (ok) this.toast(t('Template saved — every open of it starts a fresh deck'))
     } catch (err) {
       console.error(err)
