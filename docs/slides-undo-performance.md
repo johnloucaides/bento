@@ -191,3 +191,27 @@ Standalone recovery remains whole-snapshot; this benchmark exposes that cost
 rather than claiming it was removed. The 1,000-edit endurance target and
 historical baseline comparison remain separate. Upstream integration PR #25
 must qualify and merge before this PR lands.
+
+
+## Phase 8c — visible endurance measurements
+
+The initial packaged 141 MB / 1,487-slide benchmark passed 30 real edits,
+acknowledged recovery, undo/redo, bounded preview DOM and native save integrity
+in [CI run 48046616813](https://github.com/johnloucaides/bento/actions/runs/48046616813)
+(30.6 s for the rig). The successful-step output was suppressed by the check
+runner, so its detailed heap and latency numbers were not recovered from the
+job log. Version-retention optimization subsequently passed 49 fresh checks in
+[run 48046720582](https://github.com/johnloucaides/bento/actions/runs/48046720582).
+
+The next run defaults to 100 edits (ten batches); full/release sweep config
+requests 1,000. A compact BENCH metrics JSON record reports boot, p95
+input-to-model round-trip, undo, post-GC heap samples, sampled pre-GC heap,
+mounted previews, recovery acknowledgements and logical payload, version
+count, and native-write count, bound, elapsed time and saved size. The
+check runner displays this record for a successful run of this one rig
+and reports its measured process-tree peak when available. Neither sampled
+heap nor process-tree peak is a direct measure of renderer-only peak RSS.
+The 100-edit qualification is temporarily fast to obtain visible results;
+move the rig to full after qualification per upstream timing policy.
+No numeric heap or latency target is declared passed yet. The exact user
+deck and 7 GB machine remain untested.
