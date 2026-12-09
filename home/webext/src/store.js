@@ -454,7 +454,31 @@ const hKey = (path) => `h${S}${path}`
  */
 export async function recordSaved(path, html, deps) {
   if (!path) return
-  const hash = await blockHash(html, deps)
+  const block = docBlock(String(html ?? ''))
+  const hash = block == null ? null : await deps.sha256(new TextEncoder().encode(block))
+  // Experimental host observation: a completed host-mediated write of an
+  // encrypted envelope is evidence to become more restrictive. No password,
+  // decryption or page-provided seal boolean is needed. This is deliberately
+  // conservative: a bento/enc marker is sufficient to deny plaintext
+  // recovery even if the rest of the envelope is malformed or unfamiliar.
+  // Never infer authorization to unseal from a later plaintext write.
+  if (deps.experimentalRecovery === true) {
+    if (!deps.db.atomic) throw Error('observed recovery seal requires atomic storage')
+    let encrypted = false
+    if (block != null) {
+      try { encrypted = JSON.parse(block)?.format === 'bento/enc' }
+      catch { /* malformed block is not affirmative unseal evidence */ }
+    }
+    await deps.db.atomic(async db => {
+      if (encrypted) {
+        await db.put(sealKey(path), { at: deps.now() })
+        await removeEntry(path, recoveryName, { ...deps, db })
+      }
+      if (hash) await db.put(hKey(path), { hash, at: deps.now() })
+      else await db.del(hKey(path))
+    })
+    return
+  }
   if (hash) await deps.db.put(hKey(path), { hash, at: deps.now() })
   else await deps.db.del(hKey(path))
 }
