@@ -18,17 +18,17 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// A trusted Forge session authority must verify the issuer, audience, subject,
-// entitlement, expiry, certificate and token/key binding BEFORE constructing
-// this input. This is deliberately not an OIDC verifier or enrollment API.
-// Never accept these values from the renderer. No refresh or service fallback.
+// Trusted Forge session configuration. Never accept from the renderer.
+// Admission verifies a narrow pinned signed-token profile; Forge must provision
+// the trust policy and authoritative revocation callback. KAS decides entitlement.
+// No refresh or service fallback.
 type UserSession struct {
 	Origin, KAS, Issuer string
 	Attributes []string
 	Roots *x509.CertPool
 	Certificate tls.Certificate
 	AccessToken string
-	Expires time.Time
+	Admission AdmissionPolicy
 	DPoPKey *rsa.PrivateKey
 }
 
@@ -36,12 +36,13 @@ type sessionToken struct {
 	mu sync.Mutex
 	token string
 	expires time.Time
+ active func() bool
 }
 
 func (s *sessionToken) Token() (*oauth2.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.token == "" || !time.Now().Add(15*time.Second).Before(s.expires) {
+	if s.token == "" || s.active == nil || !s.active() || !time.Now().Add(15*time.Second).Before(s.expires) {
 		return nil, errors.New("session credential unavailable")
 	}
 	return &oauth2.Token{AccessToken:s.token, TokenType:"DPoP", Expiry:s.expires}, nil
@@ -69,12 +70,17 @@ func NewUserAdapter(cfg UserSession) (*Adapter, func(), error) {
 	if err := validatePolicy(cfg.KAS,cfg.Attributes,true,[]string{cfg.KAS},cfg.Attributes); err != nil {
 		return nil,nil,err
 	}
-	if cfg.DPoPKey == nil || cfg.DPoPKey.N == nil || cfg.DPoPKey.N.BitLen() < 2048 || cfg.DPoPKey.Validate() != nil || cfg.AccessToken == "" || !time.Now().Add(15*time.Second).Before(cfg.Expires) {
-		return nil,nil,errors.New("invalid session credential")
-	}
+	if cfg.Issuer != cfg.Admission.Issuer { return nil,nil,errAdmission }
+ identity,err := verifyAdmission(cfg.Admission,cfg.AccessToken,cfg.Certificate,cfg.DPoPKey,time.Now())
+ if err != nil { return nil,nil,err }
+ leaf,err := x509.ParseCertificate(cfg.Certificate.Certificate[0])
+ if err != nil { return nil,nil,errAdmission }
+ if leaf.NotAfter.Before(identity.expires) { identity.expires=leaf.NotAfter }
+ if !time.Now().Add(15*time.Second).Before(identity.expires) { return nil,nil,errAdmission }
 	client, err := newSessionHTTP(cfg.Origin,cfg.Roots,cfg.Certificate)
 	if err != nil { return nil,nil,err }
-	tokens := &sessionToken{token:cfg.AccessToken,expires:cfg.Expires}
+	active := cfg.Admission.Active
+ tokens := &sessionToken{token:cfg.AccessToken,expires:identity.expires,active:func()bool{return active(identity.subject)}}
 	key := ocrypto.FromRSA(cfg.DPoPKey)
 	source, err := sdk.NewOAuthAccessTokenSource(tokens,nil,&key)
 	if err != nil { tokens.revoke();client.CloseIdleConnections();return nil,nil,errors.New("session token setup failed") }
