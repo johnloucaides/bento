@@ -94,7 +94,7 @@ func NewUserAdapter(cfg UserSession) (*Adapter, func(), error) {
 		sdk.WithLogger(slog.New(slog.NewTextHandler(io.Discard,nil))))
 	if err != nil { tokens.revoke();client.CloseIdleConnections();return nil,nil,errors.New("user SDK setup failed") }
 	closeSession := func(){tokens.revoke();client.CloseIdleConnections();_ = s.Close()}
-	a,err := New(s,cfg.KAS,cfg.Attributes)
+	a,err := newAdapter(s,cfg.KAS,cfg.Attributes)
 	if err != nil { closeSession();return nil,nil,err }
 	return a,closeSession,nil
 }
