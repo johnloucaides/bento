@@ -521,3 +521,15 @@ clients; integrate a 100-edit comparison using the same large-deck fixture.
 Production recovery-delta advertisement remains off. Do not merge an
 activation change before trusted host seal/unseal, compatibility, and browser
 qualification gates are closed. The standalone path still writes full JSON.
+
+### Phase 8h.1 qualification update
+
+Small Chromium fixture passed in CI run 48286341525 (7 fresh checks, no
+failures; recovery rig 2.1 s). The quick step now explicitly selects the
+141 MB fixture for this PR's qualification, rather than waiting for a local
+release sweep. The runner prints only validated, bounded numeric transfer
+measurements from this named rig (including process-tree peak if available).
+The rig also checks ordinary legacy remove after reload, leaving only the
+generation fence in its isolated database. Large fixture and delete
+qualification remain pending. Return the large rig to the full tier after
+observing its cost; no production activation or release is attempted.
