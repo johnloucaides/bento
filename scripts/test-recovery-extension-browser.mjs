@@ -7,7 +7,7 @@
 // worker dispatch and extension-origin IndexedDB. Synthetic local files only.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,6 +18,7 @@ const work = mkdtempSync(join(tmpdir(), 'bento-recovery-extension-'))
 const ext = join(work, 'extension')
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const large = process.env.BENTO_RECOVERY_LARGE === '1'
+const frozen = process.env.BENTO_RECOVERY_FROZEN === '1'
 // bento/slides 1.2.12-era source, predates recovery-delta-v1.
 const OLD = '1d063726da1e38753080785bca80edd2eef2b631'
 let ctx
@@ -54,6 +55,39 @@ try {
   writeFileSync(oldSource, historical)
   writeFileSync(oldEntry, "import * as old from './old-docstore.ts'; globalThis.oldRecovery = old")
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [oldEntry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + oldBundle])
+  let oldShell
+  if (frozen) {
+    // Rebuild unmodified historical sources, not a release or signed artifact.
+    // Reuse installed dependencies only if the lockfile package entries
+    // match exactly. Keep generated files out of the current checkout.
+    const tree = join(work, 'historical-tree'), archive = join(work, 'historical.tar')
+    mkdirSync(tree)
+    execFileSync('git', ['-C', root, 'archive', '--format=tar', '--output=' + archive, OLD])
+    execFileSync('tar', ['-xf', archive, '-C', tree])
+    rmSync(archive)
+    const lock = dir => JSON.parse(readFileSync(join(dir, 'slides/package-lock.json'), 'utf8')).packages
+    const historicalPackages = lock(tree), currentPackages = lock(root)
+    delete historicalPackages['']; delete currentPackages['']
+    // Later builds added tooling packages, but every historical package
+    // entry (including resolved URL and integrity) must still match exactly.
+    // Remove later-only packages from the disposable copy, not the checkout.
+    for (const [name, expected] of Object.entries(historicalPackages)) {
+      assert.deepEqual(currentPackages[name], expected, 'historical lock entry differs: ' + name)
+    }
+    cpSync(join(root, 'slides/node_modules'), join(tree, 'slides/node_modules'), { recursive: true, verbatimSymlinks: true })
+    const extras = Object.keys(currentPackages).filter(name => !Object.hasOwn(historicalPackages, name))
+    for (const name of extras) {
+      assert(/^node_modules\/(?:@[^/]+\/)?[^/]+(?:\/node_modules\/(?:@[^/]+\/)?[^/]+)*$/.test(name) &&
+        !name.split('/').some(part => part === '.' || part === '..'), 'unexpected lock path: ' + name)
+      assert(!Object.keys(historicalPackages).some(key => key.startsWith(name + '/')), 'later-only package contains historical dependency: ' + name)
+      rmSync(join(tree, 'slides', name), { recursive: true, force: true })
+    }
+    console.log('ok    historical lock entries match; removed ' + extras.length + ' later-only packages')
+    execFileSync('npm', ['run', 'build:single'], { cwd: join(tree, 'slides'), stdio: 'inherit',
+      env: { ...process.env, BENTO_TEST_SEAL: '0' } })
+    oldShell = readFileSync(join(tree, 'slides/dist-single/Bento_Slides.bento.html'), 'utf8')
+    console.log('ok    rebuilt historical single-file editor at ' + OLD)
+  }
   const a = join(work, 'a.bento.html'), b = join(work, 'b.bento.html')
   for (const file of [a, b]) writeFileSync(file, '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>')
 
@@ -233,6 +267,85 @@ try {
   assert(replacement, 'new client reads old full snapshot and establishes fresh incremental generation')
   console.log('ok    historical client reads/deletes incremental recovery; new client reads old write and establishes new generation')
   console.log('HISTORICAL RECOVERY CLIENT ' + OLD)
+  if (frozen) {
+    const c = join(work, 'historical-editor.bento.html')
+    const fixture = '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>'
+    writeFileSync(c, oldShell)
+    await ctx.addInitScript(() => { try { localStorage.setItem('bento-slideshow-started', '1') } catch {} })
+    const editor = await ctx.newPage()
+    const errors = []
+    editor.on('pageerror', e => errors.push(e.message))
+    await editor.goto(pathToFileURL(c).href)
+    await editor.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-topbar .ed-title'))
+    const original = await editor.evaluate(() => JSON.parse(JSON.stringify(window.bento.doc)))
+    assert(original.docId && original.slides.length, 'historical editor produced a real document')
+    await editor.close()
+    // The stock shell may generate a fresh docId on each boot. Freeze the
+    // observed document into its normal plaintext doc block so the same
+    // identity is used for the recovery and every subsequent editor boot.
+    const block = /(<script\b[^>]*\bid=["']bento-doc["'][^>]*>)[\s\S]*?(<\/script>)/gi
+    assert.equal([...oldShell.matchAll(block)].length, 1)
+    const shell = oldShell.replace(block, (_all, start, end) => start + JSON.stringify(original).replace(/</g, '\\u003c') + end)
+    writeFileSync(c, fixture)
+    const seedPage = await open(c)
+    const target = 'Historical editor restored edit'
+    const seeded = await seedPage.evaluate(async ({ original, target }) => {
+      const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
+      const real = negotiatedRecoveryTransport(docStore())
+      const status = await real.status()
+      if (!status.ok || status.generation !== null) return false
+      const doc = { ...original, title: target }
+      const plan = planRecoveryChunks(doc, Date.now(), status.generation)
+      return !!plan && (await transferRecoveryChunks(real, plan, () => false)).kind === 'stored'
+    }, { original, target })
+    assert(seeded, 'new client seeded recovery for historical editor document')
+    await seedPage.close()
+    writeFileSync(c, shell)
+    const oldPage = await ctx.newPage()
+    oldPage.on('pageerror', e => errors.push(e.message))
+    oldPage.on('dialog', d => d.dismiss())
+    await oldPage.goto(pathToFileURL(c).href)
+    await oldPage.waitForFunction(id => window.bento?.doc?.docId === id, original.docId)
+    const restore = oldPage.locator('.ed-recover').getByRole('button', { name: /^Restore(?: anyway)?$/ })
+    await restore.click({ timeout: 20000 })
+    await oldPage.waitForFunction(title => window.bento.doc.title === title, target)
+    assert(await oldPage.evaluate(id => window.bento.doc.docId === id, original.docId))
+    const next = 'Historical editor autosaved edit'
+    // Observe only the successful host reply to the actual old editor's
+    // checkpoint containing this edit, not an earlier restore checkpoint.
+    await oldPage.evaluate(title => {
+      const pending = new Set()
+      window.oldCheckpointStored = false
+      window.addEventListener('message', ev => {
+        const d = ev.data
+        if (ev.source !== window || !d?.__bento_tray__) return
+        if (d.dir === 'req' && d.op === 'store.set' && d.payload?.name === 'recovery') {
+          try {
+            const snap = JSON.parse(new TextDecoder().decode(d.payload.bytes))
+            if (snap.title === title) pending.add(d.id)
+          } catch { /* not the target checkpoint */ }
+        }
+        if (d.dir === 'res' && pending.delete(d.id) && d.result?.ok) window.oldCheckpointStored = true
+      })
+    }, next)
+    await oldPage.locator('.ed-topbar .ed-title').fill(next)
+    await oldPage.locator('.ed-topbar .ed-title').press('Enter')
+    await oldPage.waitForFunction(title => window.bento.doc.title === title, next)
+    await oldPage.waitForFunction(() => window.oldCheckpointStored, null, { timeout: 15000 })
+    await oldPage.close()
+    writeFileSync(c, fixture)
+    const verify = await open(c)
+    const exact = await verify.evaluate(async ({ next, id }) => {
+      const store = globalThis.rig.docStore()
+      const snapshot = JSON.parse(new TextDecoder().decode(await store.get('recovery')))
+      const doc = JSON.parse(snapshot.json)
+      return snapshot.docId === id && doc.docId === id && doc.title === next && await store.delete('recovery')
+    }, { next, id: original.docId })
+    assert(exact, 'current client reads exact historical editor autosave')
+    assert.deepEqual(errors, [], 'historical editor has no page errors')
+    await verify.close()
+    console.log('ok    historical packaged editor offers and restores new recovery, then autosaves an edit through its old lifecycle')
+  }
 } finally {
   try { await ctx?.close() } finally { rmSync(work, { recursive: true, force: true }) }
 }
