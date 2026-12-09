@@ -616,6 +616,22 @@ function report(c, r) {
       } catch { /* malformed diagnostic is not a test result */ }
     }
   }
+  if (r.status === 'ok' && label(s) === 'test-recovery-idb-browser.mjs' && r.out) {
+    const line = r.out.split('\n').find(l => l.startsWith('RECOVERY BROWSER '))
+    if (line && line.length <= 4096) {
+      try {
+        const raw = JSON.parse(line.slice('RECOVERY BROWSER '.length))
+        const fields = ['size', 'sent', 'stages', 'maxChunk', 'ms']
+        const pick = value => Object.fromEntries(fields.map(key => [key, value?.[key]]))
+        const initial = pick(raw.initial), incremental = pick(raw.incremental)
+        if ([...Object.values(initial), ...Object.values(incremental)].every(n => Number.isFinite(n) && n >= 0) &&
+            raw.aborted === true) {
+          console.log('RECOVERY BROWSER ' + JSON.stringify({ initial, incremental, aborted: true }))
+          if (r.peakMb) console.log('RECOVERY BROWSER process-tree peak MiB ' + Math.round(r.peakMb))
+        }
+      } catch { /* diagnostics never substitute for a passing rig */ }
+    }
+  }
   if (r.status === 'FAIL' && r.out) {
     if (ON_CI) console.log(`::group::${s.id} output (its failing lines, then its last 25)`)
     console.log(failText(r.out))
