@@ -146,6 +146,25 @@ try {
   assert.equal(read.slides, large ? 1487 : 20)
   assert.equal(read.bytes, report.incremental.size)
   console.log('ok    browser IndexedDB initial and incremental commits, abort rollback, exact legacy read after reload')
+  const deleted = await page.evaluate(async () => {
+    const { store } = globalThis.rig
+    const db = store.idbAdapter('recovery-browser-rig')
+    const deps = { db, now: () => Date.now(), txid: () => crypto.randomUUID() }
+    const path = '/fixture/deck.bento.html', name = 'recovery'
+    const before = await store.recoveryStatus(path, {}, deps)
+    const removed = await store.remove(path, { name }, deps)
+    const after = await store.recoveryStatus(path, {}, deps)
+    const head = await store.get(path, { name }, deps)
+    const keys = await db.keys('', '\uffff')
+    // The isolated database held only this recovery. Deleting via the
+    // ordinary reader API leaves its generation fence, not any media chunks.
+    return removed.ok && head.ok && !head.found && before.ok && after.ok &&
+      after.generation !== before.generation && after.sizes === null &&
+      keys.length === 1 && keys[0].startsWith('f' + String.fromCharCode(0))
+  })
+  assert(deleted, 'legacy delete removes committed and staged bytes, retaining only generation fence')
+  console.log('ok    legacy delete purges the recovery partition')
+
 } finally {
   await browser.close()
 }
