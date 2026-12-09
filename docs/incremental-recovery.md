@@ -533,3 +533,34 @@ The rig also checks ordinary legacy remove after reload, leaving only the
 generation fence in its isolated database. Large fixture and delete
 qualification remain pending. Return the large rig to the full tier after
 observing its cost; no production activation or release is attempted.
+
+## Phase 8h.2 — installed-extension browser qualification
+
+PR #36 merged as 018b6e599e67f084c40e7877afd43f375d5b40ac after
+CI 48287550824 (6 fresh, 1 cached, zero failures). Large Chromium IDB
+rig took 8.0s. Initial transfer 141,000,058 logical bytes, 278 stages,
+1,985ms; metadata edit 5,995,528 logical bytes, 143 stages, 362.4ms;
+maximum stage 1,048,576 bytes; process-tree peak 1,223 MiB. Reduction
+95.75% for a single edit, not the integrated 100-edit workload. Real
+transaction abort, exact legacy read after reload and delete passed.
+The large rig returns to full tier per the existing timing policy.
+
+The new installed-extension rig uses Playwright Chromium, a temporary
+profile, an unpacked copy of the actual extension, two synthetic local
+files and bundled production kernel clients. It opts in only in the
+copied worker dependency and copied page capability advertisement;
+no production code, permission or security check is changed. The ordinary
+browser extension file-access setting is enabled only in the disposable
+profile. It exercises real page-world messages, isolated relay, runtime
+JSON/base64 messaging, worker sender-derived partition dispatch, extension
+IndexedDB, negotiated initial and incremental recovery, independent local
+file partitions, and ordinary reader/delete after reload. Network is
+restricted to local fixtures; the profile is destroyed on completion.
+Initial fixture has 4 million asset characters. CI qualification pending,
+including confirmation that the runner supports the extension file-access
+setting. Not a packaged editor, frozen old executable, full-size extension
+transfer, quota exhaustion, or trusted seal-transition test. Production
+advertisement and worker opt-in remain disabled. Next: qualify this rig,
+then scale to the 141 MB fixture and test actual refusal/reload behavior;
+continue independent host seal and old-client compatibility work before
+activation.
