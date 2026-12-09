@@ -1117,5 +1117,71 @@ console.log('\nmetadata-only timeline and selected restore')
   } finally { setEncryptionPassword(null) }
 }
 
+console.log('\natomic version insertion and retention')
+{
+  const docId = 'atomic-version-fixture'
+  const other = 'atomic-version-other'
+  const db = await open(EXPECTED_DB, 1)
+  const now = Date.now()
+  const seed = async () => {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction('versions', 'readwrite')
+      const s = t.objectStore('versions')
+      for (let i = 0; i < 20; i++) s.add({
+        docId, at: now - 100000 + i, title: 'old-' + i, json: '{}',
+      })
+      s.add({ docId: other, at: now, title: 'other', json: '{}' })
+      t.oncomplete = () => resolve()
+      t.onabort = () => reject(t.error)
+    })
+  }
+  await seed()
+  const before = await listVersions(docId)
+  const p = IDBDatabase.prototype
+  const originalTx = p.transaction
+  let writes = 0
+  p.transaction = function(...args) {
+    const [names, mode] = args
+    if (mode === 'readwrite' && (names === 'versions' || Array.isArray(names) && names.includes('versions'))) writes++
+    return originalTx.apply(this, args)
+  }
+  const os = IDBObjectStore.prototype
+  const originalDelete = os.delete
+  let evictionReached = false
+  os.delete = function(key) {
+    const req = originalDelete.call(this, key)
+    if (this.name === 'versions') {
+      evictionReached = true
+      req.addEventListener('success', () => this.transaction.abort(), { once: true })
+    }
+    return req
+  }
+  try {
+    await addVersion({ docId, title: 'interrupted' })
+    ok(evictionReached, 'abort injection reaches eviction after insertion')
+    ok(writes === 1, 'version insertion and eviction use one readwrite transaction')
+    const after = await listVersions(docId)
+    ok(JSON.stringify(after) === JSON.stringify(before), 'eviction abort rolls back new version and preserves every old version')
+  } finally {
+    os.delete = originalDelete
+    p.transaction = originalTx
+  }
+  // Independently reset the fixture so a regression does not contaminate
+  // the successful/concurrent checks on the old base.
+  await clearVersions(docId)
+  await clearVersions(other)
+  await seed()
+  await Promise.all([
+    addVersion({ docId, title: 'new-a' }),
+    addVersion({ docId, title: 'new-b' }),
+  ])
+  const kept = await listVersions(docId)
+  ok(kept.length === 20 && kept.some(v => v.title === 'new-a') && kept.some(v => v.title === 'new-b') &&
+    !kept.some(v => v.title === 'old-0' || v.title === 'old-1'),
+    'concurrent inserts keep the newest twenty')
+  ok((await listVersions(other)).length === 1, 'atomic eviction preserves other documents')
+  db.close()
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

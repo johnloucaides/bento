@@ -511,50 +511,55 @@ export async function checkpointRecovery(doc: KernelDoc, version: boolean): Prom
   return stored
 }
 
+/** Insert and retain in one transaction. Below the cap, count only; above
+ * it, keep timestamps and keys rather than all snapshot bodies. The v1
+ * index visits equal docIds in primary-key order, preserving stable ties.
+ * An abort rolls back both the new version and all evictions. No new store
+ * or schema version; frozen writers continue to see the same records. */
 async function addCapturedVersion(snap: Snapshot): Promise<void> {
   if (isBodySealed()) return
-  const key = await tx(VERSIONS, 'readwrite', (s) => {
-    if (isBodySealed()) throw Error('body sealed before version write')
-    return s.add(snap)
-  })
-  if (key == null || isBodySealed()) return
-  await pruneVersionCount(snap.docId)
-}
-
-/** Below the cap, counting the index is sufficient: no version body is
- * loaded. Above the cap, keep only timestamps and keys while scanning, not
- * an array of every full document. Timestamp order (including clock jumps
- * and the original stable tie order) is unchanged. Scan and eviction share
- * one transaction so competing tabs cannot prune from stale metadata.
- * No schema upgrade, secondary plaintext store, or frozen-shell change. */
-async function pruneVersionCount(docId: string): Promise<void> {
   const db = await openDb()
   if (!db || isBodySealed()) return
   await new Promise<void>(resolve => {
     let t: IDBTransaction
     try { t = db.transaction(VERSIONS, 'readwrite') } catch { resolve(); return }
-    t.oncomplete = () => resolve()
-    t.onabort = () => resolve()
-    t.onerror = () => resolve()
-    const store = t.objectStore(VERSIONS)
-    const index = store.index('docId')
-    const range = IDBKeyRange.only(docId)
-    const count = index.count(range)
-    count.onsuccess = () => {
-      if (count.result <= MAX_VERSIONS || isBodySealed()) return
-      const rows: { key: IDBValidKey; at: number }[] = []
-      const request = index.openCursor(range)
-      request.onsuccess = () => {
-        if (isBodySealed()) { t.abort(); return }
-        const cursor = request.result
-        if (cursor) {
-          rows.push({ key: cursor.primaryKey, at: (cursor.value as Snapshot).at })
-          cursor.continue()
-        } else {
-          rows.sort((a, b) => b.at - a.at)
-          for (const row of rows.slice(MAX_VERSIONS)) store.delete(row.key)
+    t.oncomplete = t.onabort = t.onerror = () => resolve()
+    const abortIfSealed = (): boolean => {
+      if (!isBodySealed()) return false
+      t.abort()
+      return true
+    }
+    try {
+      if (abortIfSealed()) return
+      const store = t.objectStore(VERSIONS)
+      const index = store.index('docId')
+      const range = IDBKeyRange.only(snap.docId)
+      const added = store.add(snap)
+      added.onsuccess = () => {
+        if (abortIfSealed()) return
+        const count = index.count(range)
+        count.onsuccess = () => {
+          if (abortIfSealed() || count.result <= MAX_VERSIONS) return
+          const rows: { key: IDBValidKey; at: number }[] = []
+          const request = index.openCursor(range)
+          request.onsuccess = () => {
+            if (abortIfSealed()) return
+            const cursor = request.result
+            if (cursor) {
+              rows.push({ key: cursor.primaryKey, at: (cursor.value as Snapshot).at })
+              cursor.continue()
+            } else {
+              rows.sort((a, b) => b.at - a.at)
+              for (const row of rows.slice(MAX_VERSIONS)) {
+                const deleted = store.delete(row.key)
+                deleted.onsuccess = () => { abortIfSealed() }
+              }
+            }
+          }
         }
       }
+    } catch {
+      try { t.abort() } catch { resolve() }
     }
   })
 }
