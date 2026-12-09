@@ -96,5 +96,7 @@ func NewUserAdapter(cfg UserSession) (*Adapter, func(), error) {
 	closeSession := func(){tokens.revoke();client.CloseIdleConnections();_ = s.Close()}
 	a,err := newAdapter(s,cfg.KAS,cfg.Attributes)
 	if err != nil { closeSession();return nil,nil,err }
-	return a,closeSession,nil
+	a.subject=identity.subject
+ a.active=func()bool{_,err:=tokens.Token();return err==nil}
+ return a,closeSession,nil
 }
