@@ -1,4 +1,4 @@
-// Host-mounted catalog client. No workspace plaintext, filesystem paths,
+// Host-mounted catalog client. No document payloads, filesystem paths,
 // credentials, network endpoints, or editor channels enter this renderer.
 export interface WorkspaceEntry {
   id: string; revision: string; title: string; canEdit: boolean
@@ -31,9 +31,10 @@ export function createProtectedLibrary(provider: LibraryProvider, notify: () => 
     if (!append) { rows = []; cursor = null }
     report('loading')
     try {
-      const p = await provider.list({ query, cursor: previous, limit: pageSize })
+      const limit = Math.min(pageSize, maxRows - rows.length)
+      const p = await provider.list({ query, cursor: previous, limit })
       if (closed || g !== generation) return
-      if (!p || !Array.isArray(p.entries) || p.entries.length > pageSize ||
+      if (!p || !Array.isArray(p.entries) || p.entries.length > limit ||
           (p.next !== null && (typeof p.next !== 'string' || !p.next || p.next.length > 512 || p.next === previous || p.entries.length === 0))) throw Error('invalid page')
       const next = p.entries.map(entry), seen = new Set(rows.map(r => r.id))
       for (const r of next) { if (seen.has(r.id)) throw Error('duplicate workspace'); seen.add(r.id) }
