@@ -590,3 +590,28 @@ exclude runtime base64 overhead and physical disk I/O. Full-size result
 pending. No production changes. Next: qualify this head, return expensive
 rig to full tier if warranted, then test quota/refusal and old-client
 compatibility before host seal/unseal and activation decisions.
+
+## Phase 8h.4 — installed-extension refusal and memory qualification gap
+
+PR #38 merged as 3d83c98266d6f0eef5100ed99675e5119f550a33 after CI
+48288620639 (7 fresh passes, no failures). Installed extension large fixture
+passed in 10.3s. Initial staged bytes 141,000,040 / 278 stages / 3,472.2ms;
+metadata edit 5,995,501 / 143 stages / 433.6ms; maximum stage 1,048,576
+bytes. Reduction 95.75% for one metadata-only checkpoint. Full exact
+restore, partition scope and ordinary deletion passed. Process-tree peak
+2,411 MiB exceeds the proposed 1,500 MiB target and the direct-storage rig's
+1,223 MiB. Keep this as an open performance gate: profile capture, relay
+base64 conversion, worker storage and full-body restore separately, then
+repeat on a comparable integrated editor workload. Do not infer which phase
+causes the peak from these aggregate measurements.
+
+The installed-extension rig now verifies host configured size refusal without
+allocating an oversized body, plus deterministic QuotaExceededError injection
+at the disposable worker's real IDBObjectStore.put boundary. The transport
+must report refusal rather than success, leave the committed generation
+unchanged, and restore the previous exact body after reload. This is not
+actual disk quota exhaustion, which remains a separate browser test. No
+production source or storage flags change. Small fixture in quick CI;
+BENTO_RECOVERY_LARGE=1 retains all assertions in the full sweep. CI pending.
+Next: frozen-shell executable qualification and actual quota-limited browser
+behavior; then trusted seal/unseal coordination. Production still disabled.
