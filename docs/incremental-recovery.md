@@ -643,3 +643,30 @@ production changes. Quick small fixture and full-sized sweep retained.
 Qualification pending. Next: old packaged editor and host seal transition,
 actual quota-limited behavior and integrated memory profiling; activation
 remains disabled.
+
+## Phase 8h.6 — historical packaged editor recovery lifecycle
+
+PR #40 merged as d9ffd6fd98d04f0325bca3f6bd700b89d599f51c after CI
+48289795108: six fresh checks passed, including the 4.4s installed-extension
+historical-client rig. The old client read and deleted the incremental
+snapshot, and the current client read the old full write and established
+a new generation. The full-size combined sweep is still outstanding.
+
+Extend the installed-extension rig with BENTO_RECOVERY_FROZEN=1. Extract
+pinned historical source 1d063726da1e38753080785bca80edd2eef2b631 into a
+separate temporary tree; compare lockfile package entries (excluding the
+root metadata), copy the installed dependencies into the isolated tree,
+and run the historical build:single. This is a reconstructed historical
+packaged editor, not the original signed release bytes. Use its actual
+starter document, persist its identity into the normal embedded document
+block, seed a new incremental recovery at that same local path, then
+reopen the old shell. Require the visible Restore button to recover the
+new title and retain the docId. Edit through the old UI, observe a
+successful host response to the old editor's own debounced checkpoint,
+and verify the exact resulting identity/title using the current client.
+The old source and production extension are untouched. CI explicitly
+runs the historical-editor slice; review its cost before tier adjustment.
+This tests the unsealed editor lifecycle only. The old sealed lifecycle,
+trusted host seal/unseal authority, stale clients, real quota exhaustion,
+integrated memory profiling and production activation gates remain open.
+Qualification pending.
