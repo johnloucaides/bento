@@ -77,6 +77,13 @@ export interface Snapshot {
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+let dbUnavailable = false
+
+/** Once the page's cached database open has failed, later local captures
+ * cannot be persisted. Do not materialize their potentially huge JSON. */
+function localCaptureUnavailable(): boolean {
+  return dbUnavailable || (dbPromise === null && typeof indexedDB === 'undefined')
+}
 
 /** Open a database by name, creating this build's stores. */
 function open(name: string): Promise<IDBDatabase | null> {
@@ -194,9 +201,9 @@ function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
   dbPromise = (async () => {
     let name: string
-    try { name = dbName() } catch { return null } // configureApp() never ran
+    try { name = dbName() } catch { dbUnavailable = true; return null } // configureApp() never ran
     const db = await open(name)
-    if (!db) return null
+    if (!db) { dbUnavailable = true; return null }
     try { await migrateLegacy(db, name) } catch { /* best effort, never fatal */ }
     return db
   })()
@@ -335,6 +342,7 @@ export async function putRecovery(doc: KernelDoc): Promise<boolean> {
   const transport = negotiatedRecoveryTransport(store)
   if (store && transport) return checkpointDelta(doc, false, store, transport)
   invalidateDelta()
+  if (!store && localCaptureUnavailable()) return false
   return putCapturedRecovery(capture(doc))
 }
 
@@ -481,7 +489,7 @@ async function purgeLegacy(docId: string, store: typeof RECOVERY | typeof VERSIO
 }
 
 export async function addVersion(doc: KernelDoc): Promise<void> {
-  if (sealedRefusal()) return
+  if (sealedRefusal() || localCaptureUnavailable()) return
   await addCapturedVersion(capture(doc))
 }
 
@@ -496,6 +504,7 @@ export async function checkpointRecovery(doc: KernelDoc, version: boolean): Prom
   const transport = negotiatedRecoveryTransport(store)
   if (store && transport) return checkpointDelta(doc, true, store, transport)
   invalidateDelta()
+  if (!store && localCaptureUnavailable()) return false
   const snap = capture(doc)
   const stored = await putCapturedRecovery(snap)
   if (!isBodySealed()) await addCapturedVersion(snap)

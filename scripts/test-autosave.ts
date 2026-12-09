@@ -123,6 +123,55 @@ if (process.argv.includes('--populated-migration')) {
   ok(child.status === 0 && !child.error, 'fresh populated-page migration regression passes')
 }
 
+// A separate page for each failure mode: the kernel caches an open result.
+if (process.argv.includes('--missing-idb-capture') || process.argv.includes('--failed-idb-capture')) {
+  const missing = process.argv.includes('--missing-idb-capture')
+  configureApp({ appId: APP, appName: APP, manifestUrl: 'https://example.invalid/m.json' })
+  resetDocStoreForTest(null)
+  const idbDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')!
+  const originalOpen = IDBFactory.prototype.open
+  if (missing) Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: undefined })
+  else {
+    IDBFactory.prototype.open = function() { throw Error('simulated storage denial') }
+    ok(await getRecovery('capture-unavailable') === null, 'database open failure is observed before capture')
+  }
+  const doc = { docId: 'capture-unavailable', title: 'large deck', assets: { image: 'A'.repeat(4_000_000) } }
+  const original = JSON.stringify
+  let captures = 0
+  JSON.stringify = ((value: unknown, ...args: unknown[]) => {
+    if (value && typeof value === 'object' && (value as any).docId === doc.docId && (value as any).assets) captures++
+    return Reflect.apply(original, JSON, [value, ...args])
+  }) as typeof JSON.stringify
+  try {
+    ok(!await putRecovery(doc), 'unavailable standalone recovery is not acknowledged')
+    ok(!await checkpointRecovery(doc, true), 'unavailable paired checkpoint is not acknowledged')
+    await addVersion(doc)
+    ok(captures === 0, 'unavailable local storage does not serialize any full document')
+    let held: Uint8Array | null = null
+    resetDocStoreForTest({
+      async set(_name, bytes) { held = bytes; return 'stored' },
+      async get() { return held },
+      async list() { return held ? ['recovery'] : [] },
+      async delete() { held = null; return true },
+    })
+    ok(await checkpointRecovery(doc, true), 'host recovery still succeeds despite local storage failure')
+    const hosted = await getRecovery(doc.docId)
+    ok(!!hosted && JSON.parse(hosted.json).assets.image === doc.assets.image, 'host recovery preserves exact content')
+    ok(captures === 1, 'host recovery captures once; only local-only captures are skipped')
+  } finally {
+    JSON.stringify = original
+    resetDocStoreForTest(null)
+    IDBFactory.prototype.open = originalOpen
+    if (missing) Object.defineProperty(globalThis, 'indexedDB', idbDescriptor)
+  }
+  process.exit(failures ? 1 : 0)
+}
+for (const mode of ['--missing-idb-capture', '--failed-idb-capture']) {
+  const child = spawnSync(process.execPath, [...process.execArgv, process.argv[1], mode],
+    { env: process.env, stdio: 'inherit' })
+  ok(child.status === 0 && !child.error, 'fresh page unavailable capture regression: ' + mode)
+}
+
 // ---- seed the shared legacy database, as a pre-upgrade user would have it ---
 // Both apps' rows, because both wrote here.
 const now = Date.now()
