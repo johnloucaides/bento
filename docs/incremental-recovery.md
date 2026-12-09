@@ -564,3 +564,29 @@ advertisement and worker opt-in remain disabled. Next: qualify this rig,
 then scale to the 141 MB fixture and test actual refusal/reload behavior;
 continue independent host seal and old-client compatibility work before
 activation.
+
+## Phase 8h.3 — full-size installed-extension transfer
+
+PR #37 merged as 6cd8a62aa2fde6a34b88eab5beb51608e70a853a after CI
+48288132270 (7 fresh checks, zero failures). Installed-extension rig
+passed in 3.9s on the initial 4 MB fixture, including file permission
+setup in the disposable profile, partition scope, and ordinary reader
+and deletion after reload. Successful-step counters were not printed.
+
+The same installed-extension rig now supports BENTO_RECOVERY_LARGE=1,
+selected explicitly in quick CI for qualification. The fixture contains
+135 distinct one-million-character synthetic assets and 1,487 metadata
+entries with 4,000-character notes, matching the scale of the direct
+141 MB browser test. Measure staged logical bytes, number of stage
+messages, maximum chunk and elapsed transfer time; the runner prints
+validated bounded counters from the named rig and available process-tree
+peak. Require <20% of initial staged bytes on a metadata edit. Restore
+only after page reload to avoid unnecessarily retaining the capture
+plans while parsing the full legacy body; verify every asset, slide ID,
+note, document identity and exclusion of collaboration state, then delete
+using ordinary recovery API. Both document partitions remain checked.
+These are synthetic payloads, not a packaged slides editor; staged bytes
+exclude runtime base64 overhead and physical disk I/O. Full-size result
+pending. No production changes. Next: qualify this head, return expensive
+rig to full tier if warranted, then test quota/refusal and old-client
+compatibility before host seal/unseal and activation decisions.
