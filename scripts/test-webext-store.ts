@@ -391,5 +391,43 @@ console.log('\n— experimental recovery transport: kernel, relay, worker')
   }
 }
 
+console.log('\n— host-observed encrypted save')
+{
+  const mem = memory()
+  const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), { experimentalRecovery: true })
+  const path = bg.pathFromSender(A)!
+  const html = (body: object) => '<script id="bento-doc" type="application/bento+json">' + JSON.stringify(body) + '</' + 'script>'
+  const ordinary = html({ format: 'bento/slides', title: 'plain' })
+  const encrypted = html({ format: 'bento/enc', v: 1, salt: 'fixture', iv: 'fixture', data: 'fixture' })
+  await st.recordSaved(path, ordinary, d)
+  ok((await bg.storeOp('store.set', A, { name: 'recovery', data: enc('old plaintext') }, d)).ok,
+    'ordinary host save allows legacy recovery before observed seal')
+  await bg.storeOp('store.set', A, { name: 'memberkey', data: enc('member') }, d)
+  await bg.storeOp('store.set', B, { name: 'recovery', data: enc('other') }, d)
+  const status = await bg.storeOp('store.recovery.status', A, {}, d)
+  const pending = await bg.storeOp('store.recovery.begin', A, { expected: status.generation, parts: [{ size: 3 }] }, d)
+  await bg.storeOp('store.recovery.stage', A, { tx: pending.tx, i: 0, data: enc('new') }, d)
+  await st.recordSaved(path, encrypted, d)
+  ok((await bg.storeOp('store.recovery.status', A, {}, d)).reason === 'sealed' &&
+    (await bg.storeOp('store.get', A, { name: 'recovery' }, d)).found === false,
+    'observed encrypted save latches recovery seal and removes old committed value')
+  ok((await bg.storeOp('store.recovery.commit', A, { tx: pending.tx }, d)).reason === 'sealed',
+    'observed encrypted save refuses already staged checkpoint')
+  ok((await bg.storeOp('store.set', A, { name: 'recovery', data: enc('late') }, d)).reason === 'sealed',
+    'observed encrypted save refuses subsequent legacy writes')
+  ok([...mem.m.values()].every(v => v !== enc('old plaintext') && v !== enc('new')),
+    'observed encrypted save removes committed and staged payload bytes')
+  ok((await bg.storeOp('store.get', A, { name: 'memberkey' }, d)).found &&
+    (await bg.storeOp('store.get', B, { name: 'recovery' }, d)).found,
+    'observed seal preserves member key and other document')
+  await st.recordSaved(path, ordinary, d)
+  ok((await bg.storeOp('store.recovery.status', A, {}, d)).reason === 'sealed',
+    'later plaintext save is not authorization to unseal')
+  const normal = deps()
+  await st.recordSaved(path, encrypted, normal)
+  ok((await bg.storeOp('store.set', A, { name: 'recovery', data: enc('legacy') }, normal)).ok,
+    'ordinary production dependency behavior remains unchanged')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
