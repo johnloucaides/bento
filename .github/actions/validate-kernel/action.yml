@@ -695,4 +695,4 @@ runs:
       # Actual chunk planner, transfer client and host adapter; direct test
       # transport only, not an extension or production capability.
       shell: bento-step {0}
-      run: node scripts/test-recovery-idb-browser.mjs
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-idb-browser.mjs
