@@ -299,7 +299,7 @@ console.log('\n— the relay: bytes in, bytes out, chunked above CHUNK')
 }
 {
   const bgSrc = readFileSync(join(SRC, 'src/background.js'), 'utf8')
-  ok(/op === 'write' \? write\(sender, msg\.payload\?\.text \?\? ''\)\.then\(\(r\) => \{ if \(r\?\.ok\) noteSaved\(sender/.test(bgSrc), 'the saved hash is recorded after a SUCCESSFUL extension write, from the bytes written')
+  ok(/op === 'write' \? write\(sender, msg\.payload\?\.text \?\? ''(?:, \{ recoveryStore: docstoreDeps\(\) \})?\)\.then\(\(r\) => \{ if \(r\?\.ok\) noteSaved\(sender/.test(bgSrc), 'the saved hash is recorded after a SUCCESSFUL extension write, from the bytes written')
   ok((bgSrc.match(/recordSaved\(/g) ?? []).length === 1 && !/'store\.[a-z]+': docstore\.recordSaved/.test(bgSrc), 'and from nowhere else: no store op lets a page set it')
   ok(/if \(path\) await ensureCarried\(path, deps\)\s*\n\s*return fn\(path/.test(bgSrc), 'the carry is decided before the page\'s first store op is answered')
   ok(/fileBlockHash: async \(path\) => \{\s*\n\s*const r = await fetch\(`file:\/\//.test(bgSrc), 'the new file\'s hash is read by the extension from disk, not reported by the page')
