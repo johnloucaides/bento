@@ -164,6 +164,33 @@ try {
   })
   assert(deleted, 'legacy delete removes committed and staged bytes, retaining only generation fence')
   console.log('ok    legacy delete purges the recovery partition')
+  const sealed = await page.evaluate(async () => {
+    const { store } = globalThis.rig
+    const db = store.idbAdapter('observed-seal-rig')
+    const deps = { db, experimentalRecovery: true, now: () => Date.now(),
+      txid: () => crypto.randomUUID(),
+      sha256: async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        b => b.toString(16).padStart(2, '0')).join(''),
+    }
+    const path = '/fixture/observed.bento.html', name = 'recovery'
+    const data = store.toB64(new TextEncoder().encode('fixture recovery'))
+    if (!(await store.set(path, { name, data }, deps)).ok) return false
+    const status = await store.recoveryStatus(path, {}, deps)
+    const pending = await store.beginRecovery(path, { expected: status.generation, parts: [{ size: 3 }] }, deps)
+    if (!pending.ok || !(await store.stageRecovery(path, { tx: pending.tx, i: 0, data: 'QUJD' }, deps)).ok) return false
+    const html = body => '<script id="bento-doc" type="application/bento+json">' + JSON.stringify(body) + '</' + 'script>'
+    await store.recordSaved(path, html({ format: 'bento/enc', v: 1, salt: 'fixture', iv: 'fixture', data: 'fixture' }), deps)
+    await store.recordSaved(path, html({ format: 'bento/slides', title: 'later plain' }), deps)
+    const keys = await db.keys('', '\uffff')
+    return (await store.recoveryStatus(path, {}, deps)).reason === 'sealed' &&
+      (await store.get(path, { name }, deps)).found === false &&
+      (await store.commitRecovery(path, { tx: pending.tx }, deps)).reason === 'sealed' &&
+      (await store.set(path, { name, data }, deps)).reason === 'sealed' &&
+      keys.length === 3 && keys.every(k => ['s', 'f', 'h'].includes(k.split(String.fromCharCode(0))[0]))
+  })
+  assert(sealed, 'host-observed encrypted save purges committed and staged payload in real IndexedDB')
+  console.log('ok    observed encrypted save latches seal in real IndexedDB')
+
 
 } finally {
   await browser.close()
