@@ -670,3 +670,39 @@ This tests the unsealed editor lifecycle only. The old sealed lifecycle,
 trusted host seal/unseal authority, stale clients, real quota exhaustion,
 integrated memory profiling and production activation gates remain open.
 Qualification pending.
+
+## Phase 8i.1 — host-observed encrypted save (turn 7)
+
+PR #41 merged as 70bfdec12aa55145df4c7432496c73be5a62685e after CI
+48291713254 (7 fresh passes, zero failures; historical packaged editor
+rig 18.2s). Historical lock entries matched exactly; 12 later-only tooling
+packages were excluded from the isolated dependency copy. Real Restore,
+UI edit and acknowledged legacy autosave passed. Historical editor is a
+reconstructed package, not signed release bytes. The expensive historical
+build and large extension fixture remain in the full sweep.
+
+First host observation slice: when recordSaved is called with the bytes
+of a successful host-mediated save, the experimental dependency path
+recognizes a bento/enc marker in the embedded document block and atomically
+records the saved block hash, latches the recovery seal, and purges all
+committed and staged recovery payloads for that partition. No credentials
+or plaintext decryption; a later plain save never removes the latch. The
+marker is a conservative restriction signal, not a cryptographic proof
+of encryption or authority to unseal. Ordinary production dependencies
+remain unchanged. The existing real-IDB and host unit rigs verify purge,
+late commit refusal, legacy writes refused, scoped member key and other
+partition preservation, no unseal by later plaintext. CI pending.
+
+This does NOT yet establish an acknowledged host seal transition: the
+existing worker noteSaved call is asynchronous and swallows failures;
+the file write can complete before the latch transaction. External/native
+picker saves and preexisting encrypted files are not covered. Next design
+slice: serialize or fence the host save transition before exposing a
+successful acknowledgement, explicitly distinguish disk write success from
+recovery seal failure, and independently observe current file state where
+possible without rereading a large body on every chunk. Old shells cannot
+reliably signal encryption intent and the host cannot infer trusted unseal
+from page messages or plaintext saves. Browser-origin recovery/version
+records require a separate policy and qualification. Do not activate
+production recovery-delta capability until these gates are closed. No
+production unseal or capability change in this PR.
