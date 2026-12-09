@@ -447,6 +447,22 @@ export async function blockHash(html, deps) {
 
 const hKey = (path) => `h${S}${path}`
 
+// The experimental save path uses the same conservative format-marker
+// observation as recordSaved. Seal BEFORE writing the encrypted file;
+// recordSaved's hash still describes only a successfully written file.
+function encryptedBlock(block) {
+  try { return block != null && JSON.parse(block)?.format === 'bento/enc' }
+  catch { return false }
+}
+
+export async function prepareRecoverySeal(path, html, deps) {
+  if (deps?.experimentalRecovery !== true) return { ok: true }
+  if (!path) return { ok: false, reason: 'not a document' }
+  if (!encryptedBlock(docBlock(String(html ?? '')))) return { ok: true }
+  return sealRecovery(path, { sealed: true }, deps)
+}
+
+
 /**
  * The extension just WROTE this file: remember which document it now holds.
  * Called from the worker's own save path with the bytes it wrote — never with
@@ -464,11 +480,7 @@ export async function recordSaved(path, html, deps) {
   // Never infer authorization to unseal from a later plaintext write.
   if (deps.experimentalRecovery === true) {
     if (!deps.db.atomic) throw Error('observed recovery seal requires atomic storage')
-    let encrypted = false
-    if (block != null) {
-      try { encrypted = JSON.parse(block)?.format === 'bento/enc' }
-      catch { /* malformed block is not affirmative unseal evidence */ }
-    }
+    const encrypted = encryptedBlock(block)
     await deps.db.atomic(async db => {
       if (encrypted) {
         await db.put(sealKey(path), { at: deps.now() })
