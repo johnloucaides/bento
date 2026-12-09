@@ -533,5 +533,65 @@ const multiDeps = (...grants: Array<{ tree: Record<string, any>; perm?: string; 
   ok(!/await/.test(cmd), 'and does it synchronously — an await first loses the user gesture')
 }
 
+// ---- experimental recovery seal must precede encrypted file writes
+{
+  const st = await import('../home/webext/src/store.js')
+  const path = '/Users/x/Decks/Q3.bento.html'
+  const sender = { ...senderFor(path), frameId: 0 }
+  const encrypted = '<script id="bento-doc" type="application/bento+json">' +
+    JSON.stringify({ format: 'bento/enc', v: 1, salt: 'fixture', iv: 'fixture', data: 'fixture' }) + '</' + 'script>'
+  const plain = '<script id="bento-doc" type="application/bento+json">{"format":"bento/slides"}</' + 'script>'
+  const makeStore = () => {
+    const m = new Map<string, any>()
+    let seq = 0
+    const db = {
+      get: async (key: string) => m.get(key) ?? null,
+      put: async (key: string, value: any) => { m.set(key, value) },
+      del: async (key: string) => { m.delete(key) },
+      range: async (lo: string, hi: string) => [...m].filter(([key]) => key >= lo && key <= hi),
+      atomic: async (fn: any) => fn(db),
+    }
+    return { experimentalRecovery: true, db, now: () => Date.now(), txid: () => 'fixture-' + (++seq) }
+  }
+  const recoveryStore = makeStore()
+  await st.set(path, { name: 'recovery', data: 'QUJD' }, recoveryStore)
+  let sealedAtOpen = false
+  const handle = fileHandle('Q3.bento.html')
+  const create = handle.createWritable.bind(handle)
+  handle.createWritable = async () => {
+    sealedAtOpen = (await st.recoveryStatus(path, {}, recoveryStore)).reason === 'sealed' &&
+      (await st.get(path, { name: 'recovery' }, recoveryStore)).found === false
+    return create()
+  }
+  const options = { ...deps({ 'Q3.bento.html': handle }), recoveryStore }
+  const result = await write(sender, encrypted, options)
+  ok(result.ok && sealedAtOpen && written.get('Q3.bento.html') === encrypted,
+    'experimental encrypted save waits for durable seal and purge before opening writer')
+  ok((await st.set(path, { name: 'recovery', data: 'QUJD' }, recoveryStore)).reason === 'sealed',
+    'acknowledged encrypted save refuses a later legacy checkpoint')
+
+  const failedStore = makeStore()
+  failedStore.db.atomic = async () => { throw Error('fixture seal transaction failure') }
+  let opened = 0
+  const blocked = fileHandle('Q3.bento.html')
+  const blockedCreate = blocked.createWritable.bind(blocked)
+  blocked.createWritable = async () => { opened++; return blockedCreate() }
+  const failed = await write(sender, encrypted, { ...deps({ 'Q3.bento.html': blocked }), recoveryStore: failedStore })
+  ok(!failed.ok && failed.recoverySeal === 'failed' && opened === 0 && !failed.retry,
+    'failed seal transaction refuses encrypted file write with no native retry instruction')
+  const plainResult = await write(sender, plain, { ...deps({ 'Q3.bento.html': blocked }), recoveryStore: failedStore })
+  ok(plainResult.ok && opened === 1, 'ordinary plaintext save does not start a seal transaction')
+
+  const diskStore = makeStore()
+  const disk = fileHandle('Q3.bento.html')
+  disk.createWritable = async () => { throw Error('fixture disk failure') }
+  const diskResult = await write(sender, encrypted, { ...deps({ 'Q3.bento.html': disk }), recoveryStore: diskStore })
+  ok(!diskResult.ok && (await st.recoveryStatus(path, {}, diskStore)).reason === 'sealed',
+    'failed file write retains completed monotonic recovery seal')
+  const off = { ...failedStore, experimentalRecovery: false }
+  const legacy = await write(sender, encrypted, { ...deps({ 'Q3.bento.html': blocked }), recoveryStore: off })
+  ok(legacy.ok && opened === 2, 'ordinary production path does not invoke experimental seal gate')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
