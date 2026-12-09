@@ -690,3 +690,9 @@ runs:
       # file against the shell's own pins.
       shell: bento-step {0}
       run: node scripts/test-save-no-nul.mjs
+
+    - name: Incremental recovery in real Chromium IndexedDB
+      # Actual chunk planner, transfer client and host adapter; direct test
+      # transport only, not an extension or production capability.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-idb-browser.mjs
