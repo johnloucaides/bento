@@ -188,8 +188,9 @@ try {
       (await store.set(path, { name, data }, deps)).reason === 'sealed' &&
       keys.length === 3 && keys.every(k => ['s', 'f', 'h'].includes(k.split(String.fromCharCode(0))[0]))
   })
-  assert(sealed, 'host-observed encrypted save purges committed and staged payload in real IndexedDB')
-  console.log('ok    observed encrypted save latches seal in real IndexedDB')
+  const sealRow = 'observed encrypted save latches seal in real IndexedDB'
+  console.log((sealed ? 'ok    ' : 'FAIL  ') + sealRow)
+  assert(sealed, sealRow)
 
 
 } finally {
