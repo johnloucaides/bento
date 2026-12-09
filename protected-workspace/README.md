@@ -58,3 +58,19 @@ rm -rf "$tmp"
 ```
 
 The browser harness uses only disposable synthetic fixtures; no-sandbox is not a Forge configuration. Actual durable Forge catalog provider, authenticated IPC, independent compartment launch, create/import, real app build, KAS qualification and fleet NOT RUN. No protected preview admission. Next: logical object inspector UI and scoped diagnostics contract; then prioritize host catalog/IPC, full graphical editor and integrated qualification before claiming usable encrypted workspaces. Standalone Bento remains unchanged.
+
+## Turn 9 — object inspector client (partial)
+
+Added `slides/src/protected-inspector.ts` and `protected-inspector-view.ts`. The diagnostics-only provider is scoped by the trusted host to one workspace and revision; the client requests paginated metadata for a consistent snapshot. The view shows logical object ID, type, byte size (or unknown), references, residency, encryption scope (workspace versus object versus unknown/synthetic), pending/committed state and revision. Reference navigation resolves only rows already returned; the provider must independently redact references to unauthorized objects. No object payload, content export, key or filesystem access. Snapshot changes, denied access, malformed pages, and close clear the cached rows; late responses cannot repopulate closed or superseded views. This is not proactive revocation or secure erasure. Host must revoke access and destroy the compartment. The client currently retains at most 1,000 descriptors, 50 per page, and displays explicit truncation; browsing arbitrarily large inventories and high-fanout objects needs a paged/windowed implementation. The UI is separate from the normal editor, not yet mounted by the protected host entry. Real Bento object graph extraction, authoritative encryption/residency information, provider authorization, and live pending-change snapshots remain outstanding. No claim to enumerate all real objects yet.
+
+Evidence: Node 22.16.0 and TypeScript 5.8.3 strict isolated compilation with noUnusedLocals/noUnusedParameters PASS; eight controller tests PASS, 0 FAIL, 0 SKIP. Tests cover cyclic references, unresolved references, defensive copies, revision/snapshot mismatches, denial, stale async results, invalid pages, duplicate identifiers, cursor loop, close, bounded retention/truncation, and distinction between workspace and object encryption. Synthetic metadata only. Tested file hashes verified against GitHub: controller 29cc0d82aa7263509a595b0ebe3a663b324184c4; view 4f8cf44507f5274544127e4a9d8fe00d475288fb; test 252882b2c0220ef969fe1cf2eacbfa27153915c6. Browser test NOT RUN for inspector; previous Chromium smoke tests timed out. Full build, actual model/provider, host IPC, KAS and fleet NOT RUN. Reproduce from root:
+
+```sh
+tmp=$(mktemp -d)
+tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$tmp/out" slides/src/protected-inspector.ts slides/src/protected-inspector-view.ts
+cp protected-workspace/test-protected-inspector.cjs "$tmp/test.cjs"
+node --test "$tmp/test.cjs"
+rm -rf "$tmp"
+```
+
+Next: prioritize the real host-side local catalog and scoped workspace/diagnostics channels, inventory projection from real Bento model (slides, elements, layouts, assets, fonts and other supported logical objects), then full graphical editor and actual Forge/KAS qualification. No remote download required. No production data, merge or preview admission.
