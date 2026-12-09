@@ -96,6 +96,25 @@ try {
     await p.waitForTimeout(1200) // the deferred checkpoint runs when idle, at most 200 ms later
     const hits = await stores(p, MARK)
     ok(hits.includes('recovery') && hits.includes('versions'), `the save recorded a recovery baseline and a version (${hits.join(', ') || 'nowhere'})`)
+    // The packaged history dialog must load only the chosen version by key.
+    await retitle(p, MARK + ' changed')
+    await p.evaluate(() => {
+      window.versionGets = 0
+      const native = IDBObjectStore.prototype.get
+      IDBObjectStore.prototype.get = function(...args) {
+        if (this.name === 'versions') window.versionGets++
+        return native.apply(this, args)
+      }
+    })
+    await p.locator('.ed-file [aria-haspopup="menu"]').first().click()
+    await p.locator('.ed-file-menu [data-cmd="version-history"]').click()
+    const row = p.locator('.ed-version-row').first()
+    await row.waitFor()
+    ok(await p.evaluate(() => window.versionGets === 0), 'opening version history does not fetch a selected body')
+    await row.click()
+    await p.waitForFunction(title => window.bento.doc.title === title, MARK)
+    ok(await p.evaluate(() => window.versionGets === 1), 'restore fetches exactly one selected version by key')
+
     ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
     await ctx.close()
   }

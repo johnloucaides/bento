@@ -584,6 +584,47 @@ async function versionsOf(docId: string): Promise<Snapshot[]> {
   })
 }
 
+/** Timeline rows deliberately do not hold the document body. Version 1 has
+ * no timestamp index: each cursor value is still read by IndexedDB, but only
+ * small descriptors survive the iteration. Frozen shells remain compatible. */
+export interface VersionSummary {
+  id: number
+  at: number
+}
+
+export async function listVersionSummaries(docId: string): Promise<VersionSummary[]> {
+  if (sealedRefusal()) return []
+  const db = await openDb()
+  if (!db || isBodySealed()) return []
+  return new Promise(resolve => {
+    let t: IDBTransaction
+    try { t = db.transaction(VERSIONS, 'readonly') } catch { resolve([]); return }
+    const rows: VersionSummary[] = []
+    const req = t.objectStore(VERSIONS).index('docId').openCursor(IDBKeyRange.only(docId))
+    t.onabort = t.onerror = () => resolve([])
+    t.oncomplete = () => resolve(isBodySealed() ? [] : rows.sort((a, b) => b.at - a.at))
+    req.onsuccess = () => {
+      if (isBodySealed()) { t.abort(); return }
+      const cur = req.result
+      if (!cur) return
+      const at = (cur.value as Snapshot).at
+      if (typeof cur.primaryKey === 'number' && Number.isFinite(at)) rows.push({ id: cur.primaryKey, at })
+      cur.continue()
+    }
+  })
+}
+
+/** Fetch only the selected version, and verify it belongs to this document.
+ * A stale timeline row may have been pruned; never substitute another row. */
+export async function readVersion(docId: string, id: number): Promise<Snapshot | null> {
+  if (sealedRefusal() || !Number.isSafeInteger(id)) return null
+  const snapshot = await tx<Snapshot>(VERSIONS, 'readonly', s => {
+    if (isBodySealed()) throw Error('body sealed before version read')
+    return s.get(id)
+  })
+  return !isBodySealed() && snapshot?.docId === docId && typeof snapshot.json === 'string' ? snapshot : null
+}
+
 /** Drop snapshots older than PRUNE_DAYS across all docs (housekeeping). */
 export async function pruneOld(): Promise<void> {
   const cutoff = Date.now() - PRUNE_DAYS * 24 * 60 * 60 * 1000

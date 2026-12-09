@@ -191,11 +191,13 @@ console.log('\nevery restore path uses the gate\n')
   // to the end of the method (its closing brace at class indent), not a fixed byte count that goes stale as the banner grows
   const bannerAt = src.indexOf('private showRecoveryBanner(')
   const banner = src.slice(bannerAt, src.indexOf('\n  }\n', bannerAt))
-  const history = src.slice(src.indexOf('private async openVersionHistory()'), src.indexOf('private async openVersionHistory()') + 2400)
+  const historyAt = src.indexOf('private async openVersionHistory()')
+  const history = src.slice(historyAt, src.indexOf('\n  }\n', historyAt))
   ok(/gateRestored\(snap\.json, doc\)/.test(check), 'the recovery check gates before offering')
   ok(/sameRecoveryContent\(gated\.doc, doc\)/.test(check), 'the recovery offer uses the media-aware comparison')
   ok(/gateRestored\(snap\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(banner), 'Restore gates against the CURRENT document, then applies the gated one')
-  ok(/gateRestored\(v\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
+  ok(/gateRestored\((?:v|snapshot)\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
+  ok(/listVersionSummaries\(doc\.docId\)/.test(history) && /await readVersion\(doc\.docId, v\.id\)/.test(history), 'Version history loads only the selected version body')
   ok(!/replaceDoc\((recovered|JSON\.parse\(v\.json\)|JSON\.parse\(snap\.json\))\)/.test(src), 'no raw replaceDoc of stored JSON remains')
 }
 
