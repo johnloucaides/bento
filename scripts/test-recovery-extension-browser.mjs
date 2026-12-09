@@ -110,6 +110,57 @@ try {
   assert(result.incremental.sent < result.initial.sent * .2)
   assert(result.initial.maxChunk <= 3 * 1024 * 1024 && result.incremental.maxChunk <= 3 * 1024 * 1024)
   console.log('EXTENSION RECOVERY ' + JSON.stringify(result))
+  // Exercise real host refusal without allocating an oversized document.
+  // The declared parts exceed the host's configured recovery value limit.
+  const before = await page.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport } = globalThis.rig
+    const real = negotiatedRecoveryTransport(docStore())
+    const status = await real.status()
+    if (!status.ok) throw Error('status before refusal')
+    const refused = await real.begin(status.generation, Array.from({ length: 86 }, () => ({ size: 3 * 1024 * 1024 })))
+    const after = await real.status()
+    return { generation: status.generation, rejected: !refused.ok && refused.reason === 'too large',
+      unchanged: after.ok && after.generation === status.generation }
+  })
+  assert(before.rejected && before.unchanged, 'host size refusal preserves committed recovery')
+  // Deterministic quota fault at the real IndexedDB write boundary of the
+  // disposable extension worker. This is NOT measured disk exhaustion.
+  worker = ctx.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
+  assert(worker, 'extension worker available for fault injection')
+  await worker.evaluate(() => {
+    const original = IDBObjectStore.prototype.put
+    globalThis.recoveryQuotaHits = 0
+    globalThis.restoreRecoveryPut = () => { IDBObjectStore.prototype.put = original }
+    IDBObjectStore.prototype.put = function(value, ...args) {
+      if (this.name === 'kv' && typeof value === 'string' && globalThis.recoveryQuotaHits === 0) {
+        globalThis.recoveryQuotaHits++
+        throw new DOMException('fixture quota exceeded', 'QuotaExceededError')
+      }
+      return original.call(this, value, ...args)
+    }
+  })
+  let failure
+  try {
+    failure = await page.evaluate(async () => {
+      const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
+      const real = negotiatedRecoveryTransport(docStore())
+      const status = await real.status()
+      if (!status.ok) throw Error('status before quota fault')
+      const plan = planRecoveryChunks({ docId: 'fixture', title: 'must not publish' }, Date.now(), status.generation)
+      const result = await transferRecoveryChunks(real, plan, () => false)
+      const after = await real.status()
+      return { kind: result.kind, unchanged: after.ok && after.generation === status.generation }
+    })
+  } finally {
+    const hits = await worker.evaluate(() => {
+      globalThis.restoreRecoveryPut()
+      return globalThis.recoveryQuotaHits
+    })
+    assert.equal(hits, 1, 'quota fault reached real worker write')
+  }
+  assert.equal(failure.kind, 'refused', 'quota exception is not acknowledged as stored')
+  assert(failure.unchanged, 'quota refusal preserves previous generation')
+  console.log('ok    configured host limit and injected quota failure preserve committed recovery')
   const other = await open(b)
   assert(await other.evaluate(async () => (await globalThis.rig.docStore().get('recovery')) === null),
     'second local file has no recovery from first file')
