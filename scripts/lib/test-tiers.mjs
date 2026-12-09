@@ -62,7 +62,8 @@ export const ENTRIES = [
   { rig: 'test-well-known.ts', tier: 'full', why: 'the passkey association files: 5.8 s here (each check runs the script on a throwaway copy)' },
 
   // ---- the headless loads: one browser boot per app, when its shell is built
-  { rig: 'test-recovery-idb-browser.mjs', tier: 'fast', pin: true, why: 'real Chromium transaction semantics and incremental recovery; small fixture in quick CI, representative 141 MB payload in sweep', sweepEnv: { BENTO_RECOVERY_LARGE: '1' } },
+  { rig: 'test-recovery-idb-browser.mjs', tier: 'full', why: '141 MB Chromium storage qualification passed in 8.0s in CI 48287550824; retain in full sweep', sweepEnv: { BENTO_RECOVERY_LARGE: '1' } },
+  { rig: 'test-recovery-extension-browser.mjs', tier: 'fast', pin: true, why: 'qualify actual installed extension recovery messaging with disposable fixtures; review tier after timing' },
   { rig: 'test-slides-save-recovery-browser.mjs', tier: 'full', why: 'packaged recovery and selected-version restore took 10.2 s in CI run 48239679553; qualified in PR #34, retain all rows in the release sweep' },
   { rig: 'test-slides-sidebar-click-browser.mjs', tier: 'fast', why: 'slide-sidebar navigation and incremental thumbnail DOM identity regression; catches unnecessary whole-deck redraws in the packaged shell' },
   { rig: 'test-slides-large-deck-browser.mjs', tier: 'full', why: '100 real edits took 51.7 s on CI run 48055567444; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
