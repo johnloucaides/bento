@@ -458,3 +458,35 @@ and missing keys, purge, and seal refusal; packaged browser rig exercises
 manual save then history selection. Qualification pending. Next: qualify
 and merge this slice, then version housekeeping or a demonstrably safe
 scheduling improvement. Host incremental and full endurance gates remain.
+
+## Phase 8g — atomic version retention (turn 5)
+
+PR #34 merged as cc9f37b34b50d9bffdb91d397ac0d1163bf5b763 after
+CI run 48239679553 (5 fresh, 37 cached passes, zero failures). Dedicated
+packaged recovery/history browser rig passed in 10.2 seconds; the selected
+key read assertion failed on base and passed on head. Restore the rig to
+full tier under the existing >5 s policy, retaining all assertions.
+
+Version capture formerly committed the insert, then started another
+readwrite transaction for count and eviction. The new path adds, counts,
+and if necessary scans/evicts in one transaction. The expected number of
+readwrite transactions per successful version checkpoint drops from two to
+one (50% fewer); recovery and version history remain independent. The
+same timestamp order and stable primary-key ties apply, including clock
+jumps. Below the cap no existing body cursor is opened. Above it the
+legacy schema still requires reading values; no new plaintext store or
+index and no elimination of body reads is claimed. Abort rolls back the
+insertion and evictions together. Local seal checks occur before insertion
+and throughout callbacks; this is not a cross-tab or old-shell seal fence.
+Older shells can still insert using their original two-transaction path.
+
+Regression coverage instruments readwrite transactions, aborts after an
+eviction request succeeds, checks every preexisting version is retained,
+and verifies concurrent inserts retain the newest twenty without affecting
+another document. Existing clock jump, sealed purge, version summary and
+recovery tests remain. Qualification pending. Next: real browser/extension
+qualification of the existing experimental host delta path; preserve all
+seal/compatibility gates and do not enable production capability prematurely.
+Age-based global housekeeping and above-cap reads remain follow-ups;
+version-1 has no timestamp index and primary keys alone cannot replace age
+ordering. Do not silently weaken retention or add a new plaintext database.
