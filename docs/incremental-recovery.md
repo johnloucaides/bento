@@ -615,3 +615,31 @@ production source or storage flags change. Small fixture in quick CI;
 BENTO_RECOVERY_LARGE=1 retains all assertions in the full sweep. CI pending.
 Next: frozen-shell executable qualification and actual quota-limited browser
 behavior; then trusted seal/unseal coordination. Production still disabled.
+
+
+## Phase 8h.5 — historical recovery client compatibility
+
+PR #39 merged as dff03c75d436622c2e02be66ff3cf1c475dee8e9 after CI
+48289159249 (6 fresh and 1 cached passes; zero failures). Installed-extension
+rig took 2.5s, including configured limit refusal and deterministic injected
+QuotaExceededError, prior generation preservation, exact restore. Small
+fixture: 4,002,835 initial staged bytes, 2,720 incremental bytes.
+Actual quota exhaustion and the combined large sweep remain outstanding.
+
+Pin the pre-delta client to commit 1d063726da1e38753080785bca80edd2eef2b631
+(bento/slides 1.2.12-era source). Build its actual unmodified kernel/src/docstore.ts
+in the browser rig from git show, using the repository's CI-only shallowFetch
+helper if needed. Never substitute the current client or skip missing history.
+After the current client commits recovery and refusal checks complete, reload
+the same fixture path with only the historical client. Require exact recovery
+of every media asset, metadata and document identity through its real getJSON,
+then delete via its actual legacy API. Write a small multi-chunk full snapshot
+using old setJSON, switch back to the current client, verify exact content
+and establish a new incremental generation with no reused legacy references.
+The small legacy full write does not change or qualify the 64 MiB legacy write
+cap. This exercises actual historical recovery transport source, NOT the entire
+old packaged slides editor, old autosave lifecycle or old seal behavior. No
+production changes. Quick small fixture and full-sized sweep retained.
+Qualification pending. Next: old packaged editor and host seal transition,
+actual quota-limited behavior and integrated memory profiling; activation
+remains disabled.

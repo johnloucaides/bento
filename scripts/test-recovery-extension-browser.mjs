@@ -11,12 +11,15 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { shallowFetch } from './lib/ci-fetch.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'bento-recovery-extension-'))
 const ext = join(work, 'extension')
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const large = process.env.BENTO_RECOVERY_LARGE === '1'
+// bento/slides 1.2.12-era source, predates recovery-delta-v1.
+const OLD = '1d063726da1e38753080785bca80edd2eef2b631'
 let ctx
 try {
   cpSync(join(root, 'home/webext'), ext, { recursive: true })
@@ -36,6 +39,21 @@ try {
     'globalThis.rig = { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks }',
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + bundle])
+  // Compile the actual historical client, not a reimplementation of its wire
+  // protocol. Fetch only through the repo's shallow-CI helper. Missing old
+  // code is a hard failure even on local runs.
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' })
+  try { git('cat-file', '-e', OLD + '^{commit}') } catch {
+    const why = shallowFetch(root, ['origin', OLD])
+    if (why) throw Error('Missing old client commit ' + OLD + ': ' + why)
+  }
+  const historical = git('show', OLD + ':kernel/src/docstore.ts')
+  assert(!historical.includes('recovery-delta-v1') && !historical.includes('recoveryTransport('),
+    'historical client must predate the incremental transport')
+  const oldSource = join(work, 'old-docstore.ts'), oldEntry = join(work, 'old-entry.ts'), oldBundle = join(work, 'old-bundle.js')
+  writeFileSync(oldSource, historical)
+  writeFileSync(oldEntry, "import * as old from './old-docstore.ts'; globalThis.oldRecovery = old")
+  execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [oldEntry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + oldBundle])
   const a = join(work, 'a.bento.html'), b = join(work, 'b.bento.html')
   for (const file of [a, b]) writeFileSync(file, '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>')
 
@@ -165,12 +183,15 @@ try {
   assert(await other.evaluate(async () => (await globalThis.rig.docStore().get('recovery')) === null),
     'second local file has no recovery from first file')
   await other.close()
+  // Replace the fixture's runtime, keeping the same local file partition.
+  // A real older client must read the committed delta using only legacy ops.
+  writeFileSync(a, '<!doctype html><title>Historical recovery fixture</title><script src="old-bundle.js"></script>')
   await page.reload()
-  await page.waitForFunction(() => globalThis.rig && globalThis.__bentoHost?.ops.includes('store'))
+  await page.waitForFunction(() => globalThis.oldRecovery && globalThis.__bentoHost?.ops.includes('store'))
   const restored = await page.evaluate(async large => {
-    const store = globalThis.rig.docStore()
-    const bytes = await store.get('recovery')
-    const snap = JSON.parse(new TextDecoder().decode(bytes))
+    const old = globalThis.oldRecovery
+    const store = old.docStore()
+    const snap = await old.getJSON(store, 'recovery')
     const doc = JSON.parse(snap.json)
     const count = large ? 135 : 4
     const exact = Object.keys(doc.assets).length === count &&
@@ -180,10 +201,38 @@ try {
       doc.slides.length === (large ? 1487 : 20) && doc.slides[0].notes === 'new' &&
       doc.slides.every((s, i) => s.id === 's' + i && s.notes === (i === 0 ? 'new' : 'N'.repeat(large ? 4000 : 100))) &&
       !Object.hasOwn(doc, 'collab')
-    return exact && metadata && await store.delete('recovery') && await store.get('recovery') === null
+    return exact && metadata && await store.delete('recovery') && await old.getJSON(store, 'recovery') === null
   }, large)
-  assert(restored, 'ordinary client reads and deletes committed recovery after reload')
-  console.log('ok    installed extension initial and incremental transfer, partition isolation, legacy read/delete after reload')
+  assert(restored, 'historical client reads and deletes exact incremental recovery after reload')
+  // Also test the reverse direction with a small legacy-format replacement.
+  // The old full-write cap is intentionally unchanged, not a 141 MB old write.
+  const oldWrite = await page.evaluate(async () => {
+    const old = globalThis.oldRecovery, store = old.docStore()
+    const doc = { docId: 'fixture', title: 'historical checkpoint', assets: { media: 'B'.repeat(4_000_000) } }
+    return old.setJSON(store, 'recovery', { docId: doc.docId, at: Date.now(), title: doc.title, json: JSON.stringify(doc) })
+  })
+  assert.equal(oldWrite, 'stored', 'actual old client writes ordinary multi-chunk snapshot')
+  writeFileSync(a, '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>')
+  await page.reload()
+  await page.waitForFunction(() => globalThis.rig && globalThis.__bentoHost?.ops.includes('store'))
+  const replacement = await page.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
+    const store = docStore(), real = negotiatedRecoveryTransport(store)
+    const status = await real.status()
+    if (!status.ok || status.generation === null || status.sizes !== null) return false
+    const snap = JSON.parse(new TextDecoder().decode(await store.get('recovery')))
+    const doc = JSON.parse(snap.json)
+    if (doc.title !== 'historical checkpoint' || doc.assets.media !== 'B'.repeat(4_000_000)) return false
+    doc.title = 'new client after old'
+    const plan = planRecoveryChunks(doc, Date.now(), status.generation)
+    const result = await transferRecoveryChunks(real, plan, () => false)
+    if (result.kind !== 'stored') return false
+    const updated = JSON.parse(new TextDecoder().decode(await store.get('recovery')))
+    return JSON.parse(updated.json).title === doc.title && await store.delete('recovery')
+  })
+  assert(replacement, 'new client reads old full snapshot and establishes fresh incremental generation')
+  console.log('ok    historical client reads/deletes incremental recovery; new client reads old write and establishes new generation')
+  console.log('HISTORICAL RECOVERY CLIENT ' + OLD)
 } finally {
   try { await ctx?.close() } finally { rmSync(work, { recursive: true, force: true }) }
 }
