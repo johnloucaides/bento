@@ -41,7 +41,7 @@ import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, emb
 import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
-import { addVersion, checkpointRecovery, clearRecovery, clearVersions, sameRecoveryContent, getRecovery, listVersions, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
+import { addVersion, checkpointRecovery, clearRecovery, clearVersions, sameRecoveryContent, getRecovery, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
 import { freshGroups, insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from './clipboard'
 import { estimatedFrames, fencedElements, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
@@ -3593,7 +3593,7 @@ export class Editor {
       const mine = this.store.doc, at = Date.now()
       try {
         await addVersion(mine)
-        kept = ((await listVersions(mine.docId))[0]?.at ?? 0) >= at
+        kept = ((await listVersionSummaries(mine.docId))[0]?.at ?? 0) >= at
       } catch (err) { console.error(err) }
     }
 
@@ -3724,7 +3724,9 @@ export class Editor {
   /** Browse and restore the locally-kept auto-save timeline for this deck. */
   private async openVersionHistory() {
     // a sealed document has no timeline here (checkRecovery deleted any)
-    const versions = isBodySealed() ? [] : await listVersions(this.store.doc.docId)
+    const doc = this.store.doc
+    const versions = isBodySealed() ? [] : await listVersionSummaries(doc.docId)
+    if (this.store.doc !== doc) return
     document.querySelector('.ed-about-overlay')?.remove()
     const overlay = div('ed-about-overlay')
     const box = div('ed-about ed-version-box')
@@ -3738,6 +3740,7 @@ export class Editor {
       box.appendChild(empty)
     } else {
       const list = div('ed-version-list')
+      let restoring = false
       versions.forEach((v, i) => {
         const rowEl = document.createElement('button')
         rowEl.className = 'ed-version-row'
@@ -3745,16 +3748,22 @@ export class Editor {
         rowEl.innerHTML = `<span class="vh-when">${when}</span>` +
           `<span class="vh-tag">${i === 0 ? t('most recent') : ''}</span>` +
           `<span class="vh-do">${t('Restore')}</span>`
-        rowEl.addEventListener('click', () => {
+        rowEl.addEventListener('click', async () => {
+          if (restoring || isBodySealed() || this.store.doc !== doc) return
+          restoring = true
           try {
-            const gated = gateRestored(v.json, this.store.doc) // foreign input, as above
+            const snapshot = await readVersion(doc.docId, v.id)
+            if (!overlay.isConnected || this.store.doc !== doc || isBodySealed()) return
+            if (!snapshot) throw new Error('version unavailable')
+            const gated = gateRestored(snapshot.json, this.store.doc) // foreign input, as above
             if (!gated) throw new Error('not a document')
             if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
             this.store.replaceDoc(gated.doc)
             this.canvas.render()
-            overlay.remove()
+            close()
             this.toast(t('Restored the version from {when} — ⌘Z undoes', { when }))
           } catch { this.toast(t('That version could not be read')) }
+          finally { restoring = false }
         })
         list.appendChild(rowEl)
       })
