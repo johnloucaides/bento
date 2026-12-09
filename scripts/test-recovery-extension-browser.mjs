@@ -298,22 +298,26 @@ try {
     await oldPage.waitForFunction(title => window.bento.doc.title === title, target)
     assert(await oldPage.evaluate(id => window.bento.doc.docId === id, original.docId))
     const next = 'Historical editor autosaved edit'
-    await oldPage.locator('.ed-topbar .ed-title').fill(next)
-    await oldPage.locator('.ed-topbar .ed-title').press('Enter')
-    await oldPage.waitForFunction(title => window.bento.doc.title === title, next)
-    // Wait for the actual old editor's debounce + successful host reply.
-    // The old runtime is untouched; a passive page listener observes only
-    // the ordinary response paired with its own store.set request.
-    await oldPage.evaluate(() => {
+    // Observe only the successful host reply to the actual old editor's
+    // checkpoint containing this edit, not an earlier restore checkpoint.
+    await oldPage.evaluate(title => {
       const pending = new Set()
       window.oldCheckpointStored = false
       window.addEventListener('message', ev => {
         const d = ev.data
         if (ev.source !== window || !d?.__bento_tray__) return
-        if (d.dir === 'req' && d.op === 'store.set' && d.payload?.name === 'recovery') pending.add(d.id)
+        if (d.dir === 'req' && d.op === 'store.set' && d.payload?.name === 'recovery') {
+          try {
+            const snap = JSON.parse(new TextDecoder().decode(d.payload.bytes))
+            if (snap.title === title) pending.add(d.id)
+          } catch { /* not the target checkpoint */ }
+        }
         if (d.dir === 'res' && pending.delete(d.id) && d.result?.ok) window.oldCheckpointStored = true
       })
-    })
+    }, next)
+    await oldPage.locator('.ed-topbar .ed-title').fill(next)
+    await oldPage.locator('.ed-topbar .ed-title').press('Enter')
+    await oldPage.waitForFunction(title => window.bento.doc.title === title, next)
     await oldPage.waitForFunction(() => window.oldCheckpointStored, null, { timeout: 15000 })
     await oldPage.close()
     writeFileSync(c, fixture)
