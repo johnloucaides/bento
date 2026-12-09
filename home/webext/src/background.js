@@ -305,6 +305,18 @@ export async function claim(sender, deps) {
 export async function write(sender, text, deps = {}) {
   const r = await resolveAny(sender, deps)
   if (!r.ok) return { ok: false, reason: r.reason }
+  // The experimental recovery gate is owned by the worker, not the page.
+  // Complete the purge transaction before any encrypted bytes are written.
+  // A subsequent disk failure never removes this conservative seal.
+  if (deps.recoveryStore?.experimentalRecovery === true) {
+    try {
+      const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+      const prepared = await docstore.prepareRecoverySeal(path, text, deps.recoveryStore)
+      if (!prepared?.ok) return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
+    } catch {
+      return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
+    }
+  }
   try {
     if (r.via === 'downloads') {
       const bytes = await (deps.writeViaDownloads ?? writeViaDownloads)(r.rel, text, deps.filegrant)
@@ -681,7 +693,7 @@ async function serveWrite(sender, payload) {
   if (typeof path !== 'string' || !path.startsWith('/') || !path.endsWith('.bento.html') || path.includes('\u0000')) return { ok: false, reason: 'bad path' }
   const as = { url: 'file://' + path.split('/').map(encodeURIComponent).join('/'), frameId: 0 }
   const text = typeof payload?.text === 'string' ? payload.text : ''
-  const r = await write(as, text)
+  const r = await write(as, text, { recoveryStore: docstoreDeps() })
   if (r?.ok) noteSaved(as, text)
   return r
 }
@@ -859,7 +871,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       : msg?.op === 'filegrant.answered' ? Promise.resolve(offerAnswered(sender, msg))
       : msg?.op === 'save.status' ? saveStatus(sender, msg.url)
       : msg?.op === 'save.rebadge' ? (async () => { const tabs = await chrome.tabs.query({ url: 'file:///*.bento.html' }).catch(() => []); for (const tb of tabs) await badgeTab(tb.id, { url: tb.url, frameId: 0, tab: tb }); return { ok: true } })()
-      : msg?.op === 'write' ? write(sender, msg.payload?.text ?? '').then((r) => { if (r?.ok) noteSaved(sender, msg.payload?.text ?? ''); return r })
+      : msg?.op === 'write' ? write(sender, msg.payload?.text ?? '', { recoveryStore: docstoreDeps() }).then((r) => { if (r?.ok) noteSaved(sender, msg.payload?.text ?? ''); return r })
       : msg?.op === 'serve.write' ? serveWrite(sender, msg.payload)
       : msg?.op === 'backup' ? backup(sender, msg.payload?.text ?? '', msg.payload?.name)
       : msg?.op === 'assistant.consent' ? recordConsent(sender, msg)
