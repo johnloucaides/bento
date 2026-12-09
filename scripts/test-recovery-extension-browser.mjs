@@ -68,8 +68,21 @@ try {
     const lock = dir => JSON.parse(readFileSync(join(dir, 'slides/package-lock.json'), 'utf8')).packages
     const historicalPackages = lock(tree), currentPackages = lock(root)
     delete historicalPackages['']; delete currentPackages['']
-    assert.deepEqual(historicalPackages, currentPackages, 'historical dependencies must match installed lock')
+    // Later builds added tooling packages, but every historical package
+    // entry (including resolved URL and integrity) must still match exactly.
+    // Remove later-only packages from the disposable copy, not the checkout.
+    for (const [name, expected] of Object.entries(historicalPackages)) {
+      assert.deepEqual(currentPackages[name], expected, 'historical lock entry differs: ' + name)
+    }
     cpSync(join(root, 'slides/node_modules'), join(tree, 'slides/node_modules'), { recursive: true, verbatimSymlinks: true })
+    const extras = Object.keys(currentPackages).filter(name => !Object.hasOwn(historicalPackages, name))
+    for (const name of extras) {
+      assert(/^node_modules\/(?:@[^/]+\/)?[^/]+(?:\/node_modules\/(?:@[^/]+\/)?[^/]+)*$/.test(name) &&
+        !name.split('/').some(part => part === '.' || part === '..'), 'unexpected lock path: ' + name)
+      assert(!Object.keys(historicalPackages).some(key => key.startsWith(name + '/')), 'later-only package contains historical dependency: ' + name)
+      rmSync(join(tree, 'slides', name), { recursive: true, force: true })
+    }
+    console.log('ok    historical lock entries match; removed ' + extras.length + ' later-only packages')
     execFileSync('npm', ['run', 'build:single'], { cwd: join(tree, 'slides'), stdio: 'inherit',
       env: { ...process.env, BENTO_TEST_SEAL: '0' } })
     oldShell = readFileSync(join(tree, 'slides/dist-single/Bento_Slides.bento.html'), 'utf8')
