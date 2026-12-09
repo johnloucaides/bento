@@ -23,7 +23,7 @@ type Adapter struct {
 	attrs  []string
 }
 
-func New(client *sdk.SDK, kas string, attrs []string) (*Adapter, error) {
+func newAdapter(client *sdk.SDK, kas string, attrs []string) (*Adapter, error) {
 	if client == nil {
 		return nil, errors.New("user SDK unavailable")
 	}
