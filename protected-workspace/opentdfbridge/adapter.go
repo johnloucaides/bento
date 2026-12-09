@@ -21,6 +21,8 @@ type Adapter struct {
 	client *sdk.SDK
 	kas    string
 	attrs  []string
+ subject string
+ active func() bool
 }
 
 func newAdapter(client *sdk.SDK, kas string, attrs []string) (*Adapter, error) {
