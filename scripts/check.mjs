@@ -616,18 +616,20 @@ function report(c, r) {
       } catch { /* malformed diagnostic is not a test result */ }
     }
   }
-  if (r.status === 'ok' && label(s) === 'test-recovery-idb-browser.mjs' && r.out) {
-    const line = r.out.split('\n').find(l => l.startsWith('RECOVERY BROWSER '))
+  if (r.status === 'ok' && ['test-recovery-idb-browser.mjs', 'test-recovery-extension-browser.mjs'].includes(label(s)) && r.out) {
+    const extension = label(s) === 'test-recovery-extension-browser.mjs'
+    const prefix = extension ? 'EXTENSION RECOVERY ' : 'RECOVERY BROWSER '
+    const line = r.out.split('\n').find(l => l.startsWith(prefix))
     if (line && line.length <= 4096) {
       try {
-        const raw = JSON.parse(line.slice('RECOVERY BROWSER '.length))
+        const raw = JSON.parse(line.slice(prefix.length))
         const fields = ['size', 'sent', 'stages', 'maxChunk', 'ms']
         const pick = value => Object.fromEntries(fields.map(key => [key, value?.[key]]))
         const initial = pick(raw.initial), incremental = pick(raw.incremental)
         if ([...Object.values(initial), ...Object.values(incremental)].every(n => Number.isFinite(n) && n >= 0) &&
-            raw.aborted === true) {
-          console.log('RECOVERY BROWSER ' + JSON.stringify({ initial, incremental, aborted: true }))
-          if (r.peakMb) console.log('RECOVERY BROWSER process-tree peak MiB ' + Math.round(r.peakMb))
+            (extension || raw.aborted === true)) {
+          console.log(prefix + JSON.stringify({ initial, incremental, ...(!extension ? { aborted: true } : {}) }))
+          if (r.peakMb) console.log(prefix + 'process-tree peak MiB ' + Math.round(r.peakMb))
         }
       } catch { /* diagnostics never substitute for a passing rig */ }
     }

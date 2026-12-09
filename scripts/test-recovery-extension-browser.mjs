@@ -16,6 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'bento-recovery-extension-'))
 const ext = join(work, 'extension')
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const large = process.env.BENTO_RECOVERY_LARGE === '1'
 let ctx
 try {
   cpSync(join(root, 'home/webext'), ext, { recursive: true })
@@ -68,29 +69,46 @@ try {
     return page
   }
   const page = await open(a)
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async large => {
     const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
     const store = docStore(), real = negotiatedRecoveryTransport(store)
     if (!real) throw Error('test extension capability not negotiated')
-    const doc = { docId: 'fixture', title: 'initial', assets: { media: 'A'.repeat(4_000_000) }, slides: [{ notes: 'old' }] }
-    let sent = 0
-    const transport = { ...real, stage: (tx, i, bytes) => { sent += bytes.length; return real.stage(tx, i, bytes) } }
+    const count = large ? 135 : 4
+    const value = i => 'A'.repeat(999_988) + String(i).padStart(12, '0')
+    const doc = { docId: 'fixture', title: 'initial',
+      assets: Object.fromEntries(Array.from({ length: count }, (_, i) => ['media-' + i, value(i)])),
+      slides: Array.from({ length: large ? 1487 : 20 }, (_, i) => ({
+        id: 's' + i, notes: 'N'.repeat(large ? 4000 : 100),
+      })), collab: { key: 'TEST-NOT-FOR-RECOVERY' },
+    }
+    let sent = 0, stages = 0, maxChunk = 0
+    const transport = { ...real, stage: (tx, i, bytes) => {
+      sent += bytes.length; stages++; maxChunk = Math.max(maxChunk, bytes.length)
+      return real.stage(tx, i, bytes)
+    } }
+    const write = async (expected, base) => {
+      sent = 0; stages = 0; maxChunk = 0
+      const plan = planRecoveryChunks(doc, Date.now(), expected, base)
+      if (!plan) throw Error('capture refused')
+      const size = plan.sizes.reduce((a, b) => a + b, 0)
+      const start = performance.now()
+      const result = await transferRecoveryChunks(transport, plan, () => false)
+      if (result.kind !== 'stored') throw Error('transfer: ' + result.kind)
+      return { base: result.base, metrics: { size, sent, stages, maxChunk, ms: performance.now() - start } }
+    }
     const status = await real.status()
     if (!status.ok || status.generation !== null) throw Error('unexpected initial status: ' + JSON.stringify(status))
-    const first = await transferRecoveryChunks(transport, planRecoveryChunks(doc, Date.now(), status.generation), () => false)
-    if (first.kind !== 'stored') throw Error('initial transfer: ' + first.kind)
-    const initial = sent
-    doc.title = 'edited'; doc.slides[0].notes = 'new'; sent = 0
-    const second = await transferRecoveryChunks(transport, planRecoveryChunks(doc, Date.now(), first.base.generation, first.base), () => false)
-    if (second.kind !== 'stored') throw Error('incremental transfer: ' + second.kind)
-    const incremental = sent
-    const bytes = await store.get('recovery')
-    const snap = JSON.parse(new TextDecoder().decode(bytes))
-    const restored = JSON.parse(snap.json)
-    return { initial, incremental, exact: restored.title === 'edited' &&
-      restored.slides[0].notes === 'new' && restored.assets.media === doc.assets.media }
-  })
-  assert(result.initial > 4_000_000 && result.incremental < result.initial * .2 && result.exact)
+    const first = await write(status.generation)
+    doc.title = 'edited'; doc.slides[0].notes = 'new'
+    const second = await write(first.base.generation, first.base)
+    // Reload below before materializing the large legacy JSON. Avoid holding
+    // capture plans, source assets and the restored body in one page.
+    return { initial: first.metrics, incremental: second.metrics }
+  }, large)
+  assert(result.initial.sent >= (large ? 140_000_000 : 4_000_000))
+  assert.equal(result.initial.sent, result.initial.size)
+  assert(result.incremental.sent < result.initial.sent * .2)
+  assert(result.initial.maxChunk <= 3 * 1024 * 1024 && result.incremental.maxChunk <= 3 * 1024 * 1024)
   console.log('EXTENSION RECOVERY ' + JSON.stringify(result))
   const other = await open(b)
   assert(await other.evaluate(async () => (await globalThis.rig.docStore().get('recovery')) === null),
@@ -98,13 +116,21 @@ try {
   await other.close()
   await page.reload()
   await page.waitForFunction(() => globalThis.rig && globalThis.__bentoHost?.ops.includes('store'))
-  const restored = await page.evaluate(async () => {
+  const restored = await page.evaluate(async large => {
     const store = globalThis.rig.docStore()
-    const snap = JSON.parse(new TextDecoder().decode(await store.get('recovery')))
+    const bytes = await store.get('recovery')
+    const snap = JSON.parse(new TextDecoder().decode(bytes))
     const doc = JSON.parse(snap.json)
-    return doc.title === 'edited' && doc.assets.media === 'A'.repeat(4_000_000) &&
-      await store.delete('recovery') && await store.get('recovery') === null
-  })
+    const count = large ? 135 : 4
+    const exact = Object.keys(doc.assets).length === count &&
+      Array.from({ length: count }, (_, i) => doc.assets['media-' + i] ===
+        'A'.repeat(999_988) + String(i).padStart(12, '0')).every(Boolean)
+    const metadata = doc.title === 'edited' && snap.docId === 'fixture' &&
+      doc.slides.length === (large ? 1487 : 20) && doc.slides[0].notes === 'new' &&
+      doc.slides.every((s, i) => s.id === 's' + i && s.notes === (i === 0 ? 'new' : 'N'.repeat(large ? 4000 : 100))) &&
+      !Object.hasOwn(doc, 'collab')
+    return exact && metadata && await store.delete('recovery') && await store.get('recovery') === null
+  }, large)
   assert(restored, 'ordinary client reads and deletes committed recovery after reload')
   console.log('ok    installed extension initial and incremental transfer, partition isolation, legacy read/delete after reload')
 } finally {
