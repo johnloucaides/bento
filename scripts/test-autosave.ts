@@ -40,6 +40,10 @@ import { setEncryptionPassword } from '../kernel/src/save.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
 import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery, clearRecovery, clearVersions } from '../kernel/src/autosave.ts'
+import * as autosave from '../kernel/src/autosave.ts'
+// Red-on-base runs the new rig over the old implementation.
+const listVersionSummaries: (docId: string) => Promise<{ id: number; at: number }[]> = Reflect.get(autosave, 'listVersionSummaries') ?? listVersions
+const readVersion: (docId: string, id: number) => Promise<import('../kernel/src/autosave.ts').Snapshot | null> = Reflect.get(autosave, 'readVersion') ?? (async (docId, id) => (await listVersions(docId)).find(v => v.id === id) ?? null)
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
 const EXPECTED_DB = `${APP}-autosave`
@@ -1083,6 +1087,34 @@ console.log('\nversion retention and key-only purge')
     p.count = originalCount; p.openCursor = originalCursor; p.openKeyCursor = originalKeyCursor
     db.close(); legacy.close()
   }
+}
+
+console.log('\nmetadata-only timeline and selected restore')
+{
+  const docId = 'lazy-version-history'
+  const other = 'lazy-version-other'
+  const body = 'A'.repeat(1_000_000)
+  for (let i = 0; i < 20; i++) await addVersion({ docId, title: 'v' + i, assets: { image: body } } as any)
+  await addVersion({ docId: other, title: 'unrelated' })
+  const old = await listVersions(docId)
+  const rows = await listVersionSummaries(docId)
+  ok(rows.length === 20 && rows.every((v, i) => v.id === old[i].id && v.at === old[i].at),
+    'summary preserves exact ordering and keys of legacy timeline')
+  ok(rows.every(v => !Object.hasOwn(v, 'json')) && JSON.stringify(rows).length < 2000,
+    'twenty-version timeline retains descriptors only, not twenty document bodies')
+  const selected = rows[7]
+  const read = await readVersion(docId, selected.id)
+  ok(!!read && read.json === old[7].json, 'selected read returns exact legacy body')
+  ok(await readVersion(other, selected.id) === null, 'selected read refuses other-document key')
+  ok(await readVersion(docId, Number.MAX_SAFE_INTEGER) === null, 'missing version is not substituted')
+  await clearVersions(docId)
+  ok(await readVersion(docId, selected.id) === null, 'pruned version cannot be restored from stale row')
+  const unrelated = (await listVersionSummaries(other))[0]
+  setEncryptionPassword('lazy-version-seal')
+  try {
+    ok((await listVersionSummaries(other)).length === 0, 'sealed timeline returns no descriptors')
+    ok(await readVersion(other, unrelated.id) === null, 'sealed selected read returns no body')
+  } finally { setEncryptionPassword(null) }
 }
 
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
