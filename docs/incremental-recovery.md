@@ -490,3 +490,34 @@ seal/compatibility gates and do not enable production capability prematurely.
 Age-based global housekeeping and above-cap reads remain follow-ups;
 version-1 has no timestamp index and primary keys alone cannot replace age
 ordering. Do not silently weaken retention or add a new plaintext database.
+
+## Phase 8h.1 — real-browser storage qualification (turn 6, first slice)
+
+PR #35 merged as 849ac72c667f3fdde5a9c7abcbcaf199dad4e1b7 after CI
+run 48240142999: 22 fresh passes, including the autosave rig (11.1 s) and
+packaged slides save (12.2 s). Red-on-base replay was beyond the quick
+check's time budget; no claim of a fresh baseline replay.
+
+The new scripts/test-recovery-idb-browser.mjs bundles the existing production
+chunk planner, transfer client and extension host storage adapter into an
+isolated Chromium page. It uses real IndexedDB, not fake-indexeddb, and a
+test-only direct transport. Network requests outside the fixture are denied.
+It tests initial commit, a metadata edit with less than 20% of initial
+logical staged bytes, bounded chunks, a real staging transaction abort,
+unchanged prior generation after abort, independent partition and exact
+legacy get/chunk reconstruction after page reload. Report transfer bytes,
+stage count, maximum chunk and elapsed transfer time, not physical disk I/O.
+The quick fixture has 1.2 million asset characters; BENTO_RECOVERY_LARGE=1
+uses 135 million asset characters plus 1,487 slide metadata entries, around
+141 MB logical payload, selected automatically by the full sweep. Synthetic
+strings are transport fixtures, not decoded images. CI qualification pending.
+
+This is not a packaged slides app, an installed extension, a relay/worker
+messaging test, real disk-quota exhaustion, a frozen-shell executable test,
+or proof of trusted seal coordination. Next slices: execute the large row,
+then qualify the actual extension message path with a test-only capability
+and local fixture; exercise old shell reads/deletes, quota/refusal and stale
+clients; integrate a 100-edit comparison using the same large-deck fixture.
+Production recovery-delta advertisement remains off. Do not merge an
+activation change before trusted host seal/unseal, compatibility, and browser
+qualification gates are closed. The standalone path still writes full JSON.
