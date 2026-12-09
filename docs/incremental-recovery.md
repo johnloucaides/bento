@@ -426,3 +426,35 @@ about 423 MB of logical JSON; the new path generates none. CI pending.
 This closes the conservative serializer investigation but does not reduce
 successful standalone writes. Next: checkpoint scheduling and version browsing;
 keep the full endurance and host security gates outstanding.
+
+## Phase 8f — scheduling review and lazy version history (turns 3–4)
+
+PR #33 merged as 0bf6d2869db7b4a0e9f4a2c6b8f7820f8f6b66e1 following
+CI run 48082980723: 50 fresh checks passed, including six red-on-base
+capture regression rows and packaged slides save browser.
+
+Turn 3 review: slides already debounces document edits by 2.5 seconds and
+cancels pending autosave after a successful current manual save, but not
+on failure, cancellation, or newer edits. Manual saves intentionally retain
+a version. Do not add a cross-checkpoint in-memory revision cache that can
+claim recovery still exists after another tab or a frozen shell overwrites
+or clears it. Defer further scheduling reductions until a generation-aware
+storage contract or a measured redundant-work case can prove the same
+crash-recovery guarantees. No cadence change or payload saving claimed.
+
+Turn 4: the slides history dialog and disk-reload version timestamp check
+now request small summaries (numeric primary key and timestamp) rather than
+retaining the complete version timeline. Selected restore fetches exactly one
+record by key, checks docId and seal, then runs the existing restore gate.
+Deleted/pruned rows do not substitute another version. The dialog discards
+an asynchronous restore if closed, the document object has changed, or a
+seal is active. No new storage, index, or migration; other apps retain the
+existing full-list API. Version-1 cursors still deserialize values to obtain
+timestamps, so this avoids retained bodies, not all database I/O. Twenty
+141 MB versions would otherwise expose about 2.82 GB of logical JSON to the
+list's retained objects; actual heap reduction is unmeasured. The rig checks
+20 one-MB bodies against the old ordering and exact selected read, cross-doc
+and missing keys, purge, and seal refusal; packaged browser rig exercises
+manual save then history selection. Qualification pending. Next: qualify
+and merge this slice, then version housekeeping or a demonstrably safe
+scheduling improvement. Host incremental and full endurance gates remain.
