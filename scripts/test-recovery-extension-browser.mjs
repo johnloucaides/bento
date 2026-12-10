@@ -127,26 +127,34 @@ try {
   }
   assert(await allowed(), 'fixture extension file access enabled')
   if (saveSeal) {
-    // Playwright ordinarily names downloads by GUID; use Chromium's named
-    // downloads behavior for this test-only profile so overwrite is real.
+    // CDP "allow" chooses a URL-derived basename (download.txt for a
+    // data URL), bypassing the extension's requested filename. Restore
+    // normal Chrome target selection using the disposable profile prefs.
     const blank = ctx.pages()[0] || await ctx.newPage()
     const session = await ctx.newCDPSession(blank)
-    await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: work })
-    // Prove the actual download location before permitting any save tests.
-    // Do not populate the extension's cached directory by hand.
-    const probe = await worker.evaluate(async () => {
-      const filename = 'recovery-fixture-' + crypto.randomUUID() + '.txt'
-      const id = await chrome.downloads.download({ url: 'data:text/plain,fixture', filename, saveAs: false })
+    await session.send('Browser.setDownloadBehavior', { behavior: 'default' })
+    const filename = 'recovery-probe.bento.html'
+    const probePath = join(work, filename)
+    const before = '<!doctype html><title>Before probe</title>'
+    const after = '<!doctype html><title>After probe</title>'
+    writeFileSync(probePath, before)
+    // Verify the same HTML data URL and overwrite behavior used by the
+    // real writer. Stop before the save scenarios if Chrome does not
+    // honor the intended destination. No extension grant is fabricated.
+    const probe = await worker.evaluate(async ({ filename, after }) => {
+      const id = await chrome.downloads.download({
+        url: 'data:text/html;base64,' + btoa(after), filename, conflictAction: 'overwrite', saveAs: false,
+      })
       for (let i = 0; i < 100; i++) {
         const [item] = await chrome.downloads.search({ id })
         if (item?.state === 'complete') return { path: item.filename, filename }
-        if (item?.state === 'interrupted') throw Error('fixture download interrupted')
+        if (item?.state === 'interrupted') throw Error('fixture download interrupted: ' + item.error)
         await new Promise(r => setTimeout(r, 50))
       }
       throw Error('fixture download not completed')
-    })
-    assert.equal(probe.path, join(work, probe.filename), 'download stays inside disposable fixture directory')
-    assert.equal(readFileSync(probe.path, 'utf8'), 'fixture')
+    }, { filename, after })
+    assert.equal(probe.path, probePath, 'browser honors exact fixture download destination')
+    assert.equal(readFileSync(probePath, 'utf8'), after, 'browser overwrites fixture rather than renaming download')
   }
   const open = async file => {
     const page = await ctx.newPage()
