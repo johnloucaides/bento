@@ -490,9 +490,11 @@ console.log('\n— experimental worker disk observation boundaries')
     readRecoveryFile: async (p: string) => { reads.push(p); return new Response(file) },
   })
   const seeded = await bg.storeOp('store.set', A, { name: 'recovery', data: enc('prior') }, d)
-  ok(seeded.ok && reads.join() === path, 'legacy recovery checks independently observed sender file')
+  ok(seeded.ok && reads.length === 2 && reads.every(p => p === path), 'first legacy recovery checks sender file again after carry')
+  const beforeBoundaries = reads.length
   const status = await bg.storeOp('store.recovery.status', A, {}, d)
   const pending = await bg.storeOp('store.recovery.begin', A, { expected: status.generation, parts: [{ size: 3 }] }, d)
+  ok(reads.length === beforeBoundaries + 2, 'completed carry needs only one probe per subsequent boundary')
   const before = reads.length
   const staged = await bg.storeOp('store.recovery.stage', A, { tx: pending.tx, i: 0, data: enc('new') }, d)
   ok(pending.ok && staged.ok && reads.length === before, 'stage does not reread file per chunk')
@@ -515,6 +517,60 @@ console.log('\n— experimental worker disk observation boundaries')
   d.experimentalFileObservation = false
   const ordinary = await bg.storeOp('store.set', B, { name: 'recovery', data: enc('normal') }, d)
   ok(ordinary.ok, 'disabled observation gate preserves previous experimental behavior')
+}
+
+console.log('\n— refresh observation after delayed carry')
+{
+  const header = '<!doctype html><script id="bento-doc" type="application/bento+json">'
+  const plain = header + '{"format":"bento/slides"}'
+  const encrypted = header + '{"format":"bento/enc"}'
+  for (const mode of ['encrypted', 'unknown']) {
+    const mem = memory()
+    let file = plain, reads = 0, entered = 0
+    const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), {
+      experimentalRecovery: true, experimentalFileObservation: true,
+      readRecoveryFile: async () => { reads++; return new Response(file) },
+      fileBlockHash: async () => {
+        entered++
+        // Simulate independent replacement while the carry is checking disk.
+        file = mode === 'encrypted' ? encrypted : 'unrecognized fixture'
+        return null
+      },
+    })
+    const result = await bg.storeOp('store.set', A, { name: 'recovery', data: enc('must not persist') }, d)
+    ok(entered === 1 && reads === 2 && !result.ok &&
+      result.reason === (mode === 'encrypted' ? 'sealed' : 'recovery file state unknown'),
+      'fresh observation after carry refuses ' + mode + ' replacement')
+    const path = bg.pathFromSender(A)!
+    ok((await st.get(path, { name: 'recovery' }, d)).found === false,
+      'no checkpoint published using pre-carry observation: ' + mode)
+  }
+  // Two concurrent first boundaries share the pending carry. The second
+  // request must not mistake the existing Promise for a settled decision.
+  const mem = memory()
+  let file = plain, reads = 0
+  let release!: () => void, entered!: () => void, second!: () => void
+  const waiting = new Promise<void>(r => { release = r })
+  const carrying = new Promise<void>(r => { entered = r })
+  const observedTwice = new Promise<void>(r => { second = r })
+  const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), {
+    experimentalRecovery: true, experimentalFileObservation: true,
+    readRecoveryFile: async () => {
+      const snapshot = file
+      if (++reads === 2) second()
+      return new Response(snapshot)
+    },
+    fileBlockHash: async () => { entered(); await waiting; return null },
+  })
+  const first = bg.storeOp('store.set', A, { name: 'recovery', data: enc('first') }, d)
+  await carrying
+  const later = bg.storeOp('store.recovery.begin', A, { expected: null, parts: [{ size: 3 }] }, d)
+  await observedTwice
+  file = encrypted
+  release()
+  const results = await Promise.all([first, later])
+  ok(results.every(r => !r.ok && r.reason === 'sealed') && reads === 4,
+    'concurrent first boundaries refresh after shared carry instead of accepting stale evidence')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
