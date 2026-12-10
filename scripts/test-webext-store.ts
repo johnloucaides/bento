@@ -459,8 +459,8 @@ console.log('\n— bounded on-disk seal evidence')
       (await st.get(path, { name: 'recovery' }, d)).found === false,
       'positive bounded disk evidence purges prior recovery')
     const plain = await st.observeRecoveryFile(path, new Response(header + '{"format":"bento/slides"}'), d)
-    ok(plain.ok && plain.observed === 'unknown' && (await st.recoveryStatus(path, {}, d)).reason === 'sealed',
-      'inconclusive plaintext observation cannot clear seal')
+    ok(plain.ok && plain.observed === 'plain' && (await st.recoveryStatus(path, {}, d)).reason === 'sealed',
+      'recognized plaintext observation cannot clear seal')
     let read = 0, ended = false
     const long = new Response(new ReadableStream({
       pull(controller) { read += 4096; controller.enqueue(bytes.encode(' '.repeat(4096))) },
@@ -475,6 +475,46 @@ console.log('\n— bounded on-disk seal evidence')
     const disabled = await st.observeRecoveryFile(path, new Response(prefix), deps())
     ok(!disabled.ok && disabled.reason === 'unsupported', 'ordinary production path cannot invoke experimental file observation')
   }
+}
+
+console.log('\n— experimental worker disk observation boundaries')
+{
+  const mem = memory()
+  const path = bg.pathFromSender(A)!
+  const header = '<!doctype html><script id="bento-doc" type="application/bento+json">'
+  const plain = header + '{"format":"bento/slides","title":"fixture"}</' + 'script>'
+  const encrypted = header + '{"format":"bento/enc","v":1,"data":"fixture"}</' + 'script>'
+  let file = plain, reads: string[] = []
+  const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), {
+    experimentalRecovery: true, experimentalFileObservation: true,
+    readRecoveryFile: async (p: string) => { reads.push(p); return new Response(file) },
+  })
+  const seeded = await bg.storeOp('store.set', A, { name: 'recovery', data: enc('prior') }, d)
+  ok(seeded.ok && reads.join() === path, 'legacy recovery checks independently observed sender file')
+  const status = await bg.storeOp('store.recovery.status', A, {}, d)
+  const pending = await bg.storeOp('store.recovery.begin', A, { expected: status.generation, parts: [{ size: 3 }] }, d)
+  const before = reads.length
+  const staged = await bg.storeOp('store.recovery.stage', A, { tx: pending.tx, i: 0, data: enc('new') }, d)
+  ok(pending.ok && staged.ok && reads.length === before, 'stage does not reread file per chunk')
+  file = 'unrecognized document'
+  const unknown = await bg.storeOp('store.recovery.commit', A, { tx: pending.tx }, d)
+  ok(!unknown.ok && unknown.reason === 'recovery file state unknown', 'unknown disk state refuses publication')
+  file = plain
+  const retained = await bg.storeOp('store.get', A, { name: 'recovery' }, d)
+  ok(retained.found && dec(retained.inline) === 'prior', 'unknown-state refusal preserves previous committed checkpoint')
+  file = encrypted
+  const committed = await bg.storeOp('store.recovery.commit', A, { tx: pending.tx }, d)
+  const read = await bg.storeOp('store.get', A, { name: 'recovery' }, d)
+  ok(committed.reason === 'sealed' && read.ok && !read.found, 'external encrypted file purges prior recovery before commit or read')
+  file = plain
+  const late = await bg.storeOp('store.set', A, { name: 'recovery', data: enc('late') }, d)
+  ok(late.reason === 'sealed' && reads.every(p => p === path), 'later plaintext observation does not unseal the sender partition')
+  d.readRecoveryFile = async () => { throw Error('fixture unreadable') }
+  const unavailable = await bg.storeOp('store.get', B, { name: 'recovery' }, d)
+  ok(!unavailable.ok && unavailable.reason === 'recovery observation failed', 'unreadable file refuses experimental recovery read')
+  d.experimentalFileObservation = false
+  const ordinary = await bg.storeOp('store.set', B, { name: 'recovery', data: enc('normal') }, d)
+  ok(ordinary.ok, 'disabled observation gate preserves previous experimental behavior')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
