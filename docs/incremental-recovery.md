@@ -740,3 +740,31 @@ save/error reporting are unqualified. Next: qualify actual host-mediated
 save lifecycle and assess independent observation of existing encrypted
 files without full-body reads on every recovery chunk. Production
 incremental capability stays disabled.
+
+
+## Phase 8i.3 — installed-extension encrypted host save
+
+PR #43 merged as d0bd33194cff4ed8322ce54d28bc5fb19309a278 after CI
+48428981924: 17 fresh passes, zero failures; six behavior and two
+dispatch regressions red on base and green on head.
+
+Add BENTO_RECOVERY_SAVE=1 to the installed-extension browser rig. In a
+disposable profile configure named downloads into the temporary fixture
+tree; verify the real browser download destination with a probe before
+exercising the ordinary host destination resolution. Do not synthesize
+file grants or replace the writer. Use a valid password-format AES-GCM
+envelope over synthetic content. Seed committed and staged recovery,
+retain a historical client on the same local fixture, then save via the
+actual page bridge handle. Require exact encrypted file bytes, refusal of
+late historical recovery writes and of the staged commit. For a second
+fixture inject a seal-transaction error at the real worker IDB put
+boundary; require the page bridge to report failure, unchanged disk
+bytes and preserved committed recovery generation/content. CI explicitly
+enables this row, and the full sweep retains it. Qualification pending.
+
+Scope: actual extension messaging and download-backed host writes of
+synthetic fixtures, not the packaged editor's encryption UI or native
+file-picker/other grant doors. The injected failure is not real quota
+exhaustion. No production opt-in. External/preexisting encrypted file
+observation, trusted unseal, stale concurrent file writes and browser-origin
+plaintext cleanup remain separate activation gates.
