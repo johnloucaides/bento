@@ -430,5 +430,52 @@ console.log('\n— host-observed encrypted save')
     'ordinary production dependency behavior remains unchanged')
 }
 
+console.log('\n— bounded on-disk seal evidence')
+{
+  const available = typeof st.probeRecoveryFile === 'function' && typeof st.observeRecoveryFile === 'function'
+  ok(available, 'bounded independent file observation primitive is available')
+  if (available) {
+    const mem = memory()
+    const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), { experimentalRecovery: true })
+    const path = bg.pathFromSender(A)!
+    const header = '<!doctype html><script id="bento-doc" type="application/bento+json">'
+    const prefix = header + '{"format":"bento/enc","v":1,"data":"'
+    const bytes = new TextEncoder()
+    let pulls = 0, cancelled = false
+    const response = new Response(new ReadableStream({
+      pull(controller) {
+        pulls++
+        if (pulls === 1) controller.enqueue(bytes.encode(prefix.slice(0, 35)))
+        else if (pulls === 2) controller.enqueue(bytes.encode(prefix.slice(35)))
+        else controller.enqueue(bytes.encode('X'.repeat(4096)))
+      },
+      cancel() { cancelled = true },
+    }, { highWaterMark: 0 }))
+    await st.set(path, { name: 'recovery', data: enc('old') }, d)
+    const observed = await st.observeRecoveryFile(path, response, d)
+    ok(observed.ok && observed.observed === 'encrypted' && pulls === 2 && cancelled,
+      'split encrypted format marker seals without reading ciphertext body')
+    ok((await st.recoveryStatus(path, {}, d)).reason === 'sealed' &&
+      (await st.get(path, { name: 'recovery' }, d)).found === false,
+      'positive bounded disk evidence purges prior recovery')
+    const plain = await st.observeRecoveryFile(path, new Response(header + '{"format":"bento/slides"}'), d)
+    ok(plain.ok && plain.observed === 'unknown' && (await st.recoveryStatus(path, {}, d)).reason === 'sealed',
+      'inconclusive plaintext observation cannot clear seal')
+    let read = 0, ended = false
+    const long = new Response(new ReadableStream({
+      pull(controller) { read += 4096; controller.enqueue(bytes.encode(' '.repeat(4096))) },
+      cancel() { ended = true },
+    }, { highWaterMark: 0 }))
+    ok(await st.probeRecoveryFile(long) === 'unknown' && read === 64 * 1024 && ended,
+      'unrecognized stream stops at 64 KiB and cancels unread body')
+    ok(await st.probeRecoveryFile(new Response(header + '{"v":1,"format":"bento/enc"}')) === 'unknown',
+      'noncanonical field order remains inconclusive rather than asserted plaintext')
+    ok(await st.probeRecoveryFile(new Response('missing', { status: 404 })) === 'unknown',
+      'unavailable file remains inconclusive')
+    const disabled = await st.observeRecoveryFile(path, new Response(prefix), deps())
+    ok(!disabled.ok && disabled.reason === 'unsupported', 'ordinary production path cannot invoke experimental file observation')
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
