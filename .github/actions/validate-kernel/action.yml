@@ -700,4 +700,4 @@ runs:
     - name: Incremental recovery through installed Chromium extension
       # Disposable test-only extension copy opts in; production stays off.
       shell: bento-step {0}
-      run: node scripts/test-recovery-extension-browser.mjs
+      run: BENTO_RECOVERY_SAVE=1 node scripts/test-recovery-extension-browser.mjs
