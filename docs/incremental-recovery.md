@@ -819,8 +819,8 @@ the previous committed checkpoint. Later plain evidence never unseals.
 Both experimental flags must be enabled by host-owned dependencies.
 
 The unit rig checks probe counts, refusal, preserved previous checkpoint,
-purge and scope. The installed-extension rig enables the observation gate
-only for a disposable fixture after other scenarios finish. Change its
+purge and scope. The standalone installed-extension observation rig enables the gate
+only in its own disposable profile, independent of historical Git sources. Change its
 actual disk bytes independently of the open page: unknown refuses commit,
 restoring plain reveals the unchanged checkpoint, external encrypted
 envelope purges and refuses the staged commit; later plain does not unseal.
@@ -836,3 +836,12 @@ versions/recovery are outside this gate. Empty/noncanonical shells are
 inconclusive. Need determine format coverage, external change/freshness
 policy and host trust/unseal policy before activation. Production remains
 disabled; no physical I/O claim.
+
+Qualification correction: CI 48468333820 passed all 19 head checks
+(including the installed-extension rig in 4.7s) and seven unit rows
+failed on base. Browser replay could not reach its new row because
+its archived base tree lacks the pinned historical Git commit. Separate
+the new observation scenario into test-recovery-observation-browser.mjs;
+leave the existing historical harness unchanged and register both rigs.
+The independent browser rig must fail on the actual unknown-state
+refusal assertion on base, not a missing historical dependency.
