@@ -706,3 +706,37 @@ from page messages or plaintext saves. Browser-origin recovery/version
 records require a separate policy and qualification. Do not activate
 production recovery-delta capability until these gates are closed. No
 production unseal or capability change in this PR.
+
+
+## Phase 8i.2 — acknowledged host pre-write recovery seal
+
+PR #42 merged as bdf542856df5a92963f2903d7843507bdaf32f2b after CI
+48296235708 (19 fresh checks, zero failures; four unit and one real
+Chromium IDB assertion red on base and green on head).
+
+For experimental host-mediated writes, resolve the authorized destination
+first, then recognize the existing embedded encrypted-envelope marker,
+await the durable atomic recovery seal/purge, and only then open the file
+writer or begin the Downloads write. A seal transaction failure refuses
+the write with recoverySeal: failed and no native retry instruction. A
+subsequent disk-write failure retains the conservative latch. Plaintext
+saves do not clear it. Both regular and served-document worker write
+dispatches supply the worker-owned dependency; no page message can
+enable the capability. Ordinary production behavior remains unchanged.
+The successful-write hash is still recorded after writing, separately
+from this precondition; its failure does not invalidate the already
+committed seal. Unit tests exercise actual worker write logic with
+disposable fake grants and storage, including ordering, refusal, disk
+failure and disabled production path. CI pending.
+
+Limitations: the filesystem and IndexedDB do not form a distributed
+transaction. Failed encrypted writes may leave an unencrypted file
+with recovery disabled; a deliberate trusted unseal policy is still
+required. An earlier or later plaintext file write is not prevented by
+the recovery latch: this change protects host recovery, not the file
+against stale concurrent saves. Native picker/external writes, existing
+encrypted files, browser-origin recovery/history, and end-to-end browser
+save/error reporting are unqualified. Next: qualify actual host-mediated
+save lifecycle and assess independent observation of existing encrypted
+files without full-body reads on every recovery chunk. Production
+incremental capability stays disabled.
