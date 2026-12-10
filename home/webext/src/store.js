@@ -450,6 +450,58 @@ const hKey = (path) => `h${S}${path}`
 // The experimental save path uses the same conservative format-marker
 // observation as recordSaved. Seal BEFORE writing the encrypted file;
 // recordSaved's hash still describes only a successfully written file.
+// Bounded positive observation of the canonical on-disk document envelope.
+// The generated shells put #bento-doc early, and encodeDocBody serializes
+// the format field first. Anything else is inconclusive, NOT authorization
+// for plaintext persistence or unsealing. No full body parse or hash.
+export const RECOVERY_PROBE_BYTES = 64 * 1024
+export function classifyRecoveryPrefix(prefix) {
+  const at = prefix.indexOf(DOC_ATTR)
+  if (at < 0) return 'unknown'
+  const start = prefix.indexOf('>', at + DOC_ATTR.length)
+  if (start < 0) return 'unknown'
+  const head = prefix.slice(start + 1)
+  if (/^\s*\{\s*"format"\s*:\s*"bento\/enc"\s*[,}]/.test(head)) return 'encrypted'
+  return 'unknown'
+}
+
+/** Read at most a bounded prefix from a host-owned file response. The caller
+ *  supplies a response obtained by the worker, never bytes from the page.
+ *  Cancel the unread stream even when the prefix is inconclusive. */
+export async function probeRecoveryFile(response) {
+  if (!response?.ok || !response.body) return 'unknown'
+  const reader = response.body.getReader()
+  const prefix = new Uint8Array(RECOVERY_PROBE_BYTES)
+  let used = 0
+  try {
+    while (used < prefix.length) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const n = Math.min(value.byteLength, prefix.length - used)
+      prefix.set(value.subarray(0, n), used)
+      used += n
+      if (classifyRecoveryPrefix(new TextDecoder().decode(prefix.subarray(0, used))) === 'encrypted')
+        return 'encrypted'
+    }
+    return 'unknown'
+  } catch {
+    return 'unknown'
+  } finally {
+    try { await reader.cancel() } catch { /* stream already closed or failed */ }
+    reader.releaseLock()
+  }
+}
+
+/** Positive disk evidence only; no negative or unknown result clears a latch.
+ *  A caller must still define the freshness and unknown-state refusal policy. */
+export async function observeRecoveryFile(path, response, deps) {
+  if (deps?.experimentalRecovery !== true || !path) return { ok: false, reason: 'unsupported' }
+  const observed = await probeRecoveryFile(response)
+  if (observed !== 'encrypted') return { ok: true, observed }
+  const result = await sealRecovery(path, { sealed: true }, deps)
+  return { ...result, observed }
+}
+
 function encryptedBlock(block) {
   try { return block != null && JSON.parse(block)?.format === 'bento/enc' }
   catch { return false }

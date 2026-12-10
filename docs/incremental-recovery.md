@@ -768,3 +768,35 @@ file-picker/other grant doors. The injected failure is not real quota
 exhaustion. No production opt-in. External/preexisting encrypted file
 observation, trusted unseal, stale concurrent file writes and browser-origin
 plaintext cleanup remain separate activation gates.
+
+
+## Phase 8i.4 — bounded external seal observation primitive
+
+PR #44 merged as 2818f7233fe8a5efead25c3df83889e36417d8b7 after CI
+48466936502 (7 fresh passes, zero failures; installed-extension save
+rig 7.9s, peak process-tree 1334 MiB for the small fixture). Verified
+named overwrite in disposable Chromium, genuine encrypted envelope,
+historical and staged recovery refusal, and failure preservation.
+The expensive save scenario returns to the full sweep.
+
+Introduce an experimental host-owned streaming observation primitive.
+Recognize the canonical bento/enc format marker near the beginning of
+the embedded document block, with a 64 KiB retained-prefix budget;
+cancel the remainder as soon as positive evidence is obtained or the
+budget is reached. This avoids full-body JSON parsing, hashing and
+retention during a positive observation. Positive evidence invokes the
+existing monotonic atomic seal/purge. Unknown, plaintext-looking,
+noncanonical and unavailable responses never clear a latch. Tests use
+synthetic streams, including a marker split across chunks and a bounded
+inconclusive stream, and verify scoped storage behavior. CI pending.
+
+This is a positive-evidence primitive, not a complete format parser or
+a proof of encryption validity. It is not yet wired into worker file
+fetch or recovery dispatch. The browser may buffer data beyond the
+retained prefix; measure real file fetch behavior before claiming
+physical I/O savings. Next: independently read the sender's own file
+from the worker, establish a conservative unknown-state policy, and
+define observation freshness at recovery read and commit boundaries
+without reading every staged chunk. Existing noncanonical shells,
+external-write races, stale file saves, unseal and browser-origin
+cleanup remain open. Production capability remains disabled.
