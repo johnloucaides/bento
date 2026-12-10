@@ -845,3 +845,30 @@ the new observation scenario into test-recovery-observation-browser.mjs;
 leave the existing historical harness unchanged and register both rigs.
 The independent browser rig must fail on the actual unknown-state
 refusal assertion on base, not a missing historical dependency.
+
+
+## Phase 8i.6 — refresh evidence after pending carry
+
+PR #46 merged as 1c376cc3c85ac446cfad062086ab87d1e156741d after CI
+48468820081 (19 fresh passes, seven unit and one installed-browser
+regression red on base and green on head; independent browser rig 2.4s).
+
+The first operation for a path may wait on the moved-document carry
+decision (file hashing, old grants and storage mutation). A plain-format
+observation that began before that decision settled is no longer fresh
+enough to dispatch a recovery boundary. Reobserve after the carry
+settles, including concurrent first requests sharing the same promise.
+Capture completion before the asynchronous first probe, not afterward.
+Positive encryption still seals before dispatch; inconclusive evidence
+refuses. Once carry has settled, ordinary boundaries retain one bounded
+probe; chunks retain no additional probes.
+
+Unit tests exercise external encrypted and unknown replacement during
+carry, concurrent first boundaries, and probe counts. CI pending.
+This closes one known observation-to-dispatch delay, not arbitrary
+external mutation between the final observation and IDB commit.
+Carry itself may have moved recovery before reobservation; no claim
+that filesystem and IDB are atomically coordinated. Next: define a
+host-owned freshness/serialization policy for concurrent host writes,
+external changes and active recovery reads; evaluate canonical prefix
+coverage and stale browser-origin fallback. Production remains off.
