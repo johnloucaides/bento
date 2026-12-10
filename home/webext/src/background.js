@@ -436,11 +436,13 @@ async function recoveryObservation(op, path, payload, deps) {
 // A first carry may wait on file hashing, old grants and an IDB move.
 // Never dispatch using plaintext evidence obtained before that wait.
 // A completed carry requires no additional read on ordinary boundaries.
-async function observationAfterCarry(observation, op, path, payload, deps) {
+function carryAlreadySettled(path, deps) {
+  return settledCarries.has(carriedBy.get(deps)?.get(path))
+}
+
+async function observationAfterCarry(observation, op, path, payload, deps, wasSettled) {
   if (!observation.ok || observation.observed === 'encrypted') return observation
-  const carry = ensureCarried(path, deps)
-  const wasSettled = settledCarries.has(carry)
-  await carry
+  await ensureCarried(path, deps)
   if (observation.observed === 'plain' && !wasSettled)
     return recoveryObservation(op, path, payload, deps)
   return observation
@@ -454,7 +456,8 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
     // No page-controlled name or path. Only the existing recovery partition.
     if (payload?.name !== undefined || payload?.path !== undefined)
       return { ok: false, reason: 'bad request' }
-    const observation = await observationAfterCarry(await recoveryObservation(op, path, payload, deps), op, path, payload, deps)
+    const wasSettled = carryAlreadySettled(path, deps)
+    const observation = await observationAfterCarry(await recoveryObservation(op, path, payload, deps), op, path, payload, deps, wasSettled)
     if (!observation.ok) return observation
     return RECOVERY_OPS[op](path, payload ?? {}, deps)
   }
@@ -464,11 +467,12 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
   // but a partition is too valuable to rest on that alone.
   const path = sender?.frameId === 0 ? pathFromSender(sender) : null
   if (path) {
+    const wasSettled = carryAlreadySettled(path, deps)
     const observation = await recoveryObservation(op, path, payload, deps)
     if (!observation.ok) return observation
     if (observation.observed === 'encrypted') return fn(path, payload ?? {}, deps)
     if (observation.observed === 'plain') {
-      const fresh = await observationAfterCarry(observation, op, path, payload, deps)
+      const fresh = await observationAfterCarry(observation, op, path, payload, deps, wasSettled)
       if (!fresh.ok) return fresh
       return fn(path, payload ?? {}, deps)
     }
