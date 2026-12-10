@@ -7,6 +7,7 @@
 // worker dispatch and extension-origin IndexedDB. Synthetic local files only.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -19,6 +20,7 @@ const ext = join(work, 'extension')
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const large = process.env.BENTO_RECOVERY_LARGE === '1'
 const frozen = process.env.BENTO_RECOVERY_FROZEN === '1'
+const saveSeal = process.env.BENTO_RECOVERY_SAVE === '1'
 // bento/slides 1.2.12-era source, predates recovery-delta-v1.
 const OLD = '1d063726da1e38753080785bca80edd2eef2b631'
 let ctx
@@ -91,7 +93,17 @@ try {
   const a = join(work, 'a.bento.html'), b = join(work, 'b.bento.html')
   for (const file of [a, b]) writeFileSync(file, '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>')
 
+  // All browser downloads and fixtures are inside the disposable work tree.
+  // The actual Chrome downloads API and ordinary destination resolution are
+  // used; the extension is not given a forged grant or a different writer.
+  if (saveSeal) {
+    mkdirSync(join(work, 'profile', 'Default'), { recursive: true })
+    writeFileSync(join(work, 'profile', 'Default', 'Preferences'), JSON.stringify({
+      download: { default_directory: work, prompt_for_download: false },
+    }))
+  }
   ctx = await pw.chromium.launchPersistentContext(join(work, 'profile'), {
+    ...(saveSeal ? { downloadsPath: work, acceptDownloads: true } : {}),
     channel: 'chromium', headless: true,
     args: ['--disable-extensions-except=' + ext, '--load-extension=' + ext,
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
@@ -114,6 +126,28 @@ try {
     await settings.close()
   }
   assert(await allowed(), 'fixture extension file access enabled')
+  if (saveSeal) {
+    // Playwright ordinarily names downloads by GUID; use Chromium's named
+    // downloads behavior for this test-only profile so overwrite is real.
+    const blank = ctx.pages()[0] || await ctx.newPage()
+    const session = await ctx.newCDPSession(blank)
+    await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: work })
+    // Prove the actual download location before permitting any save tests.
+    // Do not populate the extension's cached directory by hand.
+    const probe = await worker.evaluate(async () => {
+      const filename = 'recovery-fixture-' + crypto.randomUUID() + '.txt'
+      const id = await chrome.downloads.download({ url: 'data:text/plain,fixture', filename, saveAs: false })
+      for (let i = 0; i < 100; i++) {
+        const [item] = await chrome.downloads.search({ id })
+        if (item?.state === 'complete') return { path: item.filename, filename }
+        if (item?.state === 'interrupted') throw Error('fixture download interrupted')
+        await new Promise(r => setTimeout(r, 50))
+      }
+      throw Error('fixture download not completed')
+    })
+    assert.equal(probe.path, join(work, probe.filename), 'download stays inside disposable fixture directory')
+    assert.equal(readFileSync(probe.path, 'utf8'), 'fixture')
+  }
   const open = async file => {
     const page = await ctx.newPage()
     await page.goto(pathToFileURL(file).href)
@@ -267,6 +301,100 @@ try {
   assert(replacement, 'new client reads old full snapshot and establishes fresh incremental generation')
   console.log('ok    historical client reads/deletes incremental recovery; new client reads old write and establishes new generation')
   console.log('HISTORICAL RECOVERY CLIENT ' + OLD)
+  if (saveSeal) {
+    const fixture = '<!doctype html><title>Save seal fixture</title><script src="bundle.js"></script><script src="old-bundle.js"></script>'
+    const good = join(work, 'sealed-save.bento.html'), bad = join(work, 'failed-seal-save.bento.html')
+    for (const file of [good, bad]) writeFileSync(file, fixture)
+    // Use a genuine password-format AES-GCM envelope over synthetic data.
+    const salt = randomBytes(16), iv = randomBytes(12), iterations = 600_000
+    const cipher = createCipheriv('aes-256-gcm', pbkdf2Sync('fixture-only-password', salt, iterations, 32, 'sha256'), iv)
+    const data = Buffer.concat([cipher.update(JSON.stringify({ format: 'bento/slides', docId: 'seal-fixture', title: 'sealed synthetic document' })), cipher.final(), cipher.getAuthTag()])
+    const envelope = { format: 'bento/enc', v: 1, it: iterations, salt: salt.toString('base64'), iv: iv.toString('base64'), data: data.toString('base64') }
+    const encrypted = '<!doctype html><script id="bento-doc" type="application/bento+json">' + JSON.stringify(envelope) + '</' + 'script>'
+    const seed = async p => p.evaluate(async () => {
+      const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
+      const real = negotiatedRecoveryTransport(docStore())
+      const status = await real.status()
+      if (!status.ok) throw Error('seed status failed')
+      const result = await transferRecoveryChunks(real,
+        planRecoveryChunks({ docId: 'seal-fixture', title: 'prior recovery' }, Date.now(), status.generation), () => false)
+      if (result.kind !== 'stored') throw Error('seed commit failed')
+      return result.base.generation
+    })
+    // This fixture calls the same page bridge handle as the editor, with
+    // a supported runtime version and an ordinary in-place save request.
+    const write = (p, text) => p.evaluate(async text => {
+      window.__bentoRuntime = '1.2.12'
+      try {
+        const h = await window.showSaveFilePicker({ id: 'bento-doc', suggestedName: location.pathname.split('/').at(-1) })
+        const w = await h.createWritable()
+        await w.write(text)
+        await w.close()
+        return { ok: true }
+      } catch (e) { return { ok: false, name: e.name, reason: e.message } }
+    }, text)
+    const active = await open(good), stale = await open(good)
+    await seed(active)
+    const staged = await active.evaluate(async () => {
+      const real = globalThis.rig.negotiatedRecoveryTransport(globalThis.rig.docStore())
+      const status = await real.status()
+      const pending = await real.begin(status.generation, [{ size: 3 }])
+      if (!pending.ok || !(await real.stage(pending.tx, 0, new Uint8Array([65, 66, 67]))).ok) throw Error('stage fixture failed')
+      window.pendingRecovery = pending.tx
+      return true
+    })
+    assert(staged)
+    const saved = await write(active, encrypted)
+    assert(saved.ok, 'encrypted host save: ' + JSON.stringify(saved))
+    assert.equal(readFileSync(good, 'utf8'), encrypted, 'actual fixture file contains encrypted envelope')
+    const blocked = await stale.evaluate(async () => {
+      const old = globalThis.oldRecovery, store = old.docStore()
+      return await store.get('recovery') === null &&
+        await old.setJSON(store, 'recovery', { docId: 'seal-fixture', title: 'late historical checkpoint' }) === 'refused'
+    })
+    assert(blocked, 'stale historical client cannot recreate plaintext after acknowledged save')
+    const late = await active.evaluate(async () => {
+      const real = globalThis.rig.negotiatedRecoveryTransport(globalThis.rig.docStore())
+      return (await real.commit(window.pendingRecovery)).reason === 'sealed'
+    })
+    assert(late, 'staged incremental transaction cannot commit after save')
+    await active.close(); await stale.close()
+    const refusedPage = await open(bad)
+    const priorGeneration = await seed(refusedPage)
+    worker = ctx.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
+    assert(worker)
+    // Inject an actual seal transaction failure in the disposable worker,
+    // not a forged response or a modified production writer.
+    await worker.evaluate(() => {
+      const original = IDBObjectStore.prototype.put
+        globalThis.fixtureSealFaults = 0
+        globalThis.restoreFixtureSeal = () => { IDBObjectStore.prototype.put = original }
+        IDBObjectStore.prototype.put = function(value, key) {
+          if (this.name === 'kv' && typeof key === 'string' && key.startsWith('s' + String.fromCharCode(0))) {
+            globalThis.fixtureSealFaults++
+            throw new DOMException('fixture seal transaction failed', 'QuotaExceededError')
+          }
+          return original.apply(this, arguments)
+        }
+    })
+    let refusal
+    try { refusal = await write(refusedPage, encrypted) }
+    finally {
+      const hits = await worker.evaluate(() => { globalThis.restoreFixtureSeal(); return globalThis.fixtureSealFaults })
+      assert.equal(hits, 1, 'fault reached actual seal transaction')
+    }
+    assert(!refusal.ok && refusal.reason === 'recovery seal could not be established', 'failed seal is reported by page bridge')
+    assert.equal(readFileSync(bad, 'utf8'), fixture, 'failed seal does not alter fixture file')
+    const preserved = await refusedPage.evaluate(async generation => {
+      const store = globalThis.rig.docStore(), real = globalThis.rig.negotiatedRecoveryTransport(store)
+      const status = await real.status()
+      const snap = JSON.parse(new TextDecoder().decode(await store.get('recovery')))
+      return status.ok && status.generation === generation && snap.title === 'prior recovery'
+    }, priorGeneration)
+    assert(preserved, 'failed seal preserves last committed recovery')
+    await refusedPage.close()
+    console.log('ok    real host encrypted file save seals recovery; failed seal blocks file write; historical and staged writes refused')
+  }
   if (frozen) {
     const c = join(work, 'historical-editor.bento.html')
     const fixture = '<!doctype html><title>Recovery fixture</title><script src="bundle.js"></script>'
