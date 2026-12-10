@@ -800,3 +800,48 @@ define observation freshness at recovery read and commit boundaries
 without reading every staged chunk. Existing noncanonical shells,
 external-write races, stale file saves, unseal and browser-origin
 cleanup remain open. Production capability remains disabled.
+
+
+## Phase 8i.5 — worker boundary observation
+
+PR #45 merged as e95f3a6ff0ff3f20362bb84b8db182d635c515eb after CI
+48467467918: 18 fresh and one cached check passed, zero failures.
+
+A separate experimentalFileObservation gate now makes the worker fetch
+its own browser-stamped local file with cache:no-store, and inspect a
+bounded prefix before status, begin, commit, legacy get/set/commit and
+the initial legacy put. Do not repeat the probe for every staged chunk.
+Canonical bento/slides, dash, spaces and type format prefixes are
+recognized as plain format (not cryptographic proof or full validation).
+Positive encrypted evidence latches and purges before dispatch; an
+unrecognized or unavailable file refuses the boundary without destroying
+the previous committed checkpoint. Later plain evidence never unseals.
+Both experimental flags must be enabled by host-owned dependencies.
+
+The unit rig checks probe counts, refusal, preserved previous checkpoint,
+purge and scope. The standalone installed-extension observation rig enables the gate
+only in its own disposable profile, independent of historical Git sources. Change its
+actual disk bytes independently of the open page: unknown refuses commit,
+restoring plain reveals the unchanged checkpoint, external encrypted
+envelope purges and refuses the staged commit; later plain does not unseal.
+No synthetic worker response. CI pending, including Chrome file fetch.
+
+Limitations: file prefix is a conservative format observation rather than
+full validation. External file mutation may occur between observation and
+publication; file-system and storage transactions are not atomic. No
+per-chunk reread means already-running reads/stages are not immediately
+interrupted until a boundary observes a change. Unknown read errors can
+trigger historical editor origin fallback, and browser-origin plaintext
+versions/recovery are outside this gate. Empty/noncanonical shells are
+inconclusive. Need determine format coverage, external change/freshness
+policy and host trust/unseal policy before activation. Production remains
+disabled; no physical I/O claim.
+
+Qualification correction: CI 48468333820 passed all 19 head checks
+(including the installed-extension rig in 4.7s) and seven unit rows
+failed on base. Browser replay could not reach its new row because
+its archived base tree lacks the pinned historical Git commit. Separate
+the new observation scenario into test-recovery-observation-browser.mjs;
+leave the existing historical harness unchanged and register both rigs.
+The independent browser rig must fail on the actual unknown-state
+refusal assertion on base, not a missing historical dependency.

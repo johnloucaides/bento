@@ -462,6 +462,7 @@ export function classifyRecoveryPrefix(prefix) {
   if (start < 0) return 'unknown'
   const head = prefix.slice(start + 1)
   if (/^\s*\{\s*"format"\s*:\s*"bento\/enc"\s*[,}]/.test(head)) return 'encrypted'
+  if (/^\s*\{\s*"format"\s*:\s*"bento\/(?:slides|dash|spaces|type)"\s*[,}]/.test(head)) return 'plain'
   return 'unknown'
 }
 
@@ -480,8 +481,8 @@ export async function probeRecoveryFile(response) {
       const n = Math.min(value.byteLength, prefix.length - used)
       prefix.set(value.subarray(0, n), used)
       used += n
-      if (classifyRecoveryPrefix(new TextDecoder().decode(prefix.subarray(0, used))) === 'encrypted')
-        return 'encrypted'
+      const observed = classifyRecoveryPrefix(new TextDecoder().decode(prefix.subarray(0, used)))
+      if (observed !== 'unknown') return observed
     }
     return 'unknown'
   } catch {

@@ -365,6 +365,9 @@ export function docstoreDeps() {
         const r = await fetch(`file://${path.split('/').map(encodeURIComponent).join('/')}`)
         return r.ok ? docstore.blockHash(await r.text(), storeDeps) : null
       },
+      // Independent observation of the browser-stamped local file, not
+      // of the editor's potentially stale in-memory document.
+      readRecoveryFile: path => fetch(`file://${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }),
       // "gone" only as a grant whose location is proven sees it
       gone: async (path) => {
         const at = await knownPrefixes()
@@ -407,6 +410,26 @@ const RECOVERY_OPS = Object.freeze({
   'store.recovery.seal': docstore.sealRecovery,
 })
 
+// Separate experimental gate; do not turn it on by advertising delta
+// transport alone. Probe at logical recovery boundaries, not each chunk.
+// An inconclusive file is refused, not treated as proof of plaintext.
+async function recoveryObservation(op, path, payload, deps) {
+  if (deps.experimentalRecovery !== true || deps.experimentalFileObservation !== true)
+    return { ok: true }
+  const boundary = ['store.recovery.status', 'store.recovery.begin', 'store.recovery.commit'].includes(op) ||
+    (payload?.name === 'recovery' && (['store.get', 'store.set', 'store.commit'].includes(op) ||
+      (op === 'store.put' && payload.i === 0)))
+  if (!boundary) return { ok: true }
+  try {
+    const observed = await docstore.observeRecoveryFile(path, await deps.readRecoveryFile(path), deps)
+    if (!observed.ok) return { ok: false, reason: 'recovery observation failed' }
+    if (observed.observed === 'unknown') return { ok: false, reason: 'recovery file state unknown' }
+    return observed
+  } catch {
+    return { ok: false, reason: 'recovery observation failed' }
+  }
+}
+
 export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
   if (Object.hasOwn(RECOVERY_OPS, op)) {
     if (deps.experimentalRecovery !== true) return { ok: false, reason: 'unsupported' }
@@ -415,7 +438,9 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
     // No page-controlled name or path. Only the existing recovery partition.
     if (payload?.name !== undefined || payload?.path !== undefined)
       return { ok: false, reason: 'bad request' }
-    await ensureCarried(path, deps)
+    const observation = await recoveryObservation(op, path, payload, deps)
+    if (!observation.ok) return observation
+    if (observation.observed !== 'encrypted') await ensureCarried(path, deps)
     return RECOVERY_OPS[op](path, payload ?? {}, deps)
   }
   const fn = STORE_OPS[op]
@@ -423,6 +448,11 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
   // Top frame only, here too: the content scripts never run in a sub-frame,
   // but a partition is too valuable to rest on that alone.
   const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  if (path) {
+    const observation = await recoveryObservation(op, path, payload, deps)
+    if (!observation.ok) return observation
+    if (observation.observed === 'encrypted') return fn(path, payload ?? {}, deps)
+  }
   if (path) await ensureCarried(path, deps)
   return fn(path, payload ?? {}, deps)
 }
