@@ -966,3 +966,67 @@ No global filesystem transaction, full envelope validation, trusted
 unseal, or native-save policy is implemented. Unknown and noncanonical
 existing files conservatively refuse saves, even encrypted replacement.
 Production remains disabled.
+
+
+## Phase 8i.10 — stable denial epoch and trusted unseal design
+
+PR #50 merged as 5c2010495008619a2105f2606b47e6675458c9e5 after CI
+48835192755 (17 fresh passes, zero failures; actual browser rig 3.6s,
+unknown-state save refusal red on base and green on head).
+
+A versioned, host-generated immutable denial epoch is recorded together
+with the initial atomic purge. Repeated positive observations of a
+completed versioned seal do not rotate its epoch or empty generation,
+rescan recovery ranges, or rewrite the latch. The encrypted save hash
+update still records the actual completed write, but shares the same
+idempotent seal helper. Old unversioned latches are upgraded with an
+atomic re-purge and their original denial time retained. All recovery
+writers must continue checking the latch in their mutation transaction.
+No new page-callable operation or authorization grant is introduced.
+Unit test counts 100 observations, requiring zero additional purge
+mutations or range scans, and checks legacy migration and refusal.
+CI pending. This measures logical storage operations, not elapsed
+time or browser physical I/O. Do not downgrade the host to a version
+that does not honor the latch.
+
+### Trusted transition to plaintext (proposed policy)
+
+A durable latch is a denial, not proof of ownership or a permission
+to decrypt. A historical client has no generation-bound authorization
+on its legacy set/put operations. Merely deleting the latch would let
+a stale editor begin a fresh legacy write and resurrect pre-seal data.
+Closing currently known tabs is not a sufficient fence, and an encrypted
+file can be opened outside the extension. Do not implement a page
+unseal RPC or clear the old path's latch.
+
+Default transition: an explicit trusted extension-owned user action
+may authorize a decrypted **new document identity at a new destination**.
+The old path and denial epoch remain sealed permanently. This is an
+availability/security tradeoff, not an existing user-approved policy.
+Before implementation, establish the following acceptance criteria:
+
+- R.UNSEAL.AUTHORITY: trusted host UI with explicit user intent and
+  authenticated decryption; no page assertion, prefix, pathname,
+  stale session or seal epoch alone authorizes plaintext export.
+- R.UNSEAL.BINDING: bind one-use short-lived approval to independently
+  verified source file content, source denial epoch, destination and
+  fresh document ID. A changed source invalidates the approval.
+- R.UNSEAL.DESTINATION: create a new file without overwriting any
+  existing destination, including aliases; never carry recovery,
+  version history or member keys implicitly to the new identity.
+- R.UNSEAL.FAILURE: cancellation, worker restart, invalid approval,
+  failed file creation or unavailable source leaves old file and latch
+  unchanged. No automatic native fallback.
+- R.UNSEAL.COMPAT: older clients remain denied at the original path;
+  qualify historical origin recovery separately. In-place reactivation
+  is deferred until every permitted client can prove fresh authorization
+  and the host can exclude stale/legacy sessions.
+- R.UNSEAL.AUDIT: record outcome and source/destination identifiers
+  without plaintext, credentials or key material.
+
+Next slice: review actual trusted save-as and decryption lifecycle
+against these criteria; implement a disposable host-controlled new-copy
+qualification, not a latch deletion. Browser-origin cleanup and peak
+memory/activation remain separate. The new stable epoch is a prerequisite,
+not a completed trusted export or authorization mechanism. Production
+incremental recovery remains disabled.

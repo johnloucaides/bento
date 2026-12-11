@@ -411,13 +411,24 @@ export function abortRecovery(path, p, deps) {
  * become more restrictive; it cannot clear the latch with an unsealed
  * announcement. Purge and latch commit atomically. A fresh trusted unseal
  * authorization protocol is intentionally not implemented yet. */
+// A completed seal is an immutable denial epoch for this path. Every
+// recovery writer checks the latch in its own mutation transaction.
+// Older latch records have no epoch; upgrade them by purging again in
+// the same transaction before claiming a completed versioned seal.
+async function establishSeal(path, deps) {
+  const existing = await deps.db.get(sealKey(path))
+  if (existing?.version === 1 && validTx(existing.epoch))
+    return { ok: true }
+  const epoch = deps.txid()
+  if (!validTx(epoch)) throw Error('invalid host seal epoch')
+  await removeEntry(path, recoveryName, deps)
+  await deps.db.put(sealKey(path), { version: 1, epoch, at: existing?.at ?? deps.now() })
+  return { ok: true }
+}
+
 export function sealRecovery(path, p, deps) {
   if (p?.sealed !== true) return Promise.resolve({ ok: false, reason: 'bad request' })
-  return internalRecovery(path, deps, async db => {
-    await db.put(sealKey(path), { at: deps.now() })
-    await removeEntry(path, recoveryName, { ...deps, db })
-    return { ok: true }
-  })
+  return internalRecovery(path, deps, db => establishSeal(path, { ...deps, db }))
 }
 
 // ---------------------------------------------------------------- moved files
@@ -541,10 +552,7 @@ export async function recordSaved(path, html, deps) {
     if (!deps.db.atomic) throw Error('observed recovery seal requires atomic storage')
     const encrypted = encryptedBlock(block)
     await deps.db.atomic(async db => {
-      if (encrypted) {
-        await db.put(sealKey(path), { at: deps.now() })
-        await removeEntry(path, recoveryName, { ...deps, db })
-      }
+      if (encrypted) await establishSeal(path, { ...deps, db })
       if (hash) await db.put(hKey(path), { hash, at: deps.now() })
       else await db.del(hKey(path))
     })
