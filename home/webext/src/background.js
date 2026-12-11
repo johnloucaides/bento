@@ -340,6 +340,13 @@ async function writeResolved(sender, text, deps) {
   if (deps.recoveryStore?.experimentalRecovery === true) {
     try {
       const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+      // The existing disk file may have been encrypted outside this worker.
+      // Observe the resolved sender path inside the same coordination queue,
+      // before preparing a replacement or opening its writer.
+      if (coordinated(deps.recoveryStore) && deps.recoveryStore.experimentalFileObservation === true) {
+        const observation = await recoveryObservation('store.recovery.status', path, {}, deps.recoveryStore)
+        if (!observation.ok) return observation
+      }
       const prepared = await docstore.prepareRecoverySeal(path, text, deps.recoveryStore)
       if (prepared?.reason === 'sealed') return { ok: false, reason: 'sealed document requires trusted unseal authorization' }
       if (!prepared?.ok) return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
