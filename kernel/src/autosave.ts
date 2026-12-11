@@ -307,7 +307,12 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     docStore() !== store || doc.docId !== docId
   try {
     const status = await transport.status()
-    if (cancelled() || !status.ok) { invalidateDelta(); return false }
+    if (cancelled() || !status.ok) {
+      invalidateDelta()
+      if (!status.ok && status.reason === 'sealed' && doc.docId === docId && docStore() === store)
+        await purgeObservedSealOrigin(docId)
+      return false
+    }
     const cached = deltaBase?.store === store ? deltaBase.base : undefined
     const base = cached?.docId === docId && cached.generation === status.generation &&
       status.sizes !== null && cached.sizes.length === status.sizes.length &&
@@ -319,7 +324,16 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     if (!plan || cancelled()) { invalidateDelta(); return false }
     const snap = version ? { docId, at, title: doc.title, json: contentOnly(doc) } : undefined
     const result = await transferRecoveryChunks(transport, plan, cancelled)
-    if (cancelled() || result.kind !== 'stored') { invalidateDelta(); return false }
+    if (cancelled() || result.kind !== 'stored') {
+      invalidateDelta()
+      // A transfer may be cancelled for local reasons as well as host seal.
+      // Only an independent positive host status authorizes origin cleanup.
+      if (result.kind === 'sealed' && doc.docId === docId && docStore() === store) {
+        const observed = await transport.status()
+        if (!observed.ok && observed.reason === 'sealed') await purgeObservedSealOrigin(docId)
+      }
+      return false
+    }
     deltaBase = { store, base: result.base }
     // As with legacy host writes, never fall back to shared-origin recovery.
     // Do not write a paired plaintext version after an unacknowledged or sealed
@@ -380,6 +394,24 @@ async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
 export async function getRecovery(docId: string): Promise<Snapshot | null> {
   if (sealedRefusal()) return null
   const ds = docStore()
+  const transport = negotiatedRecoveryTransport(ds)
+  if (ds && transport) {
+    // The opted-in host owns recovery authority. A null, refused, mismatched
+    // or unanswered host value must never reopen a stale origin snapshot.
+    try {
+      const status = await transport.status()
+      if (!status.ok) {
+        if (status.reason === 'sealed' && docStore() === ds) {
+          invalidateDelta()
+          await purgeObservedSealOrigin(docId)
+        }
+        return null
+      }
+      if (isBodySealed() || docStore() !== ds) return null
+      const held = await getJSON<Snapshot>(ds, 'recovery')
+      return !isBodySealed() && docStore() === ds && held?.docId === docId ? held : null
+    } catch { return null }
+  }
   if (ds) {
     try {
       // the entry is per FILE, so check it is this document's before using it
@@ -435,6 +467,31 @@ function deleteVersionKeysIn(store: IDBObjectStore, docId: string): void {
     if (!cursor) return
     store.delete(cursor.primaryKey)
     cursor.continue()
+  }
+}
+
+// The host cannot access the document's browser origin. A current client
+// can best-effort purge its own docId after an explicit host seal response.
+// Open only existing databases: do not run migration, create stores, or
+// deserialize any snapshot bodies simply to delete them.
+async function purgeObservedSealOrigin(docId: string): Promise<void> {
+  let current: string
+  try { current = dbName() } catch { return }
+  for (const name of new Set([current, LEGACY_DB_NAME])) {
+    const db = await openExisting(name)
+    if (!db) continue
+    try {
+      await new Promise<void>(resolve => {
+        try {
+          const stores = [RECOVERY, VERSIONS].filter(n => db.objectStoreNames.contains(n))
+          if (!stores.length) { resolve(); return }
+          const t = db.transaction(stores, 'readwrite')
+          t.oncomplete = t.onabort = t.onerror = () => resolve()
+          if (stores.includes(RECOVERY)) t.objectStore(RECOVERY).delete(docId)
+          if (stores.includes(VERSIONS)) deleteVersionKeysIn(t.objectStore(VERSIONS), docId)
+        } catch { resolve() }
+      })
+    } finally { db.close() }
   }
 }
 
