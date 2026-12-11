@@ -302,7 +302,36 @@ export async function claim(sender, deps) {
 }
 
 /** Write the sender's own file. Re-resolves, so no state is carried. */
+const coordinatedBy = new WeakMap()
+const coordinated = deps => deps?.experimentalRecovery === true && deps?.experimentalHostWriteCoordination === true
+
+// Worker-local per-path serialization; no page-controlled lock identity.
+// Rejection releases the queue, and unrelated paths can proceed independently.
+async function withRecoveryPath(path, deps, fn) {
+  if (!coordinated(deps) || !path) return fn()
+  if (!coordinatedBy.has(deps)) coordinatedBy.set(deps, new Map())
+  const paths = coordinatedBy.get(deps)
+  const previous = paths.get(path) ?? Promise.resolve()
+  const run = previous.then(fn)
+  const tail = run.then(() => {}, () => {})
+  paths.set(path, tail)
+  try { return await run }
+  finally { if (paths.get(path) === tail) paths.delete(path) }
+}
+
 export async function write(sender, text, deps = {}) {
+  const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  return withRecoveryPath(path, deps.recoveryStore, async () => {
+    const result = await writeResolved(sender, text, deps)
+    // Keep the saved-file hash update ordered with the file write, rather
+    // than letting an earlier asynchronous hash overwrite a later one.
+    if (result.ok && coordinated(deps.recoveryStore))
+      await noteSaved(sender, text, deps.recoveryStore)
+    return result
+  })
+}
+
+async function writeResolved(sender, text, deps) {
   const r = await resolveAny(sender, deps)
   if (!r.ok) return { ok: false, reason: r.reason }
   // The experimental recovery gate is owned by the worker, not the page.
@@ -312,6 +341,7 @@ export async function write(sender, text, deps = {}) {
     try {
       const path = sender?.frameId === 0 ? pathFromSender(sender) : null
       const prepared = await docstore.prepareRecoverySeal(path, text, deps.recoveryStore)
+      if (prepared?.reason === 'sealed') return { ok: false, reason: 'sealed document requires trusted unseal authorization' }
       if (!prepared?.ok) return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
     } catch {
       return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
@@ -449,6 +479,11 @@ async function observationAfterCarry(observation, op, path, payload, deps, wasSe
 }
 
 export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
+  const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  return withRecoveryPath(path, deps, () => storeOpResolved(op, sender, payload, deps))
+}
+
+async function storeOpResolved(op, sender, payload, deps) {
   if (Object.hasOwn(RECOVERY_OPS, op)) {
     if (deps.experimentalRecovery !== true) return { ok: false, reason: 'unsupported' }
     const path = sender?.frameId === 0 ? pathFromSender(sender) : null
@@ -482,9 +517,13 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
 }
 
 /** After the extension wrote the sender's file: which document it now holds (store.js recordSaved). */
-function noteSaved(sender, text) {
+function noteSaved(sender, text, explicitDeps) {
+  const deps = explicitDeps ?? docstoreDeps()
+  // Coordinated writes record the hash inside their lock; do not repeat
+  // the old fire-and-forget update after releasing it.
+  if (!explicitDeps && coordinated(deps)) return
   const path = sender?.frameId === 0 ? pathFromSender(sender) : null
-  if (path) void docstore.recordSaved(path, text, docstoreDeps()).catch(() => {})
+  if (path) return docstore.recordSaved(path, text, deps).catch(() => {})
 }
 
 // ---------------------------------------------------------------- assistant
