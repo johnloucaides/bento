@@ -907,3 +907,31 @@ remains best-effort. A latched path may conservatively refuse a legitimate
 plaintext replacement until trusted unseal exists. The installed-browser
 coordination scenario and external encrypted-file freshness on ordinary
 host writes are not qualified here. Production remains disabled.
+
+
+## Phase 8i.8 — installed-browser concurrent save coordination
+
+PR #48 merged as caa702f154eae61d0f435586974e0a9934ba4f86 after CI
+48691106292: 18 fresh passes, zero failures, four behavioral assertions
+red on base and green on head.
+
+Add a standalone Chromium coordination rig, independent of historical
+Git objects. Enable the three experimental flags only in a copied
+extension in a disposable profile. Reuse the previously qualified
+exact-name download overwrite probe. A test-only barrier pauses the
+first same-path save immediately before the real downloads writer,
+and records arrival of subsequent real worker requests. Other tabs
+submit encrypted and stale plaintext saves and a recovery read.
+A different path must complete its save while the first writer is
+paused. Release the first write; require encrypted output byte-for-byte,
+refusal of stale plaintext, absent recovery, and the ordered saved hash.
+Use genuine AES-GCM ciphertext over synthetic content. No mocked
+writer or success response. Register in quick CI and release sweep.
+Qualification pending.
+
+Scope remains a disposable browser's download-backed host path, not
+external filesystem locking, the packaged editor's encryption UI,
+native picker or all file-grant doors. Next: qualify the coordinated
+write path against an externally encrypted existing file before
+allowing a plaintext replacement; define trusted unseal lifecycle.
+Browser-origin recovery cleanup and memory/production gates remain.
