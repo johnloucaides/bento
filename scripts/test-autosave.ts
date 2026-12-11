@@ -1183,5 +1183,78 @@ console.log('\natomic version insertion and retention')
   db.close()
 }
 
+console.log('\nnegotiated recovery read authority and observed seal cleanup')
+{
+  const id = 'observed-seal-origin-fixture', other = 'observed-seal-origin-other'
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  const row = (docId: string) => ({ docId, title: 'origin fixture', at: Date.now(), json: '{}' })
+  const seed = (db: IDBDatabase) => new Promise<void>((resolve, reject) => {
+    const t = db.transaction(['recovery', 'versions'], 'readwrite')
+    for (const docId of [id, other]) {
+      t.objectStore('recovery').put(row(docId))
+      t.objectStore('versions').add(row(docId))
+    }
+    t.oncomplete = () => resolve()
+    t.onabort = () => reject(t.error)
+  })
+  await seed(current); await seed(legacy)
+  let mode = 'absent', hostReads = 0, bodyReads = 0, keyScans = 0
+  const transport: RecoveryTransport = {
+    status: async () => mode === 'sealed' ? { ok: false, reason: 'sealed' } :
+      mode === 'unknown' ? { ok: false, reason: 'recovery file state unknown' } :
+      mode === 'timeout' ? { ok: false, reason: 'timeout' } :
+      { ok: true, generation: null, sizes: null },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class OriginHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+    async get() {
+      hostReads++
+      if (mode === 'error') throw Error('unanswered')
+      if (mode === 'mismatch') return new TextEncoder().encode(JSON.stringify(row(other)))
+      return null
+    }
+  }
+  const host = new OriginHost(), globals = globalThis as any, previous = globals.__bentoHost
+  resetDocStoreForTest(host)
+  globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+  const os = IDBObjectStore.prototype, idx = IDBIndex.prototype
+  const originalGet = os.get, originalAll = os.getAll, originalCursor = idx.openCursor, originalKey = idx.openKeyCursor
+  os.get = function(...args) { if (this.name === 'recovery') bodyReads++; return originalGet.apply(this, args) }
+  os.getAll = function(...args) { if (['recovery', 'versions'].includes(this.name)) bodyReads++; return originalAll.apply(this, args) }
+  idx.openCursor = function(...args) { if (this.name === 'docId') bodyReads++; return originalCursor.apply(this, args) }
+  idx.openKeyCursor = function(...args) { if (this.name === 'docId') keyScans++; return originalKey.apply(this, args) }
+  try {
+    for (const state of ['absent', 'mismatch', 'error', 'unknown', 'timeout']) {
+      mode = state
+      ok(await getRecovery(id) === null, 'negotiated host ' + state + ' never falls back to origin recovery')
+    }
+    ok(hostReads === 3 && bodyReads === 0 && keyScans === 0,
+      'unknown or absent host state does not read or purge local snapshots')
+    mode = 'sealed'
+    ok(await getRecovery(id) === null && hostReads === 3 && bodyReads === 0 && keyScans === 2,
+      'confirmed host seal refuses recovery and purges both origin databases by keys')
+    await seed(current); await seed(legacy)
+    const before = keyScans
+    ok(!(await putRecovery({ docId: id, title: 'stale' })) && keyScans === before + 2 && bodyReads === 0,
+      'sealed checkpoint status purges both origin databases without capturing or loading snapshot bodies')
+  } finally {
+    os.get = originalGet; os.getAll = originalAll
+    idx.openCursor = originalCursor; idx.openKeyCursor = originalKey
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+  }
+  for (const [name, db] of [['current', current], ['legacy', legacy]] as const) {
+    const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+    ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+      recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+      name + ' seal purge removes only the observed document recovery and versions')
+    db.close()
+  }
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
