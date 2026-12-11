@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      bento/slides PROTECTED entry (bento.tdf slice A0). NOT the shipped
+      single-file document: this page is served by a trusted host shim from
+      http://127.0.0.1:<port>/ and edits ONE protected document through the
+      host's scoped RPC (src/protected-boot.ts). It never carries a document
+      in the page, never saves itself and has no #bento-doc block.
+
+      The policy is the host contract; every directive is the one the host
+      specified. No inline scripts: the bundle is a same-origin module.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="only light" />
+    <meta name="generator" content="bento-slides-protected" />
+    <!-- an inline icon, so the browser never asks the host for /favicon.ico -->
+    <link rel="icon" href="data:," />
+    <title>bento/slides (protected)</title>
+    <script type="module" src="/src/protected-boot.ts"></script>
+  </head>
+  <body class="bento-protected">
+    <!-- Permanent: A0 is a NOT-VERIFIED preview. Static markup, so it shows
+         even when the script never runs. -->
+    <div id="bento-protected-banner" role="banner">
+      <strong class="bp-unverified">PLATFORM NOT VERIFIED</strong>
+      <span class="bp-mode" id="bento-protected-mode"></span>
+      <span class="bp-status" id="bento-protected-status" role="status" aria-live="polite"></span>
+    </div>
+    <div id="app"></div>
+  </body>
+</html>

@@ -54,6 +54,15 @@ const remangle = {
   },
 }
 
+// BENTO_PROTECTED=1 (npm run build:protected → dist-protected/): the PROTECTED
+// entry, protected.html, as a static directory for the Forge host shim
+// (src/protected-boot.ts). Not single-file, never compressed, never a
+// document: there is no #bento-doc block and nothing in it saves itself. Every
+// other build is unchanged: without the variable the input is index.html, as
+// before.
+const PROTECTED = process.env.BENTO_PROTECTED === '1'
+if (PROTECTED && process.env.SINGLEFILE) throw new Error('the protected entry is never a single-file document')
+
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 
 // base './' so builds open from file:// or any static host.
@@ -84,5 +93,6 @@ export default defineConfig({
     chunkSizeWarningLimit: 4096,
     // One inlined chunk: there is nothing to preload, so no polyfill for it.
     modulePreload: false,
+    ...(PROTECTED ? { rollupOptions: { input: { protected: 'protected.html' } } } : {}),
   },
 })
