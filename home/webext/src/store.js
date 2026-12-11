@@ -511,7 +511,13 @@ function encryptedBlock(block) {
 export async function prepareRecoverySeal(path, html, deps) {
   if (deps?.experimentalRecovery !== true) return { ok: true }
   if (!path) return { ok: false, reason: 'not a document' }
-  if (!encryptedBlock(docBlock(String(html ?? '')))) return { ok: true }
+  if (!encryptedBlock(docBlock(String(html ?? '')))) {
+    // Coordinated host saves may not replace a sealed file with plaintext.
+    // No page-supplied content or unsealed marker grants unseal authority.
+    if (deps.experimentalHostWriteCoordination === true && await recoverySealed(path, deps.db))
+      return { ok: false, reason: 'sealed' }
+    return { ok: true }
+  }
   return sealRecovery(path, { sealed: true }, deps)
 }
 
