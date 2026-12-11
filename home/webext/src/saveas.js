@@ -126,6 +126,12 @@ export async function ask(path, payload, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   const purpose = PURPOSES[payload?.id]
   if (!purpose) return { ok: false, reason: 'not a save-as' }
+  // Destination approval alone is not a trusted plaintext transition.
+  // A policy denial must be cancellation, not a request for native fallback.
+  if (deps.authorizeSource) {
+    const allowed = await deps.authorizeSource(path)
+    if (!allowed?.ok) return { ok: false, cancelled: true, reason: allowed?.reason ?? 'source authorization refused' }
+  }
   // One window per document at a time: a page cannot stack them up.
   if (deps.busy?.(path)) return { ok: false, cancelled: true }
   const original = path.split('/').pop()
@@ -147,11 +153,25 @@ export async function ask(path, payload, deps) {
 /** The page's bytes, for the place the person chose. */
 export async function write(path, payload, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
+  const run = () => writeAuthorized(path, payload, deps)
+  return deps.withSource ? deps.withSource(path, run) : run()
+}
+
+async function writeAuthorized(path, payload, deps) {
   const token = payload?.token
   if (typeof token !== 'string' || typeof payload?.text !== 'string') return { ok: false, reason: 'bad request' }
   const rec = await deps.db.get(token)
   if (!rec?.choice) return { ok: false, reason: 'no such save' }
   if (rec.path !== path) return { ok: false, reason: 'not this document\'s save' }
+  // Old copy tokens can outlive the approval window. Recheck source
+  // authorization under the worker's source-path lock at every write.
+  if (deps.authorizeSource) {
+    const allowed = await deps.authorizeSource(path)
+    if (!allowed?.ok) {
+      await deps.db.del(token)
+      return { ok: false, reason: allowed?.reason ?? 'source authorization refused' }
+    }
+  }
   try {
     let h
     if (rec.choice.kind === 'beside') {
