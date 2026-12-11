@@ -340,7 +340,10 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     // host transfer. Full version history is unchanged on non-delta hosts.
     await tx(RECOVERY, 'readwrite', s => s.delete(docId))
     if (cancelled()) { invalidateDelta(); return false }
-    if (snap) await addCapturedVersion(snap)
+    if (snap && await versionAccess(docId, store) && !cancelled()) {
+      await addCapturedVersion(snap)
+      await versionAccess(docId, store)
+    }
     if (cancelled()) { invalidateDelta(); return false }
     return true
   } catch {
@@ -545,9 +548,31 @@ async function purgeLegacy(docId: string, store: typeof RECOVERY | typeof VERSIO
   }
 }
 
+// Host status is the authority for cooperative version access, too. The
+// legacy/unhosted path retains its original local-seal semantics. Do not
+// cache positive permission across operations or across an async IDB read.
+async function versionAccess(docId: string, store: DocStore | null): Promise<boolean> {
+  if (isBodySealed() || docStore() !== store) return false
+  const transport = negotiatedRecoveryTransport(store)
+  if (!transport) return true
+  try {
+    const status = await transport.status()
+    if (docStore() !== store) return false
+    if (!status.ok && status.reason === 'sealed') {
+      invalidateDelta()
+      await purgeObservedSealOrigin(docId)
+      return false
+    }
+    return status.ok && !isBodySealed()
+  } catch { return false }
+}
+
 export async function addVersion(doc: KernelDoc): Promise<void> {
   if (sealedRefusal() || localCaptureUnavailable()) return
+  const store = docStore(), docId = doc.docId
+  if (!await versionAccess(docId, store) || doc.docId !== docId) return
   await addCapturedVersion(capture(doc))
+  await versionAccess(docId, store)
 }
 
 /** Capture recovery and the periodic/manual version at one instant, rather
@@ -623,7 +648,10 @@ async function addCapturedVersion(snap: Snapshot): Promise<void> {
 
 export async function listVersions(docId: string): Promise<Snapshot[]> {
   if (sealedRefusal()) return []
-  return versionsOf(docId)
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return []
+  const rows = await versionsOf(docId)
+  return await versionAccess(docId, store) ? rows : []
 }
 
 /** Every version snapshot for a docId, newest first. The public caller
@@ -656,9 +684,11 @@ export interface VersionSummary {
 
 export async function listVersionSummaries(docId: string): Promise<VersionSummary[]> {
   if (sealedRefusal()) return []
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return []
   const db = await openDb()
   if (!db || isBodySealed()) return []
-  return new Promise(resolve => {
+  const rows = await new Promise<VersionSummary[]>(resolve => {
     let t: IDBTransaction
     try { t = db.transaction(VERSIONS, 'readonly') } catch { resolve([]); return }
     const rows: VersionSummary[] = []
@@ -674,17 +704,20 @@ export async function listVersionSummaries(docId: string): Promise<VersionSummar
       cur.continue()
     }
   })
+  return await versionAccess(docId, store) ? rows : []
 }
 
 /** Fetch only the selected version, and verify it belongs to this document.
  * A stale timeline row may have been pruned; never substitute another row. */
 export async function readVersion(docId: string, id: number): Promise<Snapshot | null> {
   if (sealedRefusal() || !Number.isSafeInteger(id)) return null
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return null
   const snapshot = await tx<Snapshot>(VERSIONS, 'readonly', s => {
     if (isBodySealed()) throw Error('body sealed before version read')
     return s.get(id)
   })
-  return !isBodySealed() && snapshot?.docId === docId && typeof snapshot.json === 'string' ? snapshot : null
+  return await versionAccess(docId, store) && snapshot?.docId === docId && typeof snapshot.json === 'string' ? snapshot : null
 }
 
 /** Drop snapshots older than PRUNE_DAYS across all docs (housekeeping). */
