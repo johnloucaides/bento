@@ -1256,5 +1256,93 @@ console.log('\nnegotiated recovery read authority and observed seal cleanup')
   }
 }
 
+console.log('\nnegotiated version-history authorization')
+{
+  const id = 'version-authority-fixture', other = 'version-authority-other'
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  const seed = (db: IDBDatabase) => new Promise<number>((resolve, reject) => {
+    const t = db.transaction(['recovery', 'versions'], 'readwrite')
+    let key = 0
+    for (const docId of [id, other]) {
+      const row = { docId, title: 'authority fixture', at: Date.now(), json: '{"title":"fixture"}' }
+      t.objectStore('recovery').put(row)
+      const req = t.objectStore('versions').add(row)
+      if (docId === id) req.onsuccess = () => { key = Number(req.result) }
+    }
+    t.oncomplete = () => resolve(key)
+    t.onabort = () => reject(t.error)
+  })
+  const key = await seed(current)
+  await seed(legacy)
+  let mode = 'plain', probes = 0, flipAfter = 0, captured = 0
+  const transport: RecoveryTransport = {
+    status: async () => {
+      probes++
+      if (flipAfter && probes >= flipAfter) mode = 'sealed'
+      if (mode === 'plain') return { ok: true, generation: null, sizes: null }
+      if (mode === 'throw') throw Error('fixture unavailable')
+      return { ok: false, reason: mode === 'sealed' ? 'sealed' : 'recovery file state unknown' }
+    },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class VersionHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+  }
+  const host = new VersionHost(), globals = globalThis as any, previous = globals.__bentoHost
+  resetDocStoreForTest(host)
+  globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+  const doc = { docId: id, title: 'new version', get assets() { captured++; return { media: 'A'.repeat(1000) } } }
+  const os = IDBObjectStore.prototype, ix = IDBIndex.prototype
+  const origGet = os.get, origCursor = ix.openCursor, origAdd = os.add
+  let reads = 0, writes = 0
+  os.get = function(...args) { if (this.name === 'versions') reads++; return origGet.apply(this, args) }
+  ix.openCursor = function(...args) { if (this.name === 'docId') reads++; return origCursor.apply(this, args) }
+  os.add = function(...args) { if (this.name === 'versions') writes++; return origAdd.apply(this, args) }
+  try {
+    ok((await listVersionSummaries(id)).some(v => v.id === key) && (await readVersion(id, key))?.docId === id,
+      'authorized host permits ordinary timeline and selected version')
+    await addVersion(doc)
+    ok(captured > 0 && writes === 1, 'authorized version capture remains available')
+    const before = { captured, reads, writes }
+    for (const state of ['unknown', 'throw']) {
+      mode = state
+      await addVersion(doc)
+      ok((await listVersions(id)).length === 0 && (await listVersionSummaries(id)).length === 0 &&
+        await readVersion(id, key) === null, 'inconclusive host ' + state + ' refuses all version access')
+    }
+    ok(captured === before.captured && reads === before.reads && writes === before.writes,
+      'inconclusive host avoids version capture and body reads')
+    ok((await readAll(current, 'versions')).some(v => v.id === key) &&
+      (await readAll(legacy, 'versions')).some(v => v.docId === id),
+      'inconclusive host leaves origin history intact')
+    mode = 'plain'
+    flipAfter = probes + 2
+    ok(await readVersion(id, key) === null,
+      'seal observed after selected-version read suppresses its result')
+    flipAfter = 0
+    mode = 'sealed'
+    const beforeSeal = { captured, reads, writes }
+    await addVersion(doc)
+    ok((await listVersions(id)).length === 0 && (await listVersionSummaries(id)).length === 0 &&
+      await readVersion(id, key) === null && captured === beforeSeal.captured &&
+      reads === beforeSeal.reads && writes === beforeSeal.writes,
+      'confirmed seal denies independent version capture and reads without touching bodies')
+    for (const [name, db] of [['current', current], ['legacy', legacy]] as const) {
+      const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+      ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+        recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+        name + ' version access seal purges scoped rows only')
+    }
+  } finally {
+    os.get = origGet; ix.openCursor = origCursor; os.add = origAdd
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+    current.close(); legacy.close()
+  }
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
