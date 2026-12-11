@@ -832,3 +832,12 @@ runs:
       # The graphical browser and native host gates remain separate.
       shell: bento-step {0}
       run: node scripts/test-protected-canvas.ts
+    - name: Protected full-editor entry host transport
+      # bento.tdf A0 (Forge-carried): the #cap= capability is taken and
+      # stripped, the RPC is exactly the host contract (POST, JSON, capability
+      # header, no-store, no credentials, non-200 is an error), protected.html
+      # carries the contract's CSP and no inline script, only protected-app.ts
+      # constructs the editor in protected mode, and every removed output
+      # command still exists under its id.
+      shell: bento-step {0}
+      run: node scripts/test-protected-full-editor.ts
