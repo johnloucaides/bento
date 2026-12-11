@@ -77,6 +77,7 @@ import { align, distribute, flip } from './inspector/arrange'
 import type { NodeKind } from './beziereditor'
 import { withDescendants, flagged, frameChildren, isFrame, moveInFrame, colsOf } from '../layout'
 import { decoratePeer, vouchAgent as vouchPeopleAgent, vouchOpen } from './vouch'
+import { PROTECTED_BLOCKED_COMMANDS, type ProtectedEditorMode } from './protected-mode'
 
 const i18nT = t
 
@@ -231,6 +232,9 @@ export class Editor {
   constructor(
     private root: HTMLElement,
     private store: Store,
+    /** Protected mode (editor/protected-mode.ts): passed ONLY by the protected
+     *  entry, src/protected-app.ts. Absent, nothing below changes. */
+    private prot?: ProtectedEditorMode,
   ) {
     this.build()
     this.wireKeyboard()
@@ -475,6 +479,7 @@ export class Editor {
     this.buildScope.signal.addEventListener('abort', () => { offBrand(); offBrandTheme() })
     logo.title = t('File — new, import, export, history, properties')
     const fileD = this.fileDropdown(logo)
+    const prot = this.prot
     const title = document.createElement('input')
     title.className = 'ed-title'
     title.title = t('Deck title — shown in the tab, on {{title}} fields, and as the suggested file name')
@@ -505,7 +510,7 @@ export class Editor {
     // File System Access API, so ⌘S CANNOT rewrite this file — it hands back a
     // copy. Promising in-place saving and retracting it in a toast after the
     // first save is worse than saying the true thing before any work is lost.
-    this.dirtyDot.title = canWriteInPlace()
+    this.dirtyDot.title = prot ? '' : canWriteInPlace()
       ? t('Unsaved changes — ⌘S saves this file in place')
       : t('Unsaved changes — ⌘S downloads an updated copy (this browser can’t rewrite the file)')
 
@@ -563,7 +568,7 @@ export class Editor {
     setTimeout(async () => {
       // an embedded view (Teams, SharePoint) blocks every connection and its
       // preview pane treats a reported refusal as fatal: no request at all
-      if (!autoCheckEnabled() || offlineEnabled() || sandboxed()) return
+      if (prot || !autoCheckEnabled() || offlineEnabled() || sandboxed()) return
       const r = await checkForUpdates()
       this.lastAutoCheck = r
       if (r.status === 'update') {
@@ -580,7 +585,7 @@ export class Editor {
     }, 1500)
     const undoB = this.cmdButton('undo', ICONS.undo, '')
     const redoB = this.cmdButton('redo', ICONS.redo, '')
-    const saveB = btn(ICONS.save, t('Save'), () => this.save(false), canWriteInPlace()
+    const saveB = btn(ICONS.save, t('Save'), () => this.save(false), prot ? t('Save') : canWriteInPlace()
       ? t('Save — rewrite this file in place (⌘S)')
       : t('Save — download an updated copy (⌘S). This browser can’t rewrite the open file.'))
     saveB.dataset.cmd = 'save'
@@ -589,12 +594,14 @@ export class Editor {
     // to learn it, and how it is set up for you — never the document's
     const keysB = this.cmdButton('help', ICONS.keyboard, '')
     keysB.classList.add('ed-btn-help') // the shortcut sheet's button, as the old ? was
-    const helpD = this.helpDropdown()
-    const prefsB = this.cmdButton('preferences', ICONS.settings, '')
+    // protected mode: no web links (Help) and no Preferences (offline/update
+    // switches, language packs, persistent preferences)
+    const helpD = prot ? null : this.helpDropdown()
+    const prefsB = prot ? null : this.cmdButton('preferences', ICONS.settings, '')
     const appGroup = div('ed-group ed-app')
     appGroup.setAttribute('role', 'group')
     appGroup.setAttribute('aria-label', t('App'))
-    appGroup.append(keysB, helpD, prefsB)
+    appGroup.append(...[keysB, helpD, prefsB].filter((b): b is HTMLElement => !!b))
     this.avatarsBox = div('ed-avatars')
     // Intuitive grouping: LEFT = the document (identity · title · save-state ·
     // undo/redo history) · CENTRE = insert tools · RIGHT = output & sharing
@@ -602,11 +609,12 @@ export class Editor {
     const history = div('ed-group ed-group-history')
     history.append(undoB, redoB)
     const saveGroup = div('ed-split')
-    saveGroup.append(saveB, this.saveDropdown())
-    const shareD = this.shareDropdown()
+    // protected mode: Save goes to the host; no save-as list, Share or Print
+    saveGroup.append(...(prot ? [saveB] : [saveB, this.saveDropdown()]))
+    const shareD = prot ? null : this.shareDropdown()
     // Print stays in sight (⌘P): output, beside Share; also in File ▸ Export
-    const pdfB = this.cmdButton('export-pdf', ICONS.pdf, '')
-    actions.append(pdfB, this.avatarsBox, shareD, saveGroup, appGroup)
+    const pdfB = prot ? null : this.cmdButton('export-pdf', ICONS.pdf, '')
+    actions.append(...[pdfB, this.avatarsBox, shareD, saveGroup, appGroup].filter((b): b is HTMLElement => !!b))
 
     // Phone chrome: two menus that stay EMPTY on a wide screen. Nothing is
     // duplicated — applyPhoneChrome moves the real buttons in and out, so every
@@ -645,7 +653,7 @@ export class Editor {
     this.phoneChrome = {
       insertD, insertMenu, moreD, moreMenu, slidesB, formatB, insert, actions, history,
       // order matters: this is the order they appear in the ⋯ menu
-      demote: [redoB, commentB, shareD, keysB, helpD, prefsB, pdfB],
+      demote: [redoB, commentB, shareD, keysB, helpD, prefsB, pdfB].filter((b): b is HTMLElement => !!b),
       // filled in once the bar is fully assembled (formatB lands last)
       authored: new Map(), homeOf: new Map(),
     }
@@ -700,7 +708,7 @@ export class Editor {
       pmenu.appendChild(b)
     }
     pItem(ICONS.window, t('Present in this tab'), t('Fills this tab instead of going fullscreen — handy for testing or sharing a window'), () => this.present(false, false))
-    pItem(ICONS.presenter, t('Open speaker view'), t('Notes, controls and slide thumbnails in a separate window — drag it to a second screen. On macOS, open it before going fullscreen.'), () => this.openSpeakerView())
+    if (!prot) pItem(ICONS.presenter, t('Open speaker view'), t('Notes, controls and slide thumbnails in a separate window — drag it to a second screen. On macOS, open it before going fullscreen.'), () => this.openSpeakerView())
     pill.append(showB, caret, pmenu)
     document.addEventListener('pointerdown', (ev) => {
       if (!pill.contains(ev.target as Node)) pill.classList.remove('open')
@@ -815,7 +823,7 @@ export class Editor {
     this.canvas.onToolEnd = () => { this.armed = null; this.refreshTools() }
     queueMicrotask(() => this.refreshTools())
     this.canvas.onSlideNav = (dir) => this.store.goToLinear(dir)
-    this.panel = new PropsPanel(this.props, this.store)
+    this.panel = new PropsPanel(this.props, this.store, !!prot)
     this.panel.titleOf = (id, label) => titleFor(this.commands, id, label)
     this.panel.remove = () => this.deleteSelection()
     this.panel.duplicate = () => this.duplicateSelection()
@@ -830,7 +838,8 @@ export class Editor {
     this.panel.onMorphPreview = (t) => this.canvas.previewMorph(t)
     this.panel.onPlayTransition = () => this.playTransition()
 
-    if (!canWriteDeck(this.store.doc.collab)) this.enterReaderMode()
+    if (!canWriteDeck(this.store.doc.collab) || prot?.readOnly) this.enterReaderMode()
+    if (prot?.readOnly) title.readOnly = true
   }
 
   /** Live viewer: block user edits (store.readOnly), hide editing chrome, and
@@ -838,6 +847,9 @@ export class Editor {
   private enterReaderMode() {
     this.store.readOnly = true
     document.body.classList.add('ed-reader')
+    // protected mode: the host chrome says "view only" (protected-app.ts); the
+    // banner below is about a live session, which protected decks never have
+    if (this.prot) return
     const banner = div('ed-reader-banner')
     banner.innerHTML = `<span class="ed-reader-dot"></span>${t('Read-only — viewing this live session. You can watch and present, but not edit.')}`
     document.body.appendChild(banner)
@@ -1275,6 +1287,18 @@ export class Editor {
       into.appendChild(tag(c))
     }
     const sep = () => into.appendChild(tag(div('ed-menu-sep')))
+    if (this.prot) {
+      // protected mode: no import, export, version history, clipboard JSON or
+      // About (each leaves the editor); what acts inside it stays
+      cap(t('Document'))
+      item(ICONS.docInfo, t('Document properties…'), '', () => this.openDocProps(), 'doc-props')
+      if (!this.store.readOnly) {
+        item(ICONS.compress, t('Compress pictures in this deck…'), '', () => void this.compressDeckPictures(), 'compress-images')
+        item(ICONS.template, t('Start from scratch…'), '', () => this.startFromScratch(), 'start-scratch')
+        item(ICONS.code, t('Replace from JSON…'), '', () => this.openReplaceJson(), 'replace-json')
+      }
+      return
+    }
     // every group under a caption — all or none
     cap(t('New'))
     item(ICONS.template, t('Start from scratch…'),
@@ -1360,7 +1384,7 @@ export class Editor {
     const sep = div('ed-menu-sep')
     sep.dataset.phoneSaveas = '1'
     menu.appendChild(sep)
-    this.buildSaveAsItems(menu, () => wrap.classList.remove('open'), true)
+    if (!this.prot) this.buildSaveAsItems(menu, () => wrap.classList.remove('open'), true)
     const sep2 = div('ed-menu-sep')
     sep2.dataset.phoneSaveas = '1'
     menu.appendChild(sep2)
@@ -2724,6 +2748,7 @@ export class Editor {
    * hidden slide is material the audience was not meant to be handed.
    */
   exportPdf(expandSteps = false) {
+    if (this.prot) return this.prot.refused('print')
     this.canvas.commitTextEdit()
     document.getElementById('bento-print')?.remove()
     const box = div('')
@@ -2755,6 +2780,7 @@ export class Editor {
 
   /** Slides as PNG/JPEG files (discussions #243, #261) — editor/exportimages.ts. */
   exportImages() {
+    if (this.prot) return this.prot.refused('export')
     this.canvas.commitTextEdit()
     openExportImagesDialog(this.store.doc, this.store.slide, (m) => this.toast(m))
   }
@@ -2892,6 +2918,7 @@ export class Editor {
   /** Open the speaker view now (a launcher twin of the Slide-panel button) so it
    *  can be placed on a second screen before presenting — present mode adopts it. */
   openSpeakerView() {
+    if (this.prot) return
     const w = openSpeakerWindow(
       speakerWindowTitle(this.store.doc.title),
       speakerIdleBody(this.store.doc.title, t('Notes, controls and slide thumbnails appear here when you start presenting. Drag this window to your second display.')),
@@ -2990,7 +3017,11 @@ export class Editor {
     document.addEventListener('dragover', (ev: DragEvent) => {
       if ([...(ev.dataTransfer?.items ?? [])].some((i) => i.kind === 'file')) ev.preventDefault()
     })
-    document.addEventListener('drop', (ev: DragEvent) => { void this.openDroppedDeck(ev) })
+    document.addEventListener('drop', (ev: DragEvent) => {
+      // protected mode never opens another deck or adopts a file handle
+      if (this.prot) { if (this.droppedDeck(ev)) { ev.preventDefault(); this.prot.refused('open-file') } return }
+      void this.openDroppedDeck(ev)
+    })
 
     document.addEventListener('paste', (ev: ClipboardEvent) => {
       if (this.presenting) return
@@ -3178,6 +3209,14 @@ export class Editor {
   }
 
   private wireAutosave() {
+    if (this.prot) {
+      // Protected mode: the host controller's debounced save is the only
+      // autosave. No recovery snapshot, version history, prune, update notice
+      // or file-on-disk watch — all of those are browser storage or files.
+      const prot = this.prot
+      if (!prot.readOnly) this.store.on('doc', () => prot.changed())
+      return
+    }
     if (this.store.doc.readonly) return // player file — nothing to autosave
     void pruneOld()
     void this.checkRecovery()
@@ -3421,6 +3460,12 @@ export class Editor {
    * unsaved work is confirmed before being replaced, since this is destructive
    * in a way dropping a picture is not.
    */
+  /** Is this drop a `.bento.html` file (openDroppedDeck's own test)? */
+  private droppedDeck(ev: DragEvent): boolean {
+    const item = [...(ev.dataTransfer?.items ?? [])].find((i) => i.kind === 'file')
+    return !!item && /\.bento\.html$/i.test(ev.dataTransfer?.files?.[0]?.name ?? '')
+  }
+
   private async openDroppedDeck(ev: DragEvent): Promise<boolean> {
     const item = [...(ev.dataTransfer?.items ?? [])].find((i) => i.kind === 'file')
     const named = ev.dataTransfer?.files?.[0]?.name ?? ''
@@ -3808,6 +3853,8 @@ export class Editor {
 
   async save(forcePicker: boolean) {
     this.canvas.commitTextEdit()
+    // protected mode: the host controller, never a file, a picker or a download
+    if (this.prot) return this.prot.save()
     // Through the save queue (saving.ts): serialised with auto-save and
     // Update this file, written from a snapshot taken as the write starts, and
     // the dot goes out only if nothing changed while the bytes were on their
@@ -3921,7 +3968,7 @@ export class Editor {
     const letter = (ev: KeyboardEvent, code: string) => /^[a-z]$/i.test(ev.key) ? `Key${ev.key.toUpperCase()}` === code : ev.code === code
     // a bare letter: no modifier, so ⌘R, ⇧A and ⌥⇧O stay theirs
     const tool = (k: string) => (ev: KeyboardEvent, mod: boolean) => !mod && !ev.altKey && !ev.shiftKey && key(ev) === k
-    const list: Command[] = [
+    const all: Command[] = [
       { id: 'save', label: 'Save', keys: `${MOD}S`, scope: 'always', inField: true, match: (ev, mod) => mod && key(ev) === 's', run: () => this.save(false) },
       { id: 'zoom-in', label: 'Zoom in', keys: `${MOD}+`, scope: 'canvas', inField: true, match: (ev, mod) => mod && (ev.key === '=' || ev.key === '+'), run: () => this.canvas.zoomIn() },
       { id: 'zoom-out', label: 'Zoom out', keys: `${MOD}−`, scope: 'canvas', inField: true, match: (ev, mod) => mod && ev.key === '-', run: () => this.canvas.zoomOut() },
@@ -3976,7 +4023,7 @@ export class Editor {
       // works as after ⌘C. Plain ⌘X is unchanged.
       { id: 'ghost-cut', label: 'Cut to move', keys: `⇧${MOD}X`, scope: 'canvas', when: writable, match: (ev, mod) => mod && ev.shiftKey && key(ev) === 'x', run: () => {
         if (!this.store.selection.length || this.store.readOnly) return
-        this.copySelection()
+        if (!this.prot) this.copySelection() // protected mode: the move stays in memory
         // a frame moves with its contents; a locked element is not moved off the slide (#838)
         const locked = flagged(this.store.slide, 'locked')
         const ids = withDescendants(this.store.slide, this.store.selectedElements.filter((e) => !locked.has(e.id))).map((e) => e.id)
@@ -4025,6 +4072,8 @@ export class Editor {
       { id: 'speaker', label: 'Speaker view', scope: 'always', run: () => this.openSpeakerView() },
       { id: 'about', label: 'About bento/slides', scope: 'always', run: () => this.openAbout() },
     ]
+    // protected mode: no command that writes the deck outside the editor
+    const list = this.prot ? all.filter((c) => !PROTECTED_BLOCKED_COMMANDS.has(c.id)) : all
     this.commandList = list
     return [...list, ...this.modeCommands()]
   }
@@ -4063,6 +4112,8 @@ export class Editor {
       if (this.canvas.isCropEditing) return
 
       if (mod && ev.key.toLowerCase() === 'c') {
+        // protected mode: nothing reaches the system clipboard
+        if (this.prot) { ev.preventDefault(); this.prot.refused('copy'); return }
         this.canvas.ghost = null // a fresh copy is what ⌘V should paste now
         // Copy to BOTH the in-app clipboard (fast, same session) and the system
         // clipboard as a Bento payload (works across decks/tabs). Elements when
@@ -4301,6 +4352,7 @@ export class Editor {
   /** Put the selection (or, with nothing selected, the slides) on the system
    *  clipboard as a Bento payload. Shared by ⌘C and the context menu. */
   private copySelection() {
+    if (this.prot) return this.prot.refused('copy')
     const text = this.store.selection.length
       ? serializeElements(withDescendants(this.store.slide, this.store.selectedElements), this.store.doc)
       : serializeSlides(this.selectedSlides(), this.store.doc)
@@ -4576,8 +4628,11 @@ export class Editor {
         else if (wholeGroup) this.panel.layers.renameGroup(wholeGroup)
       } },
       'sep',
-      { label: t('Cut'), hint: '⌘X', run: () => { this.copySelection(); this.deleteSelection(true) } },
-      { label: t('Copy'), hint: this.keysOf('copy'), cmd: 'copy', run: () => this.copySelection() },
+      // protected mode: no clipboard export, so no Cut or Copy
+      ...(this.prot ? [] : [
+        { label: t('Cut'), hint: '⌘X', run: () => { this.copySelection(); this.deleteSelection(true) } },
+        { label: t('Copy'), hint: this.keysOf('copy'), cmd: 'copy', run: () => this.copySelection() },
+      ]),
       { label: t('Duplicate'), hint: this.keysOf('duplicate'), cmd: 'duplicate', run: () => this.duplicateSelection() },
       'sep',
       { label: els.every((x) => x.locked) ? t('Unlock') : t('Lock'), hint: '⌘L', run: () => this.panel.lock(els) },
@@ -4651,6 +4706,7 @@ export class Editor {
 
   /** About dialog: version, user-initiated update check, licenses. */
   private openAbout(runCheck = false) {
+    if (this.prot) return // update checks and links to the web
     const { box, show } = this.dialogShell()
     // as wide as Preferences, in three blocks: who (head + links), updates
     // (status beside its button), and the fine print at the foot
@@ -4879,6 +4935,7 @@ export class Editor {
   /** Preferences: how the APP is set up for you, in this browser — never the
    *  document. Appearance, language, updates, pictures on insert, network. */
   openPreferences() {
+    if (this.prot) return
     const { box, show } = this.dialogShell('ed-prefs')
     const h = document.createElement('h2')
     h.textContent = t('Preferences')
