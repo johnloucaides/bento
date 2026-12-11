@@ -573,5 +573,57 @@ console.log('\n— refresh observation after delayed carry')
     'concurrent first boundaries refresh after shared carry instead of accepting stale evidence')
 }
 
+console.log('\n— stable durable recovery denial epoch')
+{
+  const mem = memory()
+  const path = bg.pathFromSender(A)!
+  const sep = String.fromCharCode(0)
+  const seal = 's' + sep + path + sep + 'recovery'
+  const fence = 'f' + sep + path + sep + 'recovery'
+  const encrypted = '<script id="bento-doc" type="application/bento+json">{"format":"bento/enc","data":"fixture"}</' + 'script>'
+  let puts = 0, deletes = 0, ranges = 0
+  const db = {
+    ...mem,
+    put: async (k: string, v: any) => { puts++; await mem.put(k, v) },
+    del: async (k: string) => { deletes++; await mem.del(k) },
+    range: async (lo: string, hi: string) => { ranges++; return mem.range(lo, hi) },
+    atomic: async (fn: any) => fn(db),
+  }
+  const d = deps(db, { experimentalRecovery: true })
+  await st.set(path, { name: 'recovery', data: enc('prior') }, d)
+  const first = await st.sealRecovery(path, { sealed: true }, d)
+  const receipt = await db.get(seal), generation = await db.get(fence)
+  ok(first.ok && receipt?.version === 1 && typeof receipt.epoch === 'string' && generation !== null,
+    'initial atomic purge establishes versioned denial epoch')
+  const before = { puts, deletes, ranges }
+  for (let i = 0; i < 100; i++)
+    await st.observeRecoveryFile(path, new Response(encrypted), d)
+  ok(puts === before.puts && deletes === before.deletes && ranges === before.ranges,
+    '100 repeated positive observations cause zero redundant purge mutations or range scans')
+  ok(JSON.stringify(await db.get(seal)) === JSON.stringify(receipt) && await db.get(fence) === generation,
+    'repeated positive observations retain denial epoch and empty generation')
+  const beforeSave = { puts, deletes, ranges }
+  await st.recordSaved(path, encrypted, d)
+  ok(puts === beforeSave.puts + 1 && deletes === beforeSave.deletes && ranges === beforeSave.ranges,
+    'encrypted saved hash update does not repeat completed recovery purge')
+  ok((await st.set(path, { name: 'recovery', data: enc('late') }, d)).reason === 'sealed' &&
+    (await st.recoveryStatus(path, {}, d)).reason === 'sealed',
+    'stable denial epoch still refuses legacy and delta recovery')
+  // Older host latch records lack version/epoch. Exercise conservative
+  // migration with a deliberately seeded disposable legacy partition.
+  const otherPath = bg.pathFromSender(B)!
+  const oldSeal = 's' + sep + otherPath + sep + 'recovery'
+  await st.set(otherPath, { name: 'recovery', data: enc('legacy fixture') }, d)
+  await db.put(oldSeal, { at: clock - 100 })
+  const upgraded = await st.sealRecovery(otherPath, { sealed: true }, d)
+  const upgradedRecord = await db.get(oldSeal)
+  ok(upgraded.ok && upgradedRecord?.version === 1 && typeof upgradedRecord.epoch === 'string' &&
+    upgradedRecord.epoch !== receipt?.epoch && upgradedRecord.at === clock - 100 &&
+    ![...mem.m.values()].includes(enc('legacy fixture')),
+    'legacy latch upgrades by repurging and preserving original denial time')
+  ok(JSON.stringify(await db.get(seal)) === JSON.stringify(receipt),
+    'another path upgrade does not alter first denial epoch')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
