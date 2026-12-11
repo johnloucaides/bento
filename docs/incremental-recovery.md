@@ -1030,3 +1030,46 @@ qualification, not a latch deletion. Browser-origin cleanup and peak
 memory/activation remain separate. The new stable epoch is a prerequisite,
 not a completed trusted export or authorization mechanism. Production
 incremental recovery remains disabled.
+
+
+## Phase 8i.11 — distinguish destination approval from trusted export
+
+PR #51 merged as 361bfaa1bc123fb921f35ddd65f0c7184f9dd632 after CI
+48856886269: 19 fresh checks, zero failures, five regression rows
+red on base and green on head. One hundred repeated encrypted
+observations caused zero redundant purge mutations or range scans.
+
+Review: saveas.js and saveas-window.js obtain the person's chosen
+destination, but the source page supplies the eventual bytes.
+Ordinary copy tokens may be reused; share tokens are consumed after
+write. The picker can intentionally replace an existing file and
+does not authenticate decryption or bind approval to the content
+or a fresh identity. Kernel saveFile(copy) preserves the docId and
+the original editor handle; writeDocumentCopy delegates projection
+to its caller. Password decryption is presently in kernel/save.ts
+and runs in the document context, not a trusted extension UI.
+Therefore none of these existing paths constitutes R.UNSEAL.AUTHORITY.
+
+With all three experimental gates active, refuse legacy copy/share
+token issuance for sealed or inconclusive sources. Return cancellation
+on an issuance denial so the existing page bridge does not treat
+it as a request for a native picker. Recheck source evidence and
+durable seal under the worker's source-path queue before a token
+write; invalidate the token on denial. The old source partition
+remains sealed. Ordinary allowed plaintext source behavior and
+production defaults remain unchanged. Unit tests exercise source
+policy, stale token refusal and ordinary export compatibility.
+CI pending.
+
+This is a deliberately conservative restriction on the extension's
+ordinary Save As route, including encrypted copies from sealed sources,
+until an explicit trusted export workflow exists. It does not enforce
+a policy on arbitrary native downloads, backups, other destination
+handles or aliases, or page code outside the extension. The source
+check is not destination authorization. It does not create a fresh
+document, authenticate a password, or clear a latch. File System Access
+getFileHandle(create:true) is not atomic exclusive creation; the trusted
+new-copy design still requires an appropriate no-overwrite primitive.
+Next: qualify this boundary, review browser-origin storage cleanup
+and determine the trusted host export implementation; no activation
+before lifecycle, memory and endurance gates are met.
