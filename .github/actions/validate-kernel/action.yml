@@ -706,3 +706,8 @@ runs:
       # Independent disk fixture; no historical Git dependency during replay.
       shell: bento-step {0}
       run: node scripts/test-recovery-observation-browser.mjs
+
+    - name: Coordinated recovery and saves through installed Chromium extension
+      # Disposable profile, real file writes, deterministic overlap barrier.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-coordination-browser.mjs
