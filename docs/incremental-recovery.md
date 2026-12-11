@@ -1109,3 +1109,34 @@ databases directly. Next: guard version history in the current client
 and qualify storage cleanup in actual Chromium. Trusted export remains
 unimplemented. Production activation remains blocked by lifecycle,
 memory and endurance gates.
+
+
+## Phase 8i.13 — negotiated version-history authorization
+
+PR #53 merged as 998f7bf3d8e2dbebf89e3af282073d0bddf8499d after CI
+48862756354: 53 fresh passes, zero failures, ten regression rows
+red on base and green on head. Full release sweep outstanding.
+
+Independent version capture, full listing, summary listing and
+selected-version reads now require positive negotiated host status
+before accessing local version storage. Recheck host status after
+asynchronous version operations, withholding read results on denial.
+A paired delta checkpoint also rechecks before and after its local
+version insertion. An explicitly observed seal invalidates the cached
+delta base and invokes the existing scoped key-only origin purge.
+Unknown or unanswered status does not authorize deletion. No positive
+authorization is cached across operations; unnegotiated hosts keep
+local-seal behavior. Test measures zero version capture, body reads
+and inserts on inconclusive or sealed status, preservation on unknown,
+suppression when a seal is observed after a read, and scoped purge in
+both current and legacy databases. CI pending.
+
+This is cooperative current-client authorization, not an atomic
+transaction across extension and browser-origin storage. A seal can
+occur after a positive check; an inconclusive post-write check cannot
+prove the version was authorized throughout insertion and does not
+delete the existing history. Frozen clients, other origins and native
+save paths remain outside enforcement. Next: real Chromium cleanup
+qualification, followed by residual lifecycle review and peak memory
+measurement. Trusted export remains unimplemented; production
+incremental recovery stays disabled.
