@@ -593,5 +593,75 @@ const multiDeps = (...grants: Array<{ tree: Record<string, any>; perm?: string; 
   ok(legacy.ok && opened === 2, 'ordinary production path does not invoke experimental seal gate')
 }
 
+// ---- coordinated experimental saves and recovery on the same path
+{
+  const st = await import('../home/webext/src/store.js')
+  const bg = await import('../home/webext/src/background.js')
+  const { createHash } = await import('node:crypto')
+  const path = '/Users/x/Decks/Q3.bento.html'
+  const otherPath = '/Users/x/Decks/Other.bento.html'
+  const sender = { ...senderFor(path), frameId: 0 }
+  const otherSender = { ...senderFor(otherPath), frameId: 0 }
+  const html = (body: object) => '<script id="bento-doc" type="application/bento+json">' + JSON.stringify(body) + '</' + 'script>'
+  const plain = html({ format: 'bento/slides', title: 'earlier edit' })
+  const encrypted = html({ format: 'bento/enc', v: 1, data: 'fixture ciphertext' })
+  const stale = html({ format: 'bento/slides', title: 'later stale edit' })
+  const m = new Map<string, any>()
+  const db = {
+    get: async (key: string) => m.get(key) ?? null,
+    put: async (key: string, value: any) => { m.set(key, value) },
+    del: async (key: string) => { m.delete(key) },
+    range: async (lo: string, hi: string) => [...m].filter(([key]) => key >= lo && key <= hi),
+    atomic: async (fn: any) => fn(db),
+  }
+  let seq = 0
+  const recoveryStore = {
+    experimentalRecovery: true, experimentalHostWriteCoordination: true,
+    db, now: () => Date.now(), txid: () => 'fixture-' + (++seq),
+    sha256: async (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
+    fileBlockHash: async () => null, gone: async () => 'unknown',
+  }
+  let openCount = 0, entered!: () => void, release!: () => void
+  const firstOpened = new Promise<void>(r => { entered = r })
+  const holdFirst = new Promise<void>(r => { release = r })
+  const handle = fileHandle('Q3.bento.html')
+  const realCreate = handle.createWritable.bind(handle)
+  handle.createWritable = async () => {
+    const first = ++openCount === 1
+    const w = await realCreate()
+    return {
+      write: w.write,
+      close: async () => {
+        if (first) { entered(); await holdFirst }
+        await w.close()
+      },
+    }
+  }
+  const options = { ...deps({ 'Q3.bento.html': handle, 'Other.bento.html': fileHandle('Other.bento.html') }), recoveryStore }
+  await st.set(path, { name: 'recovery', data: 'QUJD' }, recoveryStore)
+  const first = write(sender, plain, options)
+  await firstOpened
+  const second = write(sender, encrypted, options)
+  const third = write(sender, stale, options)
+  let recoveryFinished = false
+  const read = bg.storeOp('store.get', sender, { name: 'recovery' }, recoveryStore).then(r => { recoveryFinished = true; return r })
+  const other = await write(otherSender, plain, options)
+  await new Promise(r => setTimeout(r, 0))
+  ok(other.ok && written.get('Other.bento.html') === plain && openCount === 1 && !recoveryFinished,
+    'same-path saves and recovery wait while unrelated path remains independent')
+  release()
+  const [a, b, c, recovered] = await Promise.all([first, second, third, read])
+  ok(a.ok && b.ok && openCount === 2 && !c.ok &&
+    c.reason === 'sealed document requires trusted unseal authorization',
+    'ordered encrypted save refuses stale plaintext successor before opening writer')
+  ok(written.get('Q3.bento.html') === encrypted && recovered.ok && !recovered.found,
+    'queued recovery sees encrypted file and purged checkpoint after host write')
+  ok((await db.get('h' + String.fromCharCode(0) + path))?.hash === await st.blockHash(encrypted, recoveryStore),
+    'saved hash reflects final ordered encrypted write')
+  const retry = await write(sender, encrypted, options)
+  ok(retry.ok && written.get('Q3.bento.html') === encrypted,
+    'refused plaintext successor releases queue for subsequent encrypted save')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
