@@ -935,3 +935,34 @@ native picker or all file-grant doors. Next: qualify the coordinated
 write path against an externally encrypted existing file before
 allowing a plaintext replacement; define trusted unseal lifecycle.
 Browser-origin recovery cleanup and memory/production gates remain.
+
+
+## Phase 8i.9 — independent destination observation before host save
+
+PR #49 merged as 53b6682753bf2960870ab80d0b6710ea7f018774 after CI
+48834309413: seven fresh passes, zero failures; installed-browser
+coordination including durable hash readback took 3.5s.
+
+When all three experimental gates are enabled, inspect the existing
+resolved sender file inside the worker's per-path write queue before
+preparing the outgoing save. External encrypted evidence establishes
+the durable seal and purges old recovery before any plaintext writer
+can open. Unknown/unavailable evidence refuses the save, preserving
+existing file and checkpoint. Plain evidence is not authority to
+clear a latch. Outgoing encrypted writes retain their existing
+pre-write seal requirement. Normal production behavior is unchanged.
+
+Extend the standalone actual Chromium coordination rig: seed recovery
+for the independent document, change disk externally while its tab
+remains open, and attempt a save with its retained host handle. Verify
+unknown file refusal and preserved previous recovery; externally
+encrypted file refusal, exact unchanged encrypted bytes, and durable
+seal/head absence via a read-only IDB query BEFORE another recovery
+request can itself observe the encryption. CI pending.
+
+This guards host-mediated writes only at the observation boundary;
+an external process can still modify the file after observation.
+No global filesystem transaction, full envelope validation, trusted
+unseal, or native-save policy is implemented. Unknown and noncanonical
+existing files conservatively refuse saves, even encrypted replacement.
+Production remains disabled.
