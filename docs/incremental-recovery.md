@@ -872,3 +872,38 @@ that filesystem and IDB are atomically coordinated. Next: define a
 host-owned freshness/serialization policy for concurrent host writes,
 external changes and active recovery reads; evaluate canonical prefix
 coverage and stale browser-origin fallback. Production remains off.
+
+
+## Phase 8i.7 — coordinated host writes and recovery
+
+PR #47 merged as aa0257905927e788c02b0078bacd0fc880107403 after CI
+48469816686 (16 fresh passes, zero failures; six regression rows red
+on base and green on head).
+
+A separately opt-in experimentalHostWriteCoordination flag serializes
+host writes and recovery store dispatch on the same browser-stamped
+path and worker-owned dependency instance. Different paths remain
+independent. The queue spans destination resolution, seal preparation,
+actual write, and the best-effort saved-hash update. A refused or failed
+operation releases the queue. Coordinated plaintext/non-envelope writes
+are refused for an already latched path, including a stale save queued
+behind an encrypted save; no page input may authorize unsealing.
+Encrypted writes still require the existing durable seal precondition.
+The normal production path and the prior separately opt-in rigs are
+unchanged.
+
+Unit fixture: pause an earlier write at close, queue encrypted and stale
+plaintext saves and a recovery read on the same path, and complete a
+different-path save before releasing the paused writer. Require ordered
+completion, refusal of stale plaintext, exact encrypted output, purged
+recovery, correct final saved hash and successful subsequent encrypted
+save. CI pending.
+
+This is a worker-local serialization mechanism, not a filesystem lock,
+a distributed transaction, or proof against arbitrary native/external
+writes. No policy to unseal, authorize an encrypted replacement, or
+recover from failed host writes has been introduced. Saved-hash update
+remains best-effort. A latched path may conservatively refuse a legitimate
+plaintext replacement until trusted unseal exists. The installed-browser
+coordination scenario and external encrypted-file freshness on ordinary
+host writes are not qualified here. Production remains disabled.
