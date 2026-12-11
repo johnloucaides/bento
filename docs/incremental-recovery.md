@@ -1073,3 +1073,39 @@ new-copy design still requires an appropriate no-overwrite primitive.
 Next: qualify this boundary, review browser-origin storage cleanup
 and determine the trusted host export implementation; no activation
 before lifecycle, memory and endurance gates are met.
+
+
+## Phase 8i.12 — negotiated recovery authority and origin cleanup
+
+PR #52 merged as 76166265b4d567e5c6388f355a4299d8ae71b4ca after CI
+48861193248: 17 fresh passes, zero failures; five regression rows red
+on base and green on head.
+
+For explicitly negotiated delta hosts, recovery reads now consult host
+status and return only a matching host snapshot. Absent, mismatched,
+unanswered and inconclusive host states no longer fall back to shared
+browser-origin recovery. An explicit sealed status triggers scoped
+best-effort cleanup in the current and legacy browser-origin databases,
+using primary-key deletion and version docId key cursors. The same
+cleanup runs on a sealed checkpoint status or a sealed transfer result
+confirmed by a fresh host status. Open existing databases only; no
+migration, new schema or deserialization of snapshot bodies for purge.
+Unknown/unavailable responses do not authorize deletion.
+Non-negotiated host behavior remains unchanged.
+
+Fake IndexedDB acceptance: seed target and unrelated recovery/version
+rows in both databases; exercise absent, mismatched, failed, unknown
+and timed-out host states; require no origin body reads or purge.
+Confirm seal, require two key cursors and scoped cleanup; repeat via
+checkpoint status. CI pending.
+
+This is cooperative client cleanup in the current document origin,
+not proof of physical erasure, durable cross-origin enforcement,
+historical-shell cleanup or protection against other tabs rewriting
+browser-origin rows. Independent addVersion/list/readVersion still
+require host authorization guards; a concurrent seal can occur after
+a positive status. The host cannot erase arbitrary page-origin
+databases directly. Next: guard version history in the current client
+and qualify storage cleanup in actual Chromium. Trusted export remains
+unimplemented. Production activation remains blocked by lifecycle,
+memory and endurance gates.
