@@ -225,5 +225,42 @@ console.log('\n— the wiring')
   ok(/replaceDecision\(\{ exists, edited: edited\(\), confirmed: confirmReplace === name \}\)/.test(win) && /kind: 'beside', name, replace: d === 'replace'/.test(win), 'the window decides with replaceDecision and records the person\'s replace choice (enforced again at write time, below)')
 }
 
+console.log('\n— experimental sealed-source save-as policy')
+{
+  const dir = folder('Decks', { 'Q3.bento.html': 'ORIGINAL' })
+  let windows = 0, allowed = true, locked = false, checksUnderLock = 0
+  const base = depsFor({ dir, person: async (t, db) => {
+    windows++
+    return sa.choose(t, { kind: 'beside', name: 'Export.bento.html' }, db)
+  } })
+  const d = {
+    ...base,
+    authorizeSource: async (p: string) => {
+      if (locked) checksUnderLock++
+      return allowed && p === DOC ? { ok: true } : { ok: false, reason: 'sealed document requires trusted export authorization' }
+    },
+    withSource: async (_p: string, fn: () => Promise<any>) => {
+      locked = true
+      try { return await fn() } finally { locked = false }
+    },
+  }
+  const issued = await sa.ask(DOC, { id: 'bento-copy', name: 'Export.bento.html' }, d)
+  ok(issued.ok && windows === 1, 'authorized ordinary source may request a destination')
+  allowed = false
+  const denied = await sa.write(DOC, { token: issued.token, text: 'fixture plaintext' }, d)
+  ok(!denied.ok && denied.reason === 'sealed document requires trusted export authorization' &&
+    checksUnderLock === 1 && !('Export.bento.html' in dir.files),
+    'source policy is rechecked under coordination before writing an earlier save-as token')
+  ok(!d.db.m.has(issued.token), 'denied source invalidates earlier token')
+  const refused = await sa.ask(DOC, { id: 'bento-share', name: 'Export.bento.html' }, d)
+  ok(!refused.ok && refused.cancelled === true && windows === 1,
+    'sealed-source issuance is cancelled without opening a window or requesting native fallback')
+  allowed = true
+  const next = await sa.ask(DOC, { id: 'bento-share', name: 'Export.bento.html' }, d)
+  ok(next.ok && (await sa.write(DOC, { token: next.token, text: 'ordinary fixture' }, d)).ok &&
+    dir.files['Export.bento.html'] === 'ordinary fixture',
+    'ordinary allowed export still writes through the existing destination workflow')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
