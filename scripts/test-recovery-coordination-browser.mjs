@@ -211,6 +211,57 @@ try {
   const expected = createHash('sha256').update(JSON.stringify({ format: 'bento/enc', v: 1, it, salt: salt.toString('base64'), iv: iv.toString('base64'), data: data.toString('base64') })).digest('hex')
   assert.equal(storedHash, expected, 'saved hash is ordered with encrypted file')
   console.log('ok    real worker saved hash matches final encrypted file')
+  // No recovery operation occurs between independent disk replacement
+  // and the stale host save. The save itself must discover the new state.
+  const otherSeed = await independent.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
+    const real = negotiatedRecoveryTransport(docStore()), status = await real.status()
+    if (!status.ok) return false
+    return (await transferRecoveryChunks(real, planRecoveryChunks({
+      docId: 'coordination-fixture', title: 'independent prior recovery',
+    }, Date.now(), status.generation), () => false)).kind === 'stored'
+  })
+  assert(otherSeed, 'seed independent prior recovery')
+  const unknown = '<!doctype html><title>Unrecognized external fixture</title>'
+  writeFileSync(other, unknown)
+  const unknownSave = await write(independent, plain('must not replace unknown'))
+  const unknownRow = 'actual host save refuses unknown external disk state without writing'
+  const unknownOk = !unknownSave.ok && unknownSave.reason === 'recovery file state unknown' &&
+    readFileSync(other, 'utf8') === unknown
+  console.log((unknownOk ? 'ok    ' : 'FAIL  ') + unknownRow)
+  assert(unknownOk, unknownRow)
+  writeFileSync(other, plain('other finished'))
+  const retained = await independent.evaluate(async () => {
+    const bytes = await globalThis.rig.docStore().get('recovery')
+    return bytes !== null && JSON.parse(new TextDecoder().decode(bytes)).title === 'independent prior recovery'
+  })
+  assert(retained, 'unknown save refusal preserves existing checkpoint')
+  writeFileSync(other, encrypted)
+  const externalSave = await write(independent, plain('must not replace ciphertext'))
+  const externalRow = 'actual host save discovers external encryption and refuses stale plaintext replacement'
+  const externalOk = !externalSave.ok && externalSave.reason === 'sealed document requires trusted unseal authorization' &&
+    readFileSync(other, 'utf8') === encrypted
+  console.log((externalOk ? 'ok    ' : 'FAIL  ') + externalRow)
+  assert(externalOk, externalRow)
+  // Read the durable latch before any further page recovery request can
+  // observe disk encryption; prove the SAVE established it and purged data.
+  const durable = await worker.evaluate(path => new Promise((resolve, reject) => {
+    const open = indexedDB.open('bento-docstore', 1)
+    open.onerror = () => reject(open.error)
+    open.onupgradeneeded = () => open.transaction.abort()
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('kv', 'readonly')
+      const store = tx.objectStore('kv')
+      const sep = String.fromCharCode(0)
+      const seal = store.get('s' + sep + path + sep + 'recovery')
+      const head = store.get('m' + sep + path + sep + 'recovery')
+      tx.oncomplete = () => { db.close(); resolve({ sealed: !!seal.result, headAbsent: head.result === undefined }) }
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error ?? Error('seal read failed')) }
+    }
+  }), other)
+  assert(durable.sealed && durable.headAbsent, 'save observation durably seals and removes recovery without another recovery boundary')
+  console.log('ok    save-time external observation establishes durable seal and purges prior checkpoint')
   for (const p of [first, seal, stale, reader, independent]) await p.close()
 } finally {
   try { await ctx?.close() } finally { rmSync(work, { recursive: true, force: true }) }
