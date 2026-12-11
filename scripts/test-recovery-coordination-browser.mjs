@@ -191,10 +191,22 @@ try {
   console.log((correct ? 'ok    ' : 'FAIL  ') + row)
   assert(isolationPassed && correct, JSON.stringify({ earlier, sealed, refused, recovery }))
   // The ordered saved hash must be visible by the time save acknowledges.
-  const storedHash = await worker.evaluate(async path => {
-    const st = await import(chrome.runtime.getURL('src/store.js'))
-    return (await st.idbAdapter().get('h' + String.fromCharCode(0) + path))?.hash
-  }, target)
+  const storedHash = await worker.evaluate(path => new Promise((resolve, reject) => {
+    // ServiceWorkerGlobalScope disallows dynamic import. Inspect the actual
+    // durable worker-owned database with a read-only transaction instead.
+    const open = indexedDB.open('bento-docstore', 1)
+    open.onerror = () => reject(open.error)
+    open.onupgradeneeded = () => open.transaction.abort()
+    open.onsuccess = () => {
+      const db = open.result
+      try {
+        const tx = db.transaction('kv', 'readonly')
+        const get = tx.objectStore('kv').get('h' + String.fromCharCode(0) + path)
+        tx.oncomplete = () => { db.close(); resolve(get.result?.hash) }
+        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error ?? Error('hash read failed')) }
+      } catch (e) { db.close(); reject(e) }
+    }
+  }), target)
   const { createHash } = await import('node:crypto')
   const expected = createHash('sha256').update(JSON.stringify({ format: 'bento/enc', v: 1, it, salt: salt.toString('base64'), iv: iv.toString('base64'), data: data.toString('base64') })).digest('hex')
   assert.equal(storedHash, expected, 'saved hash is ordered with encrypted file')
