@@ -906,8 +906,28 @@ const SAVEAS_WAIT_MS = 170000
 /** The sender's own path — top frame only, like every store and save op. */
 const topPath = (sender) => (sender?.frameId === 0 ? pathFromSender(sender) : null)
 
+// Legacy save-as approves a destination, not a plaintext transition.
+// Keep that interface closed for sealed or inconclusive sources when all
+// experimental gates are active; a trusted export is a separate workflow.
+export async function authorizeSaveasSource(path, recoveryStore) {
+  if (!coordinated(recoveryStore) || recoveryStore.experimentalFileObservation !== true) return { ok: true }
+  if (!path) return { ok: false, reason: 'not a document' }
+  try {
+    const observation = await recoveryObservation('store.recovery.status', path, {}, recoveryStore)
+    if (!observation.ok) return observation
+    const status = await docstore.recoveryStatus(path, {}, recoveryStore)
+    if (!status.ok) return { ok: false, reason: status.reason === 'sealed' ? 'sealed document requires trusted export authorization' : 'source authorization refused' }
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: 'source authorization refused' }
+  }
+}
+
 export function saveasDeps(sender, deps = {}) {
+  const recoveryStore = deps.recoveryStore ?? docstoreDeps()
   return {
+    authorizeSource: path => authorizeSaveasSource(path, recoveryStore),
+    withSource: (path, fn) => withRecoveryPath(path, recoveryStore, fn),
     db: deps.db ?? saveas.idb(),
     now: deps.now ?? (() => Date.now()),
     token: deps.token ?? (() => crypto.randomUUID()),
