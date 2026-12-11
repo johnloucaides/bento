@@ -262,5 +262,45 @@ console.log('\n— experimental sealed-source save-as policy')
     'ordinary allowed export still writes through the existing destination workflow')
 }
 
+console.log('\n— worker-owned source observation for save-as')
+{
+  const bg = await import('../home/webext/src/background.js')
+  const st = await import('../home/webext/src/store.js')
+  const implemented = typeof bg.authorizeSaveasSource === 'function'
+  ok(implemented, 'worker owns save-as source authorization')
+  if (implemented) {
+    const m = new Map<string, any>()
+    let seq = 0
+    let observed = '<script id="bento-doc">{"format":"bento/slides"}</' + 'script>'
+    const db = {
+      get: async (k: string) => m.get(k) ?? null,
+      put: async (k: string, v: any) => { m.set(k, v) },
+      del: async (k: string) => { m.delete(k) },
+      range: async (lo: string, hi: string) => [...m].filter(([k]) => k >= lo && k <= hi),
+      atomic: async (fn: any) => fn(db),
+    }
+    const recoveryStore = {
+      experimentalRecovery: true, experimentalFileObservation: true, experimentalHostWriteCoordination: true,
+      db, now: () => clock, txid: () => 'fixture-' + (++seq),
+      readRecoveryFile: async (path: string) => {
+        if (path !== DOC) throw Error('wrong fixture path')
+        return new Response(observed)
+      },
+    }
+    ok((await bg.authorizeSaveasSource(DOC, recoveryStore)).ok, 'worker permits independently observed plain source')
+    await st.set(DOC, { name: 'recovery', data: 'QUJD' }, recoveryStore)
+    observed = '<script id="bento-doc">{"format":"bento/enc"}</' + 'script>'
+    const denied = await bg.authorizeSaveasSource(DOC, recoveryStore)
+    ok(!denied.ok && denied.reason === 'sealed document requires trusted export authorization' &&
+      (await st.recoveryStatus(DOC, {}, recoveryStore)).reason === 'sealed' &&
+      !(await st.get(DOC, { name: 'recovery' }, recoveryStore)).found,
+      'worker observation seals and purges before denying ordinary export')
+    observed = '<script id="bento-doc">{"format":"bento/slides"}</' + 'script>'
+    ok(!(await bg.authorizeSaveasSource(DOC, recoveryStore)).ok, 'plain observation cannot reopen a sealed source for ordinary export')
+    ok((await bg.authorizeSaveasSource(DOC, { ...recoveryStore, experimentalHostWriteCoordination: false })).ok,
+      'non-coordinated production behavior remains unchanged')
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
