@@ -265,7 +265,17 @@ console.log('\n— the relay: bytes in, bytes out, chunked above CHUNK')
   const d = deps()
   const posted: any[] = []
   const listeners: any[] = []
-  const win: any = { addEventListener: (_: string, f: any) => listeners.push(f), postMessage: (m: any) => posted.push(m) }
+  const transfers: { bytes: number; detached: boolean }[] = []
+  const win: any = {
+    addEventListener: (_: string, f: any) => listeners.push(f),
+    postMessage: (m: any, _origin: string, transfer?: ArrayBuffer[]) => {
+      const source = m.result?.bytes
+      const size = source instanceof Uint8Array ? source.byteLength : 0
+      const delivered = structuredClone(m, { transfer: transfer ?? [] })
+      if (source instanceof Uint8Array) transfers.push({ bytes: size, detached: source.buffer.byteLength === 0 })
+      posted.push(delivered)
+    },
+  }
   let sent = 0
   const chrome = { runtime: { sendMessage: async (m: any) => { if (m.op === 'hello') return {}; sent++; return bg.storeOp(m.op, A, m.payload, d) } } }
   const ctx: any = createContext({ window: win, chrome, btoa, atob, crypto: { randomUUID: () => 'relay-tx-0001' }, Uint8Array, String, console })
@@ -289,6 +299,8 @@ console.log('\n— the relay: bytes in, bytes out, chunked above CHUNK')
   let same = bigBack.ok && bigBack.bytes.length === big.length
   for (let i = 0; same && i < big.length; i += 4099) same = bigBack.bytes[i] === big[i]
   ok(same, 'and comes back whole, byte for byte')
+  ok(transfers.length === 2 && transfers[0].bytes === small.length && transfers[1].bytes === big.length &&
+    transfers.every(t => t.detached), 'inline and chunked store.get transfer ownership of the complete response buffer')
   ok((await call('store.get', { name: 'nothing' })).reason === 'bad name', 'a name outside NAMES is refused through the relay too')
   ok((await call('store.set', { name: 'recovery', bytes: 'not bytes' })).reason === 'bytes must be a Uint8Array', 'non-bytes refused at the relay')
   ok((await call('store.list', { prefix: 'rec' })).names.join() === 'recovery', 'list through the relay')

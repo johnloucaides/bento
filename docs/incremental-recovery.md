@@ -1231,3 +1231,52 @@ then move the slow comparison to the full tier after evidence is
 collected. The check reporter exposes bounded validated metrics.
 Do not claim a memory improvement until actual measurements.
 Exact-head requalification pending.
+
+
+## Phase 9a — qualified native relay codec
+
+PR #55 merged as 08362cdd376263169fd5f043a330f397e7667802 after
+CI 48905293536: seven fresh and twelve cached passes, zero failures.
+Feature-present dispatch regression red on base (cached); actual
+native/fallback installed Chromium A/B both passed exact restore.
+The 26.5s benchmark's red replay was not run due to quick-CI
+budget (58s estimated), not waived. The unit regression establishes
+the changed behavior. Move the qualified slow A/B rig to full tier.
+
+| Phase | Fallback time | Native time | Fallback peak MiB | Native peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 6219 ms | 5090 ms | 2071 | 1772 |
+| Incremental | 844 ms | 726 ms | 1697 | 1849 |
+| Restore | 4924 ms | 4654 ms | 2093 | 2149 |
+
+Both variants staged 141000052 bytes initially and 5995513 bytes
+on the incremental edit, restoring exactly 140996053 bytes.
+Initial phase peak decreased 299 MiB in this single sampled A/B.
+Incremental and restore peaks increased, so this does not establish
+a repeatable improvement in overall peak memory. Restore is the
+largest measured native phase; the 1500 MiB target is not met.
+
+## Phase 9b — transfer the completed recovery buffer
+
+The isolated relay currently assembles a full Uint8Array and posts
+it to the page world using ordinary structured clone. Instead,
+transfer its owned ArrayBuffer in the existing response. This
+applies only to successful store.get with a newly allocated byte
+buffer; absence and refusal responses stay unchanged. No protocol,
+schema, stored value, path, seal or authorization changes. The relay
+does not reuse the buffer after posting. A full 140996053-byte
+restore avoids one logical whole-buffer copy (~134.5 MiB); this
+does not guarantee an equivalent RSS reduction.
+
+Regression checks actual structuredClone detachment for inline and
+chunked reads, exact bytes and existing denial behavior. Extend
+the focused real Chromium origin rig with a disposable relay observer
+which calls the actual postMessage and checks sender-side detachment;
+it does not replace the transfer list or simulate browser behavior.
+CI pending. Next: qualify actual cross-world transfer and measure a
+matched clone/transfer A/B on the large fixture. Consider direct decode
+into the preallocated output only if phase measurements warrant it.
+
+Production incremental recovery stays disabled. Remaining trusted
+export, historical origin enforcement and full lifecycle/endurance
+gates are unchanged.
