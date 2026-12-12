@@ -247,8 +247,8 @@ try {
     const i = open.index + open[0].length
     const doc = JSON.parse(html.slice(i, html.indexOf('</' + 'script>', i)))
     if (compare) console.log('BENCH phase verify-assets')
-    // Capture the live map once: some upstream API getters clone the entire
-    // document on every access. Avoid repeating that cost for every asset.
+    // Read the live map once, then compare every asset against it. This
+    // keeps verification independent of repeated public API getter calls.
     const liveAssets = window.bento.doc.assets
     const result = { size: f.size, slides: doc.slides.length, x: doc.slides[0].elements[0].x,
       assets: Object.keys(doc.assets).length, chars: Object.values(doc.assets).reduce((n, v) => n + v.length, 0),
