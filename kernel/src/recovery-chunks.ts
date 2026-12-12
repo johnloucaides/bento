@@ -128,6 +128,7 @@ export function planRecoveryChunks(
     }
     if (!append('"}')) return null
   } catch { return null }
+  scratch = undefined
   return { docId, expected, parts, sizes, fresh, ...(deferred ? { deferred } : {}),
     accept: generation => ({ docId, generation, assets: next, sizes: [...sizes] }) }
 }
