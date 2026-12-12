@@ -156,6 +156,9 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
+  if (compare) page.on('console', message => {
+    if (['BENCH phase verify-read', 'BENCH phase verify-parse', 'BENCH phase verify-assets', 'BENCH phase verify-complete'].includes(message.text())) console.log(message.text())
+  })
   page.on('crash', () => errors.push('renderer crashed'))
   const cdp = await context.newCDPSession(page)
   const sample = async (label) => {
@@ -232,18 +235,27 @@ try {
   assert(report.recovery.some(row => row.store === 'recovery' && row.chars > 140_000_000), 'full standalone recovery checkpoint acknowledged')
   const workloadPeakMiB = rss?.stop()
   benchmarkPhase = 'verify'
+  if (compare) console.log('BENCH phase verify-start')
   // Verification allocates a complete saved body deliberately, AFTER the heap samples.
-  const saved = await page.evaluate(async () => {
+  const saved = await page.evaluate(async compare => {
     const f = await window.benchHandle.getFile()
+    if (compare) console.log('BENCH phase verify-read')
     const html = await f.text()
+    if (compare) console.log('BENCH phase verify-parse')
     const open = /<script\b[^>]*\bid\s*=\s*["']bento-doc["'][^>]*>/i.exec(html)
     if (!open) throw Error('saved document block missing')
     const i = open.index + open[0].length
     const doc = JSON.parse(html.slice(i, html.indexOf('</' + 'script>', i)))
-    return { size: f.size, slides: doc.slides.length, x: doc.slides[0].elements[0].x,
+    if (compare) console.log('BENCH phase verify-assets')
+    // Capture the live map once: some upstream API getters clone the entire
+    // document on every access. Avoid repeating that cost for every asset.
+    const liveAssets = window.bento.doc.assets
+    const result = { size: f.size, slides: doc.slides.length, x: doc.slides[0].elements[0].x,
       assets: Object.keys(doc.assets).length, chars: Object.values(doc.assets).reduce((n, v) => n + v.length, 0),
-      sameAssets: Object.entries(doc.assets).every(([k,v]) => window.bento.doc.assets[k] === v) }
-  })
+      sameAssets: Object.entries(doc.assets).every(([k,v]) => liveAssets[k] === v) }
+    if (compare) console.log('BENCH phase verify-complete')
+    return result
+  }, compare)
   assert.equal(saved.size, report.native.bytes)
   assert.equal(saved.slides, N); assert.equal(saved.x, initialX + edits)
   assert.equal(saved.assets, ASSETS); assert.equal(saved.chars, mediaChars); assert(saved.sameAssets)
