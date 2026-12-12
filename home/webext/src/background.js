@@ -448,6 +448,7 @@ const RECOVERY_OPS = Object.freeze({
   'store.recovery.commit': docstore.commitRecovery,
   'store.recovery.abort': docstore.abortRecovery,
   'store.recovery.seal': docstore.sealRecovery,
+  'store.recovery.readPart': docstore.readRecoveryPart,
 })
 
 // Separate experimental gate; do not turn it on by advertising delta
@@ -456,7 +457,7 @@ const RECOVERY_OPS = Object.freeze({
 async function recoveryObservation(op, path, payload, deps) {
   if (deps.experimentalRecovery !== true || deps.experimentalFileObservation !== true)
     return { ok: true }
-  const boundary = ['store.recovery.status', 'store.recovery.begin', 'store.recovery.commit'].includes(op) ||
+  const boundary = ['store.recovery.status', 'store.recovery.begin', 'store.recovery.commit', 'store.recovery.readPart'].includes(op) ||
     (payload?.name === 'recovery' && (['store.get', 'store.set', 'store.commit'].includes(op) ||
       (op === 'store.put' && payload.i === 0)))
   if (!boundary) return { ok: true }
@@ -493,6 +494,9 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
 async function storeOpResolved(op, sender, payload, deps) {
   if (Object.hasOwn(RECOVERY_OPS, op)) {
     if (deps.experimentalRecovery !== true) return { ok: false, reason: 'unsupported' }
+    if (op === 'store.recovery.readPart' && (deps.experimentalStreamRead !== true ||
+        deps.experimentalFileObservation !== true || deps.experimentalHostWriteCoordination !== true || !deps.db.atomic))
+      return { ok: false, reason: 'unsupported' }
     const path = sender?.frameId === 0 ? pathFromSender(sender) : null
     if (!path) return { ok: false, reason: 'not a document' }
     // No page-controlled name or path. Only the existing recovery partition.

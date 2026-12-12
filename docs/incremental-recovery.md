@@ -1540,3 +1540,54 @@ Production incremental recovery remains disabled. Latest measured
 paired restore peak 1925 MiB versus target below 1500 MiB; trusted
 export, historical-origin enforcement, full release and 1000-edit
 endurance gates remain outstanding.
+
+
+## Phase 9h — canonical decoder qualification
+
+PR #62 merged as dc4c6d798c2f0386164af6f023443552251776e1 after
+CI 48927109951: 15 fresh checks, zero failures; canonical planner
+equivalence regression red on base and green on head, no waived or
+skipped replay. Pure decoder rig 0.4s; six release checks outstanding.
+
+## Phase 9i — generation-pinned part reads
+
+Introduce store.recovery.readPart with only generation and index
+in the request. Worker requires all four experimental flags:
+recovery, stream read, independent file observation and host write
+coordination. Require atomic adapter, browser-stamped top-frame path,
+independent file-state observation for each request, durable seal
+check, exact current generation, and one committed ref of bounded
+size. Legacy values without refs are unsupported. No new partition
+or name selector, no staged ref reads. Recheck lengths and identity
+at relay and kernel; decode and transfer one fresh bounded byte
+buffer, without assembling a full value. Separate page capability
+recovery-stream-read-v1 in addition to recovery-delta-v1, neither
+advertised in production. A failed request returns no bytes.
+
+Unit fixture exercises flags, partition/frame isolation, exact part,
+index and extra fields, unknown state without purge, generation
+replacement and reordered refs, external encryption and durable
+seal. Installed Chromium origin fixture opts in only in its
+disposable copy and checks negotiated part read, wrong expected
+length refusal, unknown external file and sealed generation refusal.
+CI pending. No change to active autosave restore path yet.
+
+Next implement a one-shot streaming restore orchestrator: acquire
+positive status, validate nonempty bounded sizes and generation,
+read sequentially with the pinned generation and expected length,
+check cancellation/local seal/store identity across awaits, discard
+partial decoder on every failure, and verify a final positive status
+with matching generation/sizes before returning the complete
+snapshot with matching docId. Refusal or malformed stream never
+authorizes origin fallback. Compatibility for legacy values needs
+an independently authorized policy; do not silently downgrade.
+Then qualify in real Chromium and compare 141 MB assembled and
+streamed restoration. Per-part independent disk probes add overhead;
+measure before considering any bounded batching of streamed reads.
+
+Cooperative client and worker checks cannot revoke previously
+returned bytes or exclude external filesystem mutation between
+probe and read. This is not a cryptographic integrity proof of
+storage contents or cross-context atomicity. No production activation,
+new measured RSS improvement, or resolution of historical origin,
+trusted export, full release or endurance gates.
