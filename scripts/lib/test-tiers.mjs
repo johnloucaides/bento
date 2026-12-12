@@ -67,6 +67,7 @@ export const ENTRIES = [
   { rig: 'test-recovery-observation-browser.mjs', tier: 'fast', why: 'small independently changed disk fixture in installed Chromium; no historical build or Git fetch' },
   { rig: 'test-recovery-coordination-browser.mjs', tier: 'fast', pin: true, why: 'initial installed-extension save coordination qualification; real downloads and deterministic overlap, move to full if over budget' },
   { rig: 'test-recovery-origin-browser.mjs', tier: 'fast', why: 'focused installed-extension and real Chromium origin authorization/cleanup regression, no packaged or historical build' },
+  { rig: 'test-local-recovery-capture-benchmark.mjs', tier: 'fast', pin: true, why: 'initial matched legacy and bounded local capture comparison' },
   { rig: 'test-local-recovery-profile-browser.mjs', tier: 'fast', pin: true, why: 'initial local recovery capture profiling; move to full if over budget' },
   { rig: 'test-recovery-codec-benchmark.mjs', tier: 'full', why: 'large native/fallback A/B qualified in CI 48905293536 (26.5 s); retain exact restore and phase measurements in release sweep' },
   { rig: 'test-recovery-ownership-benchmark.mjs', tier: 'full', why: 'large ownership A/B qualified in CI 48916048062 (22.8 s); retain in release sweep' },
