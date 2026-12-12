@@ -55,7 +55,7 @@ func liveFingerprint(t *testing.T, value string)[32]byte {
  var out [32]byte
  b,e:=hex.DecodeString(value);if e!=nil||len(b)!=32{t.Fatal("invalid registered certificate fingerprint")};copy(out[:],b);return out
 }
-func liveUser(t *testing.T,root,prefix string,base UserSession) UserSession {
+func liveUser(t *testing.T,root,prefix string,base classicalQualificationSession) classicalQualificationSession {
  t.Helper()
  cert:=liveFile(t,root,prefix+".crt",1<<20)
  key:=liveFile(t,root,prefix+".key",1<<20);defer clear(key)
@@ -78,16 +78,16 @@ func TestLiveKASWorkspace(t *testing.T) {
  fpA,fpB:=liveFingerprint(t,c.EntitledCertificateSHA256),liveFingerprint(t,c.UnentitledCertificateSHA256);if fpA==fpB{t.Fatal("independent certificate registrations required")}
  var active atomic.Bool;active.Store(true)
  policy:=AdmissionPolicy{Issuer:c.Issuer,Audience:c.Audience,ClientID:c.ClientID,SigningKeys:map[string]*rsa.PublicKey{c.SigningKeyID:issuer},ClientRoots:livePool(t,root,"client-ca.pem"),SubjectCertificates:map[string][32]byte{c.EntitledSubject:fpA,c.UnentitledSubject:fpB},Active:func(subject string)bool{return active.Load()&&(subject==c.EntitledSubject||subject==c.UnentitledSubject)}}
- base:=UserSession{Origin:c.Origin,KAS:c.KAS,Issuer:c.Issuer,Roots:livePool(t,root,"server-ca.pem"),Admission:policy,Attributes:[]string{c.RestrictedAttribute}}
+ base:=classicalQualificationSession{Origin:c.Origin,KAS:c.KAS,Issuer:c.Issuer,Roots:livePool(t,root,"server-ca.pem"),Admission:policy,Attributes:[]string{c.RestrictedAttribute}}
  alice,bob:=liveUser(t,root,"entitled",base),liveUser(t,root,"unentitled",base)
  if alice.DPoPKey.N.Cmp(bob.DPoPKey.N)==0{t.Fatal("independent proof keys required")}
- for _,item:=range []struct{u UserSession;subject string}{{alice,c.EntitledSubject},{bob,c.UnentitledSubject}}{
+ for _,item:=range []struct{u classicalQualificationSession;subject string}{{alice,c.EntitledSubject},{bob,c.UnentitledSubject}}{
   id,e:=verifyAdmission(policy,item.u.AccessToken,item.u.Certificate,item.u.DPoPKey,time.Now());if e!=nil||id.subject!=item.subject{t.Fatal("live user admission failed")}
   if _,e=verifyAdmission(policy,item.u.AccessToken,item.u.Certificate,item.u.DPoPKey,id.expires);e==nil{t.Fatal("expired token accepted")}
  }
  if _,e=verifyAdmission(policy,alice.AccessToken,bob.Certificate,alice.DPoPKey,time.Now());e==nil{t.Fatal("cross-user certificate accepted")}
  if _,e=verifyAdmission(policy,alice.AccessToken,alice.Certificate,bob.DPoPKey,time.Now());e==nil{t.Fatal("wrong proof key accepted")}
- newUser:=func(u UserSession)*Adapter{a,close,e:=NewUserAdapter(u);if e!=nil{t.Fatal("live SDK session setup failed")};t.Cleanup(close);return a}
+ newUser:=func(u classicalQualificationSession)*Adapter{a,close,e:=newClassicalQualificationAdapter(u);if e!=nil{t.Fatal("live SDK session setup failed")};t.Cleanup(close);return a}
  a,b:=newUser(alice),newUser(bob)
  ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
  // Positive control: the same unentitled identity must successfully use KAS
