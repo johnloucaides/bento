@@ -7,7 +7,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 export FORGE_ROOT=$(cd -- "$1" && pwd -P)
 export CANDIDATE_RECIPE="$here/candidate.nix"
 export SOURCE_HASH=$2 SERVICE_VENDOR_HASH=$3 CLI_VENDOR_HASH=$4
-expected=8e6d15629c061348fd9c3ab9bb4ce36bf526c1fb
+expected=e8c9d0e1d35ac50e027cec3a95bfaeaa29fa69ce
 [[ $(git -C "$FORGE_ROOT" rev-parse HEAD) == "$expected" && -z $(git -C "$FORGE_ROOT" status --porcelain --untracked-files=all) ]] || { echo 'wrong or dirty Forge checkout' >&2; exit 2; }
 [[ $(git hash-object "$FORGE_ROOT/flake.lock") == aa7c7bf16dec1877a73cbfb23a4be04f94e084fe ]] || { echo 'unexpected Forge lock' >&2; exit 2; }
 for h in "$SOURCE_HASH" "$SERVICE_VENDOR_HASH" "$CLI_VENDOR_HASH"; do
