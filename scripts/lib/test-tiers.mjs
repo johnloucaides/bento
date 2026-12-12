@@ -81,7 +81,7 @@ export const ENTRIES = [
   { rig: 'test-slides-large-deck-browser.mjs', tier: 'full', why: '100 real edits took 51.7 s on CI run 48055567444; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-slides-phase-memory-browser.mjs', tier: 'full', why: '30-edit operation-window RSS profiling qualified in CI 48984905117 (29.0 s); retain in release sweep' },
   { rig: 'test-slides-save-memory-browser.mjs', tier: 'full', why: '30-edit native save subphase and recovery overlap profiling qualified in CI 48992731998 (31.7 s)' },
-  { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'full', why: 'matched save scheduling experiment qualified in CI 48993493994 (54.1 s); retain in release sweep' },
+  { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'fast', pin: true, why: 'requalify corrected native-close and UI-ack overlap boundaries after Codex P2; return to full after evidence' },
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
