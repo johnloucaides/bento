@@ -5,8 +5,8 @@ const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)
 const fresh=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
 function encode(b:Uint8Array){let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s)}
-function decode(v:unknown,n:number){if(typeof v!=='string'||v.length!==4*Math.ceil(n/3))throw Error('invalid chunk');const s=atob(v);if(s.length!==n)throw Error('invalid chunk');return Uint8Array.from(s,c=>c.charCodeAt(0))}
-function utf8Length(s:string){let n=0;for(const c of s){const cp=c.codePointAt(0)!;n+=cp<128?1:cp<2048?2:cp<65536?3:4;if(n>LIMIT)throw Error('document exceeds transfer limit')}return n}
+function decode(v:unknown,n:number){if(typeof v!=='string'||v.length!==4*Math.ceil(n/3))throw Error('invalid chunk');const s=atob(v);if(s.length!==n)throw Error('invalid chunk');const out=new Uint8Array(n);for(let i=0;i<n;i++)out[i]=s.charCodeAt(i);return out}
+function utf8Length(s:string){let n=0;for(let i=0;i<s.length;i++){const cp=s.charCodeAt(i);if(cp<128)n++;else if(cp<2048)n+=2;else if(cp>=0xd800&&cp<=0xdbff&&i+1<s.length&&s.charCodeAt(i+1)>=0xdc00&&s.charCodeAt(i+1)<=0xdfff){n+=4;i++}else n+=3;if(n>LIMIT)throw Error('document exceeds transfer limit')}return n}
 // Explicit opt-in: no protocol downgrade. The whole document model and the
 // broker's existing whole-workspace cipher still need full-size buffers.
 export function streamingWorkspaceChannel(exchange:HostExchange,newID=fresh):WorkspaceChannel{
