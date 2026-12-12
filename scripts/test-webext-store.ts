@@ -676,7 +676,7 @@ console.log('\n— relay native codec and compatibility fallback')
         Buffer.from(native.decode(native.encode(plain))).equals(Buffer.from(plain)),
         'native codec retains canonical padding for ' + values.length + ' bytes')
     }
-    console.log('ok    3 MiB encode/decode: native path avoids 6 MiB of intermediate JS binary-string characters')
+    console.log('RELAY CODEC ' + JSON.stringify({ bytes: sample.length, native: native.counts(), fallback: fallback.counts() }))
   } else {
     console.log('note  runtime lacks native typed-array base64; compatibility fallback qualified only')
   }
