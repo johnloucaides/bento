@@ -283,6 +283,10 @@ try {
   report.saveRoundTripMs = performance.now() - saveStart
   if (saveDetail) {
     assert.deepEqual(observedSaveMarkers, saveMarkers, 'native save phase order')
+    // Freeze both endpoints before the optional post-save checkpoint wait.
+    // Native close and UI acknowledgement are different boundaries.
+    const browserSaveEnd = await page.evaluate(() => ({ close: window.benchFirstCloseAt, ack: performance.now() }))
+    assert(browserSaveEnd.close >= browserSaveStart && browserSaveEnd.ack >= browserSaveEnd.close)
     benchmarkPhase = 'save-post-ack'
     if (scheduleMode) {
       mark('post-save-checkpoint')
@@ -298,13 +302,18 @@ try {
         manualPairAcknowledged: true, saveRoundTripMs: report.saveRoundTripMs }
     }
     mark('save-diagnostics')
-    report.saveRecoveryOverlap = await page.evaluate(start => {
-      const end = performance.now()
-      const rows = window.benchIdbWindows.filter(r => r.start <= end && (r.end === null || r.end >= start))
-      return { recovery: rows.filter(r => r.store === 'recovery').length,
-        versions: rows.filter(r => r.store === 'versions').length,
-        pending: rows.filter(r => r.end === null).length, aborted: rows.filter(r => r.outcome === 'abort').length }
-    }, browserSaveStart)
+    const overlaps = await page.evaluate(({ start, close, ack }) => {
+      const count = end => {
+        const rows = window.benchIdbWindows.filter(r => r.start < end && (r.end === null || r.end > start))
+        return { recovery: rows.filter(r => r.store === 'recovery').length,
+          versions: rows.filter(r => r.store === 'versions').length,
+          pending: rows.filter(r => r.end === null || r.end > end).length,
+          aborted: rows.filter(r => r.outcome === 'abort' && r.end <= end).length }
+      }
+      return { native: count(close), acknowledgement: count(ack) }
+    }, { start: browserSaveStart, ...browserSaveEnd })
+    report.saveRecoveryOverlap = overlaps.native
+    report.saveAcknowledgementOverlap = overlaps.acknowledgement
   }
   report.native = await page.evaluate(() => window.benchWrites[0])
   if (!compare) assert(report.native.writes > 1 && report.native.maxBytes <= 1024 * 1024 && report.native.maxActive === 1,
@@ -369,7 +378,7 @@ try {
     nativeWriteCount: report.native.writes, nativeMaxWriteBytes: report.native.maxBytes,
     nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
     ...(profile ? { phasePeaks, workloadPeakMiB } : {}),
-    ...(saveDetail ? { saveRecoveryOverlap: report.saveRecoveryOverlap } : {}),
+    ...(saveDetail ? { saveRecoveryOverlap: report.saveRecoveryOverlap, saveAcknowledgementOverlap: report.saveAcknowledgementOverlap } : {}),
     ...(scheduleMode ? { schedule: report.schedule } : {}),
   }
   if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
