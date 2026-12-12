@@ -136,3 +136,22 @@ rm -rf "$tmp"
 ```
 
 Next: isolate/reuse the real rendering and canvas mutation primitives under an independently enforced host profile, qualify with real Store/browser and add safe object creation/editing and presentation; do not enable ordinary Editor until legacy export/recovery/sharing and external resources are independently blocked. Streaming and actual native host/SDK/KAS/Forge configuration remain outstanding; #920 is still a critical dependency. No preview admission or merge.
+
+## Turn 16 — expanded restricted graphical canvas (partial)
+
+Extended the existing protected SVG canvas rather than importing ordinary render.ts, which still includes network/iframe/active rendering paths. Reuses real Bento defaultText/defaultShape factories via the protected entry when host supplies optional creation labels. Inserted objects and supported geometry/text changes use Store.commit and existing protected autosave. Added pointer-capture movement and bottom-right resize for independently editable simple objects; move previews change only the local SVG transform, resize commits on pointer release, one model commit on a changed valid final box. Pointer cancellation/navigation/permission refresh/close clear drag state. Numeric editing remains available. Unsupported or linked model objects remain preserved. Rendering now includes bounded colors, background, rotation/opacity for visual boxes, basic stroke/radius, plain-text multiline alignment and font weight/size. This is approximate, not the ordinary renderer or presentation mode.
+
+Embedded raster profile: only exact base64 PNG data URIs, inline or own-property asset: references in the current authorized document. No external URL, SVG, JPEG, file path or recursive asset indirection. Header checks bound dimensions to 4096 per side and 8,388,608 pixels per image, URI length to 4 MiB, at most four images / 16 MiB encoded URIs per slide refresh; cropped/unsupported images remain placeholders. This is a header/size gate, not a complete PNG validator, browser decode qualification or a hostile-image sandbox. Independent host confinement and resource quotas remain necessary. All new object/asset operations preserve the existing document model and use no new storage/egress API. Native host labels and full app typecheck still needed. No image import, full typography, rich text, animations, presentation mode or deletion added. No standalone editor changes.
+
+Evidence: actual local Node 22.16.0 / TypeScript 5.8.3 strict isolated compilation with noUnusedLocals/noUnusedParameters PASS, 8/8 focused tests PASS (four new + four existing, zero FAIL/SKIP). Tests cover embedded PNG and own-property assets, rejection of external/unsafe/oversize/malformed header inputs, bounded drag calculations, one-commit insertion/identity collision/dependency guards and previous geometry/plain-text regressions. Exact committed tested blobs: protected-canvas.ts 031c41b5b77bcee880165e4e57d7579c4c3be48b; protected-canvas-media.ts 14e5fc9adbc914cc44cff70d827eccdc81bbe5b7; test-protected-canvas-expansion.cjs 8e80748c21329b8cf16952c4302751de9c0d2f43; existing test-protected-canvas.cjs a07b99bcd03813523ea9d91f5deb1df344d2b226. Browser smoke harness updated for CommonJS media dependency and PNG/creation assertions, NOT RUN this turn (prior Chromium timeout); actual pointer events/image decoding, real-model entry/full application build and fleet NOT RUN. Reproduce from root:
+
+```sh
+tmp=$(mktemp -d)
+tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$tmp/out" slides/src/protected-canvas.ts slides/src/protected-canvas-media.ts
+cp protected-workspace/test-protected-canvas*.cjs "$tmp/"
+(cd "$tmp" && node --test test-protected-canvas.cjs test-protected-canvas-expansion.cjs)
+(cd "$tmp" && node test-protected-canvas-browser.cjs)
+rm -rf "$tmp"
+```
+
+Next: prioritize a restricted profile of the real renderer and same-compartment presentation instead of rebuilding all Bento features, then bounded large-document transport; independent confinement, full real-model/browser tests and actual OpenTDF/Forge authentication #920 remain mandatory. No production data, merge or preview admission.
