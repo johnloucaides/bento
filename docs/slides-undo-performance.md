@@ -240,3 +240,159 @@ The edit-100 retained heap was 11,124,668 B above boot; the edit-10 sample tempo
 ### Next measurable optimization: standalone recovery amplification
 
 Preserve recovery and seal invariants. First reconcile the existing incremental recovery transport and its activation blockers rather than create a competing format. Use a durable base plus ordered incremental changes, with atomic checkpoint/compaction, bounded storage, and legacy recovery fallback where compatible. No plaintext persistence for sealed documents; preserve acknowledgement and dirty-state semantics. Qualify corrupt/missing/reordered records, interrupted writes, quota errors, reload, undo/redo, asset replacement/deletion and document switches before enabling. Compare the same 100-edit workload against the 1,553,007,984-character baseline; measure actual logical payload separately from storage size and acknowledgement latency. Proposed first gate: at least 80% fewer logical recovery characters for ordinary metadata-only edits, identical recovered document and exact media, no additional failures. Do not assert a win or activate the new path until measured. Run the 1,000-edit full sweep and retain real-deck/7 GB qualification as outstanding.
+
+
+## Current upstream head-to-head comparison
+
+Pin nyblnet/bento main a787d6c4a02112484778c6e68d5eed1ab08a1431
+and fork 7c306fc19face6de3474516943946ce1d50eb2a8 (qualified #69).
+Upstream now has place-by-place delta undo, so original full-snapshot
+measurements are not a current upstream comparison.
+
+Run the same deterministic 141 MB real-PNG fixture through each
+unmodified packaged editor in a fresh browser subprocess, identical
+pinned Playwright Chromium and viewport, 30 actual keyboard edits,
+acknowledged recovery every ten, undo/redo, actual OPFS save and exact
+saved media/position verification. Production-default capabilities,
+no extension opt-in. Compare boot, p95 edit round trip, edit-end
+post-GC heap growth, sampled heap and workload process-tree RSS,
+mounted previews, logical recovery payloads/acks, save round trip,
+native write time, write sizes and count. Distinguish edit-end
+from post-save heap. Comparative mode removes only the fork-specific
+bounded-preview and bounded-write assertions; all integrity checks
+remain, and incomplete runs are explicitly reported as failures.
+Both package-lock files match byte-for-byte; upstream is built from
+the exact pinned commit, not a substitute or emulated codec. The
+fork shell provider's checkout must have identical runtime files
+to the pinned fork. Workload samples exclude the final full saved
+body verification allocation. Results are one sequential matched
+pair, not repeatability or actual user's hardware qualification.
+
+Initial 30-edit comparison in affected CI 48979139517: fork passed,
+upstream timed out after the saved-state sample. Fork p95 edit 165.2 ms,
+workload process-tree peak 2763 MiB, nine mounted previews; upstream
+mounted 1487 previews and completed at least 30 edits, but no complete
+latency, RSS or saved-media verification result was returned. Local
+sandbox cannot resolve github.com; runner checkout/build required.
+Before making a recurring release-tier benchmark, generalize pinned
+fork build selection and timeout for longer runs; repeat in reverse
+order, then compare 100/1000 edits and separate sync/recovery rigs.
+Experimental delta/streaming recovery is disabled in both default
+runs and needs its own explicitly labelled comparison. No runtime
+changes in this measurement slice.
+
+
+### B3.1 — incomplete verification retry
+
+Retain the exact saved-media equality and position checks for both
+variants. Read the live asset map once, add explicit read/parse/asset
+verification phase markers, and raise the bounded 30-edit child limit
+from 70 to 110 seconds (still within the quick check's 180-second step
+limit when the other work fits). Do not claim that a timeout is a
+product failure or that its cause is known. The pin guard explicitly
+permits the independent measurement-only #71 files after main integration;
+no runtime or build-input change is allowed. Retry CI 48981504941 failed before Chromium: the shallow PR checkout
+lacked the pinned fork object. Fetch the exact object from origin when
+absent; retain the runtime diff guard. Longer
+endurance runs require separately qualified overall step limits.
+
+
+### B3.3 — completed matched comparison
+
+CI [48982229278](https://github.com/johnloucaides/bento/actions/runs/48982229278),
+head 8d155525f5690994910759be7f78a7a3ca038a3b: 7 fresh checks,
+zero failures, 4 remaining release checks. Comparison took 121.4 s;
+red-on-base replay was not run (outside the affected-check budget).
+Both pinned production-default variants completed 30 edits, undo/redo,
+recovery, OPFS save and exact saved-media/position verification.
+Fixture body 141197376 bytes, media 135146070 characters, 1487 slides.
+
+| Metric | Upstream a787d6c4 | Fork 7c306fc1 |
+| --- | ---: | ---: |
+| Boot ms | 6657.869 | 2569.160 |
+| p95 edit ms | 2402.283 | 150.293 |
+| Undo ms | 3910.279 | 464.527 |
+| Redo ms | 4908.834 | 450.950 |
+| Save round-trip ms | 7488.216 | 3352.317 |
+| Workload process-tree peak MiB | 4343 | 2760 |
+| Max sampled pre-GC JS heap bytes | 1156427248 | 599435880 |
+| Boot retained heap bytes | 157115804 | 139871640 |
+| Edit-end retained heap bytes | 158640088 | 148887060 |
+| Edit-end retained growth bytes | 1524284 | 9015420 |
+| Saved retained heap bytes | 159395164 | 155661160 |
+| Mounted previews max | 1487 | 9 |
+| Recovery count | 6 | 5 |
+| Recovery logical characters | 847095264 | 705912720 |
+| Max recovery acknowledgement ms | 4118.9 | 22.4 |
+| Versions written | 2 | 2 |
+| Native writes | 1 | 1134 |
+| Largest native write bytes | 142141582 | 262144 |
+| Native write ms | 1313.1 | 2616.2 |
+| Saved bytes | 142141582 | 142147470 |
+
+Fork p95 input-to-model round trip was 15.98x faster, sampled
+workload RSS 36.45% lower, end-to-end save 55.23% faster, and
+mounted previews 99.39% fewer. Upstream had lower edit-end heap growth
+and faster native write phase despite a slower overall save. Recovery
+logical payload differs partly because acknowledgement counts differ;
+this is not a physical disk-write or per-checkpoint efficiency claim.
+Recovery acknowledgement timing excludes pre-put serialization.
+The standalone production-default path still writes whole snapshots;
+experimental hosted delta and streaming capabilities remain disabled.
+One sequential pair is not repeatability or attribution to individual
+optimizations. 2760 MiB workload peak does not meet the 1500 MiB target;
+this full editor workload is distinct from the hosted recovery rig.
+
+Before merging, qualify isolated historical builds (B3.4), move the
+comparison to full tier and obtain final review.
+Repeat in reverse order and test actual large files and longer endurance
+as separate checkpoints. No production change or full release claim.
+
+
+### B3.4 — exact historical build inputs
+
+Build both variants from fresh detached checkouts of their full pinned
+SHAs, independently of the current checkout's shell or runtime paths.
+Verify checked-out SHAs and byte-identical pinned slides lockfiles. Reuse
+current installed dependencies only if its lock matches; otherwise run
+bounded npm ci against the historical fork lock in its isolated checkout
+and copy that dependency set to upstream. Fail closed on unequal pinned
+locks, checkout, install or build errors; report explicit failed records.
+Build both before starting the two sequential browser workloads. No
+runtime modifications to either pin. Keep the initial exact-build retry
+in fast CI until actual qualification, then move this long rig to full.
+Historical dependency installation fallback and longer timeout budget
+remain to be exercised if current lock differs. Pin changes must be
+explicit; this is a repeatable historical pair, not a moving upstream test.
+
+
+### B3.5 — detached-build repeat qualified
+
+CI [48984026973](https://github.com/johnloucaides/bento/actions/runs/48984026973),
+head 30eaaccc8dc82fd4cfdbe3d92093e3f39c9494d8: 5 fresh checks,
+zero failures, 6 remaining release checks. Both exact detached builds
+completed the same 30-edit workload; comparison took 103.1 s.
+
+| Metric | Upstream | Fork |
+| --- | ---: | ---: |
+| Boot ms | 4334.8 | 1929.4 |
+| p95 edit ms | 1671.2 | 94.0 |
+| Undo ms | 3076.6 | 370.2 |
+| Redo ms | 3001.4 | 321.6 |
+| Save round-trip ms | 4503.5 | 1951.3 |
+| Workload peak MiB | 4474 | 2644 |
+| Maximum pre-GC sampled heap bytes | 1156430976 | 571749188 |
+| Edit-end retained growth bytes | 1508628 | 9006768 |
+| Mounted previews | 1487 | 9 |
+| Recovery count | 5 | 4 |
+| Recovery logical characters | 705912720 | 564730176 |
+| Max recovery acknowledgement ms | 546 | 21.7 |
+| Native write ms | 1146.4 | 1382.1 |
+| Largest native write bytes | 142141582 | 262144 |
+
+Both saved all assets exactly. Repeat corroborates direction of editor
+latency and peak RSS benefits, not stable absolute timings or attribution.
+Historical npm ci fallback was not separately exercised. Move rig to full
+tier, obtain final CI and review before merge. Next per-operation RSS
+profiling should separate boot, edit, recovery wait, undo/redo, and save
+windows; overlapping background operations preclude exact attribution.
