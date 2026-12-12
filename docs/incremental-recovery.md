@@ -1877,3 +1877,44 @@ including non-ASCII/escaped data, and an actual large on-disk file
 rather than only a tiny shell. No production capability activation,
 legacy compatibility, historical-origin/trusted-export closure,
 full release or 1000-edit endurance qualification.
+
+## Phase 9p — matched bounded ASCII write A/B (B2)
+
+Compare the original eager planner with bounded-ascii in the same
+installed Chromium fixture used by #68, in separate child processes
+and profiles. Keep native direct relay decoding, ownership transfer,
+host observation and write coordination, assembled restoration, fixture
+size and metadata edit constant. The initial write exercises all changed
+ASCII assets; the incremental write exercises unchanged asset reuse.
+Record sampled process-tree peak MiB, initial/incremental write times,
+planning and staging times, retained encoded bytes, staged bytes and
+counts, maximum stage bytes, and exact recovery after reopening. Preserve
+the eager/deferred benchmark as a separate full-tier rig.
+
+Run: `BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-bounded-ascii-benchmark.mjs`.
+The new comparison is measurement-only; it does not change production
+capabilities or security policy. Initial PR CI 48980469989 passed (7 fresh checks, zero failures,
+9 remaining release checks; benchmark 18.6 s). A single matched sample is not proof of repeatability; mixed
+escaped/Unicode media, actual large on-disk files, and 1000-edit endurance
+remain separate qualification steps. Do not merge on unverified results.
+
+Matched results (single sampled run, head afabd14):
+
+| Metric | Eager | Bounded ASCII |
+| --- | ---: | ---: |
+| Initial write ms | 5338 | 3580 |
+| Initial planning ms | 1341 | 354 |
+| Initial transfer ms | 3940 | 3200 |
+| Incremental write ms | 559 | 522 |
+| Initial peak MiB | 1725 | 1814 |
+| Incremental peak MiB | 1650 | 1604 |
+| Assembled restore peak MiB | 1928 | 1923 |
+
+Both staged 141000052 initial bytes and 5995513 incremental bytes,
+with 278/143 stages respectively and maximum stage 1048576 bytes.
+Both restored exactly 140996053 bytes. Initial write latency improved
+32.9%, planning 73.6%; initial peak increased 5.2%. Retain the
+experimental bounded-ascii path for latency, not as a demonstrated
+memory win. No phase reached the 1500 MiB target in this run. Move the
+qualified benchmark to full tier per CI runtime guidance. Next B3:
+refresh upstream baseline, including upstream per-value undo changes.

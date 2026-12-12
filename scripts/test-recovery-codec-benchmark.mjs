@@ -21,8 +21,9 @@ const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
 const directDecode = process.env.BENTO_RECOVERY_COMPARE === 'decode'
 const readPairs = process.env.BENTO_RECOVERY_COMPARE === 'pairs'
 const streamRestore = process.env.BENTO_RECOVERY_COMPARE === 'stream'
-const writeEncoding = process.env.BENTO_RECOVERY_COMPARE === 'write-encoding'
-const modes = writeEncoding ? ['eager-write', 'deferred-write'] : streamRestore ? ['assembled', 'streamed'] : readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
+const boundedEncoding = process.env.BENTO_RECOVERY_COMPARE === 'bounded-ascii'
+const writeEncoding = boundedEncoding || process.env.BENTO_RECOVERY_COMPARE === 'write-encoding'
+const modes = boundedEncoding ? ['eager-write', 'bounded-ascii-write'] : writeEncoding ? ['eager-write', 'deferred-write'] : streamRestore ? ['assembled', 'streamed'] : readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
   for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
@@ -157,7 +158,7 @@ try {
       const status = await real.status()
       if (!status.ok) throw Error('status refused: ' + status.reason)
       const planStart = performance.now()
-      const plan = planRecoveryChunks(doc, Date.now(), status.generation, base, mode === 'deferred-write' ? 'deferred' : 'eager')
+      const plan = planRecoveryChunks(doc, Date.now(), status.generation, base, mode === 'deferred-write' ? 'deferred' : mode === 'bounded-ascii-write' ? 'bounded-ascii' : 'eager')
       const planMs = performance.now() - planStart
       if (!plan) throw Error('planner refused fixture')
       // Report logical retained bytes, not guessed heap usage. Neither
