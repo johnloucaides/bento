@@ -1,0 +1,4 @@
+// Standalone test peer, not the Forge dispatcher or production service.
+package main
+import("encoding/binary";"encoding/json";"io";"os";"time")
+func main(){ for {var n uint32;if binary.Read(os.Stdin,binary.BigEndian,&n)!=nil{return};if n==0||n>16*1024*1024{return};b:=make([]byte,n);if _,e:=io.ReadFull(os.Stdin,b);e!=nil{return};var q struct{ID,Method string;Params json.RawMessage};if json.Unmarshal(b,&q)!=nil{return};switch q.Method{case "timeout":time.Sleep(time.Second);return;case "oversize":binary.Write(os.Stdout,binary.BigEndian,uint32(16*1024*1024+1));return;case "exit":return;case "wrong":q.ID="ffffffffffffffffffffffffffffffff"};p,_:=json.Marshal(map[string]any{"id":q.ID,"result":q.Params});h:=make([]byte,4);binary.BigEndian.PutUint32(h,uint32(len(p)));for _,v:=range [][]byte{h[:2],h[2:],p[:1],p[1:]}{if _,e:=os.Stdout.Write(v);e!=nil{return}};if q.Method=="close"{return}}}
