@@ -364,3 +364,35 @@ in fast CI until actual qualification, then move this long rig to full.
 Historical dependency installation fallback and longer timeout budget
 remain to be exercised if current lock differs. Pin changes must be
 explicit; this is a repeatable historical pair, not a moving upstream test.
+
+
+### B3.5 — detached-build repeat qualified
+
+CI [48984026973](https://github.com/johnloucaides/bento/actions/runs/48984026973),
+head 30eaaccc8dc82fd4cfdbe3d92093e3f39c9494d8: 5 fresh checks,
+zero failures, 6 remaining release checks. Both exact detached builds
+completed the same 30-edit workload; comparison took 103.1 s.
+
+| Metric | Upstream | Fork |
+| --- | ---: | ---: |
+| Boot ms | 4334.8 | 1929.4 |
+| p95 edit ms | 1671.2 | 94.0 |
+| Undo ms | 3076.6 | 370.2 |
+| Redo ms | 3001.4 | 321.6 |
+| Save round-trip ms | 4503.5 | 1951.3 |
+| Workload peak MiB | 4474 | 2644 |
+| Maximum pre-GC sampled heap bytes | 1156430976 | 571749188 |
+| Edit-end retained growth bytes | 1508628 | 9006768 |
+| Mounted previews | 1487 | 9 |
+| Recovery count | 5 | 4 |
+| Recovery logical characters | 705912720 | 564730176 |
+| Max recovery acknowledgement ms | 546 | 21.7 |
+| Native write ms | 1146.4 | 1382.1 |
+| Largest native write bytes | 142141582 | 262144 |
+
+Both saved all assets exactly. Repeat corroborates direction of editor
+latency and peak RSS benefits, not stable absolute timings or attribution.
+Historical npm ci fallback was not separately exercised. Move rig to full
+tier, obtain final CI and review before merge. Next per-operation RSS
+profiling should separate boot, edit, recovery wait, undo/redo, and save
+windows; overlapping background operations preclude exact attribution.
