@@ -17,9 +17,10 @@
 
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
-import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, type DocStore, type RecoveryTransport } from './docstore.ts'
+import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, type DocStore, type RecoveryTransport } from './docstore.ts'
 import { planRecoveryChunks, type RecoveryChunkBase } from './recovery-chunks.ts'
 import { transferRecoveryChunks } from './recovery-transfer.ts'
+import { restoreRecoveryStream } from './recovery-restore.ts'
 import { isBodySealed, noteStoreRefusal } from './save.ts'
 
 /**
@@ -399,6 +400,22 @@ export async function getRecovery(docId: string): Promise<Snapshot | null> {
   const ds = docStore()
   const transport = negotiatedRecoveryTransport(ds)
   if (ds && transport) {
+    const reader = negotiatedRecoveryPartReader(ds)
+    if (reader) {
+      // A negotiated streaming attempt cannot silently downgrade to the
+      // assembled path or origin storage, even if capability disappears.
+      const epoch = deltaEpoch
+      const cancelled = () => isBodySealed() || deltaEpoch !== epoch ||
+        docStore() !== ds || !negotiatedRecoveryPartReader(ds)
+      const result = await restoreRecoveryStream(docId, () => transport.status(), reader, cancelled)
+      if (cancelled()) return null
+      if (result.kind === 'refused' && result.reason === 'sealed') {
+        invalidateDelta()
+        await purgeObservedSealOrigin(docId)
+        return null
+      }
+      return result.kind === 'snapshot' ? result.snapshot : null
+    }
     // The opted-in host owns recovery authority. A null, refused, mismatched
     // or unanswered host value must never reopen a stale origin snapshot.
     try {

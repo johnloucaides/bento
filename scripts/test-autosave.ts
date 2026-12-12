@@ -1344,5 +1344,93 @@ console.log('\nnegotiated version-history authorization')
   }
 }
 
+console.log('\nnegotiated streaming autosave authority')
+{
+  const id = 'stream-autosave-fixture', other = 'stream-autosave-other'
+  const doc = { docId: id, title: 'stream fixture', assets: { media: 'A'.repeat(3200001) } }
+  const plan = planRecoveryChunks(doc, 1797033600000, null)!
+  const generation = 'stream-fixture-0001'
+  const pieces = plan.sizes.map((_, i) => plan.fresh.get(i)!)
+  const bytes = new Uint8Array(Buffer.concat(pieces))
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  for (const db of [current, legacy]) {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(['recovery', 'versions'], 'readwrite')
+      for (const docId of [id, other]) {
+        const row = { docId, title: 'origin fixture', at: 1, json: '{}' }
+        t.objectStore('recovery').put(row)
+        t.objectStore('versions').add(row)
+      }
+      t.oncomplete = () => resolve()
+      t.onabort = () => reject(t.error)
+    })
+  }
+  const globals = globalThis as any, previous = globals.__bentoHost
+  const advertise = () => { globals.__bentoHost = { ops: ['store', 'recovery-delta-v1', 'recovery-stream-read-v1'] } }
+  let mode = 'plain', probes = 0, reads = 0, assembled = 0
+  const transport: RecoveryTransport = {
+    status: async () => {
+      probes++
+      if (mode === 'final-seal' && probes === 2) return { ok: false, reason: 'sealed' }
+      if (mode === 'final-change' && probes === 2) return { ok: true, generation: 'replacement-0002', sizes: plan.sizes }
+      if (mode === 'legacy') return { ok: true, generation, sizes: null }
+      return { ok: true, generation, sizes: plan.sizes }
+    },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class StreamHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+    recoveryPartReader() {
+      return { readPart: async (_generation: string, i: number, _size: number) => {
+        reads++
+        if (i === 1) {
+          if (mode === 'unknown') return { ok: false as const, reason: 'recovery file state unknown' }
+          if (mode === 'part-seal') return { ok: false as const, reason: 'sealed' }
+          if (mode === 'capability-loss') globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+          if (mode === 'store-change') resetDocStoreForTest(null)
+          if (mode === 'local-seal') setEncryptionPassword('stream-fixture-only')
+        }
+        return { ok: true as const, bytes: pieces[i] }
+      } }
+    }
+    async get() { assembled++; return bytes }
+  }
+  const host = new StreamHost()
+  const run = async (state: string) => {
+    mode = state; probes = reads = assembled = 0
+    resetDocStoreForTest(host); advertise()
+    try { return await getRecovery(id) }
+    finally { if (state === 'local-seal') setEncryptionPassword(null) }
+  }
+  try {
+    const held = await run('plain')
+    ok(held?.docId === id && JSON.parse(held.json).assets.media === doc.assets.media &&
+      probes === 2 && reads === pieces.length && assembled === 0,
+      'autosave chooses bounded pinned streaming and never assembles whole host value')
+    for (const state of ['unknown', 'capability-loss', 'store-change', 'local-seal', 'final-change', 'legacy']) {
+      ok(await run(state) === null && assembled === 0, 'streaming autosave refuses without downgrade: ' + state)
+    }
+    for (const db of [current, legacy]) {
+      ok((await readAll(db, 'recovery')).some(v => v.docId === id) &&
+        (await readAll(db, 'versions')).some(v => v.docId === id), 'inconclusive streaming result leaves origin rows intact')
+    }
+    ok(await run('final-seal') === null && assembled === 0, 'final host seal suppresses streaming autosave result')
+    for (const db of [current, legacy]) {
+      const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+      ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+        recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+        'final streaming seal purges only matching document origin rows')
+    }
+    ok(await run('part-seal') === null && assembled === 0, 'midstream seal refuses without assembled fallback')
+  } finally {
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+    current.close(); legacy.close()
+  }
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

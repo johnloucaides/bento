@@ -1639,3 +1639,49 @@ and does not interrupt an outstanding request. This is not proof
 of cryptographic storage integrity. No measured RSS reduction,
 production activation, historical-origin enforcement, trusted export,
 full release or endurance closure.
+
+
+## Phase 9j — streaming orchestration qualified
+
+PR #64 merged as b0f5e9e698cbf0db4a4d6b0cc3cd783391f51f3e after
+CI 48929058166: 16 fresh checks, zero failures; unit and installed
+Chromium orchestration regressions red on base, green on head.
+No skipped or waived replay. Unit rig 0.2s, origin rig 2.0s;
+six release checks outstanding.
+
+## Phase 9k — negotiated autosave integration
+
+Select streaming restoration in autosave.getRecovery only when
+both the existing negotiated delta transport and separately
+negotiated streaming reader are present. Preserve the current
+assembled behavior when streaming was not negotiated at entry.
+Once a stream is selected, cancellation checks include the local
+body seal, recovery invalidation epoch, exact store instance and
+continued capability advertisement. Recheck after the orchestrator
+returns before accepting a snapshot or acting on a host seal.
+On explicit host seal, invalidate the delta base and perform existing
+scoped origin cleanup; on other failure return null without purging.
+Never downgrade a selected streaming attempt to an assembled host
+read or shared-origin recovery. Noncanonical legacy manifests are
+refused in this experiment; do not enable the streaming capability
+for production until compatibility is resolved.
+
+Unit rig exercises selection, exact restore, no assembled fallback,
+unknown file, capability loss, store change, local seal, final
+generation change, unsupported manifest, and final/part seal. Verify
+origin rows remain on inconclusive failures and confirmed seal
+purges only the requested document. Actual Chromium regression
+observes page requests from autosave.getRecovery, requires more
+than one readPart and two status probes, no store.get, exact asset.
+The prior assembled transport regression explicitly uses getJSON
+to keep that test independent of streaming selection. CI pending.
+
+Next qualify this integration and add the matched large assembled
+versus streamed benchmark. Keep file observation and coordination
+enabled for both variants and count actual part/status requests;
+report end-to-end autosave retrieval and parse stages, peak RSS
+and exact restore. A selected stream's unsupported legacy manifest
+does not imply the data is lost; it is not offered by this experimental
+reader. Production compatibility policy remains outstanding.
+No measured new RSS reduction, production activation, trusted export,
+historical-origin enforcement, full release or endurance closure.
