@@ -750,6 +750,10 @@ runs:
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-bounded-ascii-benchmark.mjs
 
+    - name: Phase-window RSS sampling accounting
+      shell: bento-step {0}
+      run: node scripts/test-phase-memory.mjs
+
     - name: Incremental canonical recovery envelope decoder
       shell: bento-step {0}
       run: node scripts/test-recovery-envelope.ts

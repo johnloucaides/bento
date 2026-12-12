@@ -617,7 +617,7 @@ function report(c, r) {
       } catch { /* malformed diagnostics never substitute for rig outcome */ }
     }
   }
-  if (r.status === 'ok' && label(s) === 'test-slides-large-deck-browser.mjs' && r.out) {
+  if (r.status === 'ok' && ['test-slides-large-deck-browser.mjs', 'test-slides-phase-memory-browser.mjs'].includes(label(s)) && r.out) {
     const line = r.out.split('\n').find(l => l.startsWith('BENCH metrics '))
     if (line && line.length <= 20000) {
       try {

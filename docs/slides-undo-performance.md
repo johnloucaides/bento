@@ -396,3 +396,35 @@ Historical npm ci fallback was not separately exercised. Move rig to full
 tier, obtain final CI and review before merge. Next per-operation RSS
 profiling should separate boot, edit, recovery wait, undo/redo, and save
 windows; overlapping background operations preclude exact attribution.
+
+
+## B5.2 — operation-window memory profile
+
+CI [48984905117](https://github.com/johnloucaides/bento/actions/runs/48984905117),
+head 65f3883bdbb79f770d48ff964a4f3e2e2872225d: 7 fresh checks,
+1 cached, zero failures, 5 remaining release checks. The 30-edit
+phase-memory browser rig took 29.0 s; promote it to full tier.
+All fixture integrity, undo/redo and saved-media assertions passed.
+
+| Window | Peak MiB | Duration ms | Samples |
+| --- | ---: | ---: | ---: |
+| Boot | 1391 | 3706 | 38 |
+| Editing | 1497 | 3635 | 43 |
+| Recovery wait | 2008 | 9584 | 102 |
+| Heap diagnostics | 1966 | 586 | 11 |
+| Undo/redo | 1596 | 1001 | 12 |
+| Save | 2741 | 3990 | 42 |
+
+No missed samples. The 100 ms workload-window RSS peak was 2741 MiB;
+outer runner's coarser process-tree sample was 2435 MiB, a different
+measurement, not a contradiction. RSS includes shared pages and harness
+processes, and boundary samples are shared across windows. Background
+recovery can overlap editing/save; heap diagnostics include forced GC.
+Final full saved-file verification is excluded from the window peak.
+No allocation causality or repeatable 1500 MiB compliance is established.
+
+Prioritize native save and recovery, not further thumbnail work. Next
+subdivide save around picker, preparation, writable creation, native
+writes and completion; identify concurrent recovery or version writes.
+Retain security, immutable capture, exact bytes and legacy compatibility.
+Then implement a bounded change with matched peak-memory evidence.
