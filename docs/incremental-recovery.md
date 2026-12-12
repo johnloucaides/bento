@@ -1140,3 +1140,25 @@ save paths remain outside enforcement. Next: real Chromium cleanup
 qualification, followed by residual lifecycle review and peak memory
 measurement. Trusted export remains unimplemented; production
 incremental recovery stays disabled.
+
+
+### Phase 8i.13 qualification follow-up
+
+CI 48864347484 at 68bd5250b781b4b153a57a5a80adc068b68a7379
+passed 22 head checks with zero failures. The quick-check budget
+prevented test-autosave.ts regression replay on base (not waived);
+229 release checks remain. Keep PR #54 draft pending qualification
+of the focused test.
+
+Added test-recovery-origin-browser.mjs using the actual autosave
+module, extension transport and Chromium page-origin IndexedDB in
+a disposable local-file profile. It seeds current and legacy scoped
+history and unrelated rows, checks authorized reads, refuses unknown
+disk state without materializing another version or deleting history,
+then replaces the synthetic file with a genuine encrypted envelope.
+Independent addVersion must detect the seal and purge both origin
+databases before any other recovery call. Require unrelated rows to
+survive and the durable host latch to remain after a later plaintext
+observation. Register the focused test in quick CI and full sweep.
+This is not a packaged-editor or frozen-client test; no production
+activation or cross-origin erasure claim. Requalification pending.
