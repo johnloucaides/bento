@@ -711,3 +711,8 @@ runs:
       # Disposable profile, real file writes, deterministic overlap barrier.
       shell: bento-step {0}
       run: node scripts/test-recovery-coordination-browser.mjs
+
+    - name: Negotiated recovery and version authorization in real Chromium origin storage
+      # Independent disposable file origin and installed extension; no historical build.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-origin-browser.mjs
