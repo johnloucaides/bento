@@ -772,3 +772,7 @@ runs:
       run: |
         slides/node_modules/.bin/esbuild scripts/test-slides-brand.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/test-slides-brand.mjs"
         node "$RUNNER_TEMP/test-slides-brand.mjs"
+
+    - name: Matched current upstream and fork large-deck measurement
+      shell: bento-step {0}
+      run: BENTO_BENCH_EDITS=30 node scripts/test-slides-upstream-benchmark.mjs
