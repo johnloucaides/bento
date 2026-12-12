@@ -10,7 +10,8 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { deflateSync } from 'node:zlib'
 import { performance } from 'node:perf_hooks'
-import { sampler } from './lib/job-memory.mjs'
+import { sampler, treeMb } from './lib/job-memory.mjs'
+import { phaseMemory } from './lib/phase-memory.mjs'
 
 const N = 1487, ASSETS = 135, batch = 10
 const edits = Number(process.env.BENTO_BENCH_EDITS ?? 100)
@@ -20,6 +21,7 @@ const file = join(dir, 'benchmark.bento.html')
 // Comparative mode accepts an externally built pinned shell. The original
 // qualification retains all fork-specific performance assertions.
 const compare = process.env.BENTO_BENCH_COMPARE === '1'
+const profile = process.env.BENTO_BENCH_PHASE_MEMORY === '1'
 const shell = readFileSync(compare && process.env.BENTO_BENCH_SHELL
   ? process.env.BENTO_BENCH_SHELL
   : new URL('../slides/dist-single/Bento_Slides.bento.html', import.meta.url), 'utf8')
@@ -104,9 +106,12 @@ const origin = 'http://127.0.0.1:' + server.address().port
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 let browser
 const report = { bodyBytes, mediaChars, slides: N, assets: ASSETS, edits, samples: [], editMs: [], recovery: [], native: null }
-const rss = compare ? sampler(100).watch(process.pid) : null
+const rss = compare && !profile ? sampler(100).watch(process.pid) : null
+const phases = profile ? phaseMemory({ read: () => treeMb([process.pid]).get(process.pid) }) : null
+const mark = name => phases?.mark(name)
 let benchmarkPhase = 'boot'
 try {
+  mark('boot')
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
   const context = await browser.newContext({ viewport: { width: 1440, height: 800 } })
   await context.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
@@ -198,20 +203,25 @@ try {
   const initialX = await page.evaluate(() => window.bento.doc.slides[0].elements[0].x)
   await sample('boot')
   benchmarkPhase = 'edit'
+  mark('edit')
   for (let i = 1; i <= edits; i++) {
     const before = performance.now()
     await page.keyboard.press('ArrowRight')
     await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + i, { timeout: 15000 })
     report.editMs.push(performance.now() - before)
     if (i % batch === 0) {
+      mark('recovery-wait')
       const at = await page.evaluate(() => Date.now())
       await page.waitForFunction(at => window.benchRecovery.some(row => row.store === 'recovery' && row.at >= at - 100),
         at, { timeout: 45000 })
+      mark('heap-sample')
       await sample('edit-' + i)
       assert.equal(errors.length, 0, errors.join('; '))
+      if (i < edits) mark('edit')
     }
   }
   benchmarkPhase = 'undo-redo'
+  mark('undo-redo')
   const undoStart = performance.now()
   await page.evaluate(() => window.bento.undo())
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits - 1)
@@ -221,6 +231,7 @@ try {
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits)
   report.redoMs = performance.now() - redoStart
   benchmarkPhase = 'save'
+  mark('save')
   const saveStart = performance.now()
   await page.keyboard.press('ControlOrMeta+s')
   await page.waitForFunction(() => window.benchWrites.length > 0, undefined, { timeout: 90000 })
@@ -233,7 +244,13 @@ try {
   await sample('saved')
   report.recovery = await page.evaluate(() => window.benchRecovery)
   assert(report.recovery.some(row => row.store === 'recovery' && row.chars > 140_000_000), 'full standalone recovery checkpoint acknowledged')
-  const workloadPeakMiB = rss?.stop()
+  const phasePeaks = phases?.stop()
+  if (profile) {
+    assert.deepEqual(phasePeaks.map(r => r.phase), ['boot', 'edit', 'recovery-wait', 'heap-sample', 'undo-redo', 'save'])
+    assert(phasePeaks.every(r => r.samples > 0 && r.peakMiB > 0 && r.durationMs >= 0))
+    report.phasePeaks = phasePeaks
+  }
+  const workloadPeakMiB = profile ? Math.max(...phasePeaks.map(r => r.peakMiB)) : rss?.stop()
   benchmarkPhase = 'verify'
   if (compare) console.log('BENCH phase verify-start')
   // Verification allocates a complete saved body deliberately, AFTER the heap samples.
@@ -281,6 +298,7 @@ try {
     maxRecoveryAckMs: Math.max(0, ...report.recovery.filter(r => r.store === 'recovery').map(r => r.ackMs)),
     nativeWriteCount: report.native.writes, nativeMaxWriteBytes: report.native.maxBytes,
     nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
+    ...(profile ? { phasePeaks, workloadPeakMiB } : {}),
   }
   if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
     ...metrics, status: 'passed', completedEdits: report.editMs.length,
@@ -294,6 +312,7 @@ try {
     '\n### Bento large-deck benchmark\n\n' + '~~~json\n' + JSON.stringify(report, null, 2) + '\n~~~\n')
   await context.close()
 } catch (err) {
+  if (profile) report.phasePeaks = phases.stop()
   if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
     status: 'failed', phase: benchmarkPhase, completedEdits: report.editMs.length,
     edits, bodyBytes, mediaChars, bootMs: report.bootMs ?? null,
@@ -303,6 +322,7 @@ try {
   console.error('BENCH partial ' + JSON.stringify(report))
   throw err
 } finally {
+  phases?.stop()
   await browser?.close()
   await new Promise(resolve => server.close(resolve))
   rmSync(dir, { recursive: true, force: true })
