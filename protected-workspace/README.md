@@ -361,3 +361,28 @@ BENTO_CHROMIUM_FIXTURE="$tmp/native-fixture" CHROMIUM=/path/to/approved/chromium
 rm -rf "$tmp"
 ```
 Next priority is actual host qualification on a fleet checkout that permits the synthetic extension, then the real protected graphical bundle and trusted production supervisor with verified extension identity, dedicated browser/display mediation and sandbox, native picker and broker session binding. Do not claim installable bento.tdf or expand into further generic abstractions. Existing Forge formal ID/runtime gates and #920 live KAS remain open; no merge/admission.
+
+## Turn 27 — real protected catalog extension build (partial)
+
+Replaced the hand-written synthetic List/Close page in the new qualification build with the actual protected library view, controller, channel and graphical scope. The original minimal fixture remains available independently. Added protected-chromium-port.ts, using a Chrome NativePort with one in-flight request, correlation, 512 KiB request and 1 MiB-minus-4 KiB reply limits, bounded timeout, disconnect/error teardown. The catalog page mounts the real library with fixed synthetic labels and catalog-only scope, and reports normal close only after a matching close receipt. No native create/import UI, actual editor launcher, production extension identity, credentials, general native commands or network endpoint are enabled in this fixture. The host must still independently enforce admission and confinement. The port callback runs in the renderer; its checks are not a security boundary.
+
+The explicit synthetic build uses strict TypeScript (no new runtime dependencies), emits ES modules for the selected catalog dependency graph, rewrites the known extensionless library import (fails on unexpected change), omits two type-only dependency modules, and supplies a local manifest/HTML/CSS. It writes only to a new output directory, never generated standalone artifacts. The extension permission is nativeMessaging only; the manifest has no host permissions or content scripts. This is the real catalog UI, not the full protected graphical entry, editor, inspector, or installable bento.tdf.
+
+Actual local Node 22.16.0 / TypeScript 5.8.3: strict catalog build PASS using exact committed source files reconstructed locally (no type stubs), producing nine files including the actual protected library view. Existing source hashes verified against the repo: library 4c745d9709e663a852dbab5eef1dc6b89ee92e68, view ebe2197e6774d88ab99011cb761ae04556cbae85, inspector 72a6b40c5345b5852618cfa08e9eca2b67a4a127, document 7da7a41e5b2ab216fe0e201cf7c6ed24157828fe, channel cbbbae30e5d7e42f6a5635d653ab3fb80b62823f, scope 8693fd2f3cf563265b0e7fc166cee839d55b8e3d. New verified blobs port db123c386f80afbd3cb7f512501575102ce9ecd8, entry ffc0a5aabd83dbefdb52baeb31708bcc6c4eed44, build 589d44a99697787cde6782806ce7a4d9f3c0cc09, test 00acc5caa8016d2bb87d20adfabfb6f0cfa1c75d, browser runner 7e5c9c7574cd06bd02e62d2fa763d51df7e1eb8b.
+
+Three Node tests PASS, zero fail/skip in the final run. Two fault-injection port tests cover mismatched/oversized/ambiguous replies, timeout, disconnect and concurrent request refusal. The third uses the actual compiled catalog controller and scoped channel and new port adapter through a test stdio port shim into the real Turn 26 Go native fixture subprocess (fixture AES-GCM only). It verifies initial encrypted workspace list, search returning empty, refresh restoring same workspace, unavailable editor launch (fixture has no launcher), close and clean process exit, no trailing output. First run failed because the test expected a denied receipt rather than unavailable/error; corrected the test to expect the actual fail-closed unavailable outcome. No host behavior was weakened. Stdio shim uses little-endian framing on this x86_64 Linux environment; this is not a browser-native port execution. No fresh full Go/SDK qualification this turn.
+
+Executed the committed browser-real-catalog.py runner on local Chromium as unprivileged nobody, sandbox enabled. Python syntax check PASS; actual extension navigation failed with ERR_BLOCKED_BY_CLIENT, consistent with Turn 26 administrator-policy blocker. UI interaction/native browser binding NOT QUALIFIED; no policy bypass. Full editor/inspector build, trusted production supervisor, dedicated compositor, positive namespace isolation, Nix build, live KAS #920 and fleet remain NOT RUN. No direct fleet shell/checkout available in this session.
+
+Reproduce with the Turn 26 synthetic native fixture binary built on an approved host; use the pinned toolchain and a new disposable output directory:
+```sh
+tmp=$(mktemp -d)
+# Build "$tmp/native-fixture" using the Turn 26 command above.
+node protected-workspace/test-fixtures/chromium/build-real-catalog.mjs "$tmp/catalog"
+BENTO_CATALOG_BUILD="$tmp/catalog" BENTO_CHROMIUM_FIXTURE="$tmp/native-fixture" node --test protected-workspace/test-fixtures/chromium/test-real-catalog.mjs
+# Run only as unprivileged user on a host approved for the synthetic extension.
+BENTO_CATALOG_BUILD="$tmp/catalog" BENTO_CHROMIUM_FIXTURE="$tmp/native-fixture" CHROMIUM=/path/to/approved/chromium python3 protected-workspace/test-fixtures/chromium/browser-real-catalog.py
+rm -rf "$tmp"
+```
+
+Next: eligible fleet host to execute real catalog browser and headless isolation gates, full protected editor/inspector bundle and production supervisor, then live KAS. No changes to active Forge configuration, standalone app or release artifacts; no merge/admission.
