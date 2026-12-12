@@ -23,8 +23,10 @@ export interface RecoveryChunkPlan {
   expected: string | null
   parts: Part[]
   sizes: number[]
-  /** Only new chunks, keyed by their destination index. */
+  /** Eager new chunks, keyed by destination index; empty in deferred mode. */
   fresh: ReadonlyMap<number, Uint8Array>
+  /** Immutable captured text slices, encoded one at a time by the transfer. */
+  deferred?: ReadonlyMap<number, string>
   /** Share immutable asset strings, not their encoded byte arrays. */
   accept(generation: string): RecoveryChunkBase
 }
@@ -37,6 +39,7 @@ const encoder = new TextEncoder()
 export function planRecoveryChunks(
   doc: KernelDoc, at: number, expected: string | null,
   base?: RecoveryChunkBase,
+  encoding: 'eager' | 'deferred' = 'eager',
 ): RecoveryChunkPlan | null {
   const { collab: _collab, assets, ...metadata } = doc as KernelDoc & {
     collab?: unknown; assets?: unknown
@@ -52,6 +55,10 @@ export function planRecoveryChunks(
   const parts: Part[] = []
   const sizes: number[] = []
   const fresh = new Map<number, Uint8Array>()
+  const deferred = encoding === 'deferred' ? new Map<number, string>() : undefined
+  // Reuse one bounded scratch buffer to determine exact UTF-8 sizes for
+  // the begin manifest, rather than retain a byte array for every slice.
+  let scratch: Uint8Array | undefined
   const next = new Map<string, AssetBase>()
   let total = 0
   function add(part: Part, size: number, bytes?: Uint8Array): boolean {
@@ -68,9 +75,22 @@ export function planRecoveryChunks(
     for (let i = 0; i < text.length;) {
       let end = Math.min(text.length, i + Math.floor(RECOVERY_CHUNK_BYTES / 3))
       if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--
-      const bytes = encoder.encode(text.slice(i, end))
-      indices.push(parts.length); lengths.push(bytes.length)
-      if (!add({ size: bytes.length }, bytes.length, bytes)) return null
+      const slice = text.slice(i, end)
+      const index = parts.length
+      let size: number
+      if (deferred) {
+        scratch ??= new Uint8Array(RECOVERY_CHUNK_BYTES)
+        const result = encoder.encodeInto(slice, scratch)
+        if (result.read !== slice.length) return null
+        size = result.written
+        if (!add({ size }, size)) return null
+        deferred.set(index, slice)
+      } else {
+        const bytes = encoder.encode(slice)
+        size = bytes.length
+        if (!add({ size }, size, bytes)) return null
+      }
+      indices.push(index); lengths.push(size)
       i = end
     }
     return { indices, sizes: lengths }
@@ -108,6 +128,7 @@ export function planRecoveryChunks(
     }
     if (!append('"}')) return null
   } catch { return null }
-  return { docId, expected, parts, sizes, fresh,
+  scratch = undefined
+  return { docId, expected, parts, sizes, fresh, ...(deferred ? { deferred } : {}),
     accept: generation => ({ docId, generation, assets: next, sizes: [...sizes] }) }
 }

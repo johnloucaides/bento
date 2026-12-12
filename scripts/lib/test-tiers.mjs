@@ -71,7 +71,7 @@ export const ENTRIES = [
   { rig: 'test-recovery-ownership-benchmark.mjs', tier: 'full', why: 'large ownership A/B qualified in CI 48916048062 (22.8 s); retain in release sweep' },
   { rig: 'test-recovery-decode-benchmark.mjs', tier: 'full', why: 'large direct decode A/B qualified in CI 48924322958 (20.4 s); retain in release sweep' },
   { rig: 'test-recovery-read-pair-benchmark.mjs', tier: 'full', why: 'large paired read A/B qualified in CI 48926287840 (22.9 s); retain in release sweep' },
-  { rig: 'test-recovery-stream-benchmark.mjs', tier: 'fast', pin: true, why: 'initial large autosave streaming qualification; move to full tier after evidence' },
+  { rig: 'test-recovery-stream-benchmark.mjs', tier: 'full', why: 'large streaming A/B qualified in CI 48975597250 (20.1 s); retain in release sweep' },
   { rig: 'test-recovery-envelope.ts', tier: 'fast', why: 'bounded canonical envelope decoder, UTF-8 and escape boundary qualification' },
   { rig: 'test-recovery-restore.ts', tier: 'fast', why: 'pinned streaming restore exactness and refusal at async boundaries' },
   { rig: 'test-slides-save-recovery-browser.mjs', tier: 'full', why: 'packaged recovery and selected-version restore took 10.2 s in CI run 48239679553; qualified in PR #34, retain all rows in the release sweep' },

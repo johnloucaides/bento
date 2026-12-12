@@ -321,7 +321,7 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     // Capture at one instant after the probe. Do not await between the
     // recovery plan and a paired full version snapshot.
     const at = Date.now()
-    const plan = planRecoveryChunks(doc, at, status.generation, base)
+    const plan = planRecoveryChunks(doc, at, status.generation, base, 'deferred')
     if (!plan || cancelled()) { invalidateDelta(); return false }
     const snap = version ? { docId, at, title: doc.title, json: contentOnly(doc) } : undefined
     const result = await transferRecoveryChunks(transport, plan, cancelled)
