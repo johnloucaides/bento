@@ -28,7 +28,15 @@ const results = []
 try {
   // The fork provider builds the current checkout. Assert that no runtime
   // source or build input changed relative to the named fork revision.
-  git(root, ['cat-file', '-e', fork + '^{commit}'])
+  // CI may use a shallow PR merge checkout which no longer contains the
+  // pinned historical fork object. Fetch that exact object, never a moving
+  // branch or an approximate baseline, then retain the runtime diff guard.
+  try { git(root, ['cat-file', '-e', fork + '^{commit}']) }
+  catch {
+    console.log('BENCH fetching missing pinned fork commit ' + fork)
+    git(root, ['fetch', '--no-tags', '--depth=1', 'origin', fork])
+    git(root, ['cat-file', '-e', fork + '^{commit}'])
+  }
   const changed = git(root, ['diff', '--name-only', fork, 'HEAD']).split('\n').filter(Boolean)
   const allowed = new Set([
     'scripts/test-slides-large-deck-browser.mjs', 'scripts/test-slides-upstream-benchmark.mjs',
