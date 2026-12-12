@@ -1823,3 +1823,57 @@ without weakening synchronous capture, wire compatibility or seal
 checks. Keep production incremental recovery and streaming disabled.
 Legacy compatibility, security lifecycle, full release qualification
 and 1000-edit endurance remain open.
+
+
+## Phase 9n — qualified eager/deferred benchmark
+
+PR #68 merged as e6c23c67920e211b77443320805ef93e661b6578 after
+CI 48977475917: seven fresh checks, zero failures, 22.3s; eight
+release checks outstanding. Measurement-only change; behavioral
+regression already qualified in #67.
+
+| Metric | Eager | Deferred |
+| --- | ---: | ---: |
+| Initial write peak MiB | 1777 | 2204 |
+| Incremental write peak MiB | 1445 | 2263 |
+| Assembled restore peak MiB | 1924 | 1923 |
+| Initial write ms | 4760 | 5043 |
+| Incremental write ms | 680 | 667 |
+| Initial planning ms | 756 | 538 |
+| Initial transfer ms | 3978 | 4478 |
+
+Both restored exactly 140996053 bytes and sent identical initial
+and incremental byte counts. Deferred mode retains 141000052
+escaped UTF-16 code units in the initial plan rather than encoded
+arrays. Single matched sampled run does not isolate causality,
+but materially worse write peaks warrant removing deferred mode
+from experimental autosave selection. Retain reference mode
+and full-tier benchmark for reproducibility.
+
+## Phase 9o — bounded ASCII encoding
+
+Restore eager encoded-chunk ownership for experimental checkpoints.
+For changed printable ASCII asset values with no quote, backslash,
+control or non-ASCII characters, encode bounded slices of the original
+immutable string directly into final chunk buffers, adding the four
+escaped quote bytes at their virtual positions. Preserve exactly
+the original chunk boundaries, lengths, ref ordering and wire format.
+No whole asset double-stringify in this fast path. General strings
+keep the original eager escape path, including Unicode/lone surrogates.
+The eager and deferred reference modes remain available; only the
+experimental checkpoint selects bounded-ascii. Tests prove skipped
+whole-media stringification, byte/manifest equivalence at boundary
+lengths (including split closing escaped quotes), empty strings,
+punctuation, Unicode fallback and generation-bound reuse across modes.
+Existing installed Chromium autosave rig exercises actual checkpoints.
+CI pending. No measured RSS or latency savings yet.
+
+Next qualify and compare original eager vs bounded ASCII planner
+and transfer on the same large fixture. The incremental eager result
+1445 MiB in one run is below target but not yet repeatability or
+endurance evidence; initial write and streamed restore remain above
+1500 MiB. Continue qualification with realistic asset distributions,
+including non-ASCII/escaped data, and an actual large on-disk file
+rather than only a tiny shell. No production capability activation,
+legacy compatibility, historical-origin/trusted-export closure,
+full release or 1000-edit endurance qualification.
