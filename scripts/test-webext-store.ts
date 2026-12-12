@@ -625,5 +625,69 @@ console.log('\n— stable durable recovery denial epoch')
     'another path upgrade does not alter first denial epoch')
 }
 
+console.log('\n— relay native codec and compatibility fallback')
+{
+  // Run the actual relay in fresh worlds, with and without typed-array
+  // native base64 support. Count JS binary-string bytes at the old codec
+  // boundary, not native allocations or process RSS.
+  const source = readFileSync(join(SRC, 'src/relay.js'), 'utf8')
+  class LegacyBytes extends Uint8Array {
+    // Hide the inherited native methods without altering the process globals.
+  }
+  Object.defineProperty(LegacyBytes.prototype, 'toBase64', { value: undefined })
+  Object.defineProperty(LegacyBytes, 'fromBase64', { value: undefined })
+  const make = (Bytes: typeof Uint8Array) => {
+    let encoded = 0, decoded = 0
+    const win = { addEventListener() {}, postMessage() {} }
+    const ctx = createContext({
+      window: win, chrome: { runtime: { sendMessage: async () => ({}) } }, Uint8Array: Bytes, String, console,
+      btoa: (s: string) => { encoded += s.length; return btoa(s) },
+      atob: (s: string) => { const value = atob(s); decoded += value.length; return value },
+    })
+    runInContext(source, ctx)
+    return {
+      encode: runInContext('toB64', ctx) as (u8: Uint8Array) => string,
+      decode: runInContext('fromB64', ctx) as (b64: string) => Uint8Array,
+      counts: () => ({ encoded, decoded }),
+    }
+  }
+  const fallback = make(LegacyBytes)
+  // Deterministic feature-present branch even when CI's Node lacks the
+  // browser APIs. The Buffer-backed stand-ins test dispatch, not native
+  // allocation behavior; the installed Chromium benchmark tests real APIs.
+  class FeatureBytes extends Uint8Array {}
+  Object.defineProperty(FeatureBytes.prototype, 'toBase64', {
+    value: function(this: Uint8Array) { return Buffer.from(this).toString('base64') },
+  })
+  Object.defineProperty(FeatureBytes, 'fromBase64', {
+    value: (s: string) => new FeatureBytes(Buffer.from(s, 'base64')),
+  })
+  const native = make(FeatureBytes)
+  const bytes = new Uint8Array(st.CHUNK + 7)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 17) & 255
+  const sample = bytes.subarray(3, 3 + st.CHUNK)
+  const expected = Buffer.from(sample).toString('base64')
+  const oldEncoded = fallback.encode(new LegacyBytes(bytes).subarray(3, 3 + st.CHUNK))
+  const oldDecoded = fallback.decode(oldEncoded)
+  ok(oldEncoded === expected && Buffer.from(oldDecoded).equals(Buffer.from(sample)),
+    'older-browser fallback preserves exact standard base64 and nonzero byte offset')
+  ok(fallback.counts().encoded === st.CHUNK && fallback.counts().decoded === st.CHUNK,
+    'compatibility fallback retains original binary-string conversion')
+  {
+    const encoded = native.encode(new FeatureBytes(bytes).subarray(3, 3 + st.CHUNK)), decoded = native.decode(encoded)
+    ok(encoded === expected && Buffer.from(decoded).equals(Buffer.from(sample)),
+      'native codec preserves full chunk wire bytes and nonzero byte offset')
+    ok(native.counts().encoded === 0 && native.counts().decoded === 0,
+      'feature-present codec dispatch bypasses both old binary-string conversions for a 3 MiB chunk')
+    for (const values of [[], [0], [0, 255], [0, 1, 255], [255, 250, 1, 2]]) {
+      const plain = FeatureBytes.from(values), legacy = new LegacyBytes(plain)
+      ok(native.encode(plain) === fallback.encode(legacy) &&
+        Buffer.from(native.decode(native.encode(plain))).equals(Buffer.from(plain)),
+        'native codec retains canonical padding for ' + values.length + ' bytes')
+    }
+    console.log('RELAY CODEC ' + JSON.stringify({ bytes: sample.length, native: native.counts(), fallback: fallback.counts() }))
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)

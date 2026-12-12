@@ -634,6 +634,24 @@ function report(c, r) {
       } catch { /* diagnostics never substitute for a passing rig */ }
     }
   }
+  if (r.status === 'ok' && label(s) === 'test-recovery-codec-benchmark.mjs' && r.out) {
+    const prefix = 'RELAY CODEC BENCH '
+    for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
+      if (line.length > 4096) continue
+      try {
+        const raw = JSON.parse(line.slice(prefix.length))
+        if (!['fallback', 'native'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
+        const pick = value => ({ ms: value?.ms, peakMiB: value?.peakMiB })
+        const initial = { ...pick(raw.initial), sent: raw.initial?.result?.sent, size: raw.initial?.result?.size }
+        const incremental = { ...pick(raw.incremental), sent: raw.incremental?.result?.sent, size: raw.incremental?.result?.size }
+        const restored = { ...pick(raw.restored), bytes: raw.restored?.result?.bytes }
+        if ([...Object.values(initial), ...Object.values(incremental), ...Object.values(restored)].every(n => Number.isFinite(n) && n >= 0) &&
+            raw.restored?.result?.exact === true) {
+          console.log(prefix + JSON.stringify({ mode: raw.mode, large: raw.large, initial, incremental, restored }))
+        }
+      } catch { /* diagnostic is not a substitute for the passing rig */ }
+    }
+  }
   if (r.status === 'FAIL' && r.out) {
     if (ON_CI) console.log(`::group::${s.id} output (its failing lines, then its last 25)`)
     console.log(failText(r.out))

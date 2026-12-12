@@ -1162,3 +1162,72 @@ survive and the durable host latch to remain after a later plaintext
 observation. Register the focused test in quick CI and full sweep.
 This is not a packaged-editor or frozen-client test; no production
 activation or cross-origin erasure claim. Requalification pending.
+
+
+## Phase 8i.14 — qualification closure and return to transport memory
+
+PR #54 merged as 94cacb61db0e72ce82497481abd1ba848bd4cb22 after CI
+48902820543 (five fresh and 19 cached passes, zero failures; one
+browser and seven autosave regression rows red on base, none waived
+or not run). Real installed Chromium origin rig took 4.7s. Current
+client cooperative origin recovery/version authorization is qualified.
+
+Residual security lifecycle remains open: trusted fresh-document
+export requires a host-owned decryption/authorization flow and true
+exclusive destination creation; no latch deletion or ordinary Save As
+substitute. Frozen shells can still write their own browser-origin
+storage; other origins, native saves, prefix classification coverage,
+external filesystem races and alias handling remain outside the proven
+boundary. Do not treat the current experimental system as complete
+enforcement. Keep production delta advertisement disabled. Full release
+sweep and large endurance qualification remain outstanding. Resume
+performance improvements independently of those activation gates.
+
+### Phase 9a — relay native base64 conversion
+
+The installed extension 141 MB synthetic fixture previously reached
+2411 MiB process-tree peak, above the 1500 MiB target. The old relay
+codec converts typed arrays to intermediate binary strings before btoa,
+and decodes atob strings into a new typed array. Use feature-detected
+native Uint8Array.toBase64/fromBase64 in the isolated relay instead.
+The standard padded base64 representation, 3 MiB chunk limit, message
+schema, persisted values, refusal policy and older-browser fallback
+are unchanged. No capability or security decision is moved into relay.
+
+Regression compares exact full-chunk bytes including nonzero buffer
+offset, empty and padded small values, and explicitly disabled native
+support. Counters require zero old btoa/atob binary-string characters
+in the native 3 MiB round trip instead of two 3 MiB intermediates;
+this is logical JS conversion work, not measured native memory or RSS.
+CI pending. Next qualify and measure the actual installed-extension
+141 MB fixture with comparable old/new runs; isolate restore and
+transfer peaks before choosing the next allocation reduction.
+
+
+### Phase 9a qualification follow-up
+
+CI 48903240487 at dad7be4db3de0d6183f4167d300cf095b37f7a52
+passed 17 head checks but failed the red-on-base gate: the codec
+test's native-feature condition did not distinguish the old relay
+in the CI runtime. No waiver. Use a deterministic Buffer-backed
+typed-array feature stand-in in the Node VM rig to verify dispatch
+and exact wire bytes on every runtime; this is not evidence of native
+allocation behavior.
+
+Add test-recovery-codec-benchmark.mjs for real native Chromium
+qualification and matched large-fixture performance measurement.
+Run separate child processes and fresh browser profiles; disable
+the native typed-array methods only in the disposable fallback
+relay, and make old btoa/atob calls fail in the native fixture.
+Both variants must commit an initial and incremental checkpoint
+and restore the exact document in a newly opened page. Report
+initial capture/transfer, incremental capture/transfer and restore
+elapsed time and independently sampled process-tree RSS peaks
+(100 ms sampler; includes child/browser processes, not unique
+physical memory, and may miss short-lived peaks). Neither variant
+changes production settings or the recovery wire format.
+Register the 141 MB A/B run for initial quick-CI qualification,
+then move the slow comparison to the full tier after evidence is
+collected. The check reporter exposes bounded validated metrics.
+Do not claim a memory improvement until actual measurements.
+Exact-head requalification pending.

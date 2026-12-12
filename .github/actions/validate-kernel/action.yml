@@ -716,3 +716,8 @@ runs:
       # Independent disposable file origin and installed extension; no historical build.
       shell: bento-step {0}
       run: node scripts/test-recovery-origin-browser.mjs
+
+    - name: Compare native and fallback relay codecs on large recovery fixture
+      # Initial qualification; separate disposable browser profiles and sampled RSS.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-codec-benchmark.mjs

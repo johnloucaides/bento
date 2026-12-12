@@ -105,11 +105,15 @@ chrome.runtime.sendMessage({ op: 'hello' }).catch(() => {
 const STORE_CHUNK = 3 * 1024 * 1024
 const STORE_MAX = 64 * 1024 * 1024
 const toB64 = (u8) => {
+  // Native typed-array codec avoids the full intermediate binary string.
+  // Keep standard padded base64 and the existing fallback on older browsers.
+  if (typeof u8.toBase64 === 'function') return u8.toBase64()
   let s = ''
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
   return btoa(s)
 }
 const fromB64 = (b64) => {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64)
   const s = atob(b64)
   const u8 = new Uint8Array(s.length)
   for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i)
