@@ -1685,3 +1685,47 @@ does not imply the data is lost; it is not offered by this experimental
 reader. Production compatibility policy remains outstanding.
 No measured new RSS reduction, production activation, trusted export,
 historical-origin enforcement, full release or endurance closure.
+
+
+## Phase 9k — autosave integration qualified
+
+PR #65 merged as 4d8ad0025e62591fa3f6f62bb8de6a987866a338 after
+CI 48930430173: 50 fresh checks, zero failures; eleven unit and one
+installed Chromium regression rows red on base, green on head, no
+waived or skipped replay. Autosave rig 7.5s, origin rig 3.0s;
+202 release checks outstanding. No production activation.
+
+## Phase 9l — matched large autosave streaming benchmark
+
+Compare assembled and streamed autosave.getRecovery in fresh
+Chromium processes/profiles using the same 141 MB synthetic deck,
+native direct decoder, response ownership transfer, current worker,
+file observation and host write coordination. Only the streamed
+variant enables the host flag and advertises the separate stream
+capability; both leave optional paired reads disabled. Use the
+existing planner and committed initial/incremental fixtures.
+Measure the entire restore including exact document and asset
+validation, page-side autosave retrieval time (including envelope
+decode and status probes) and inner JSON parse time. Do not report
+separate decode/outer parse times as zero; they are included in
+autosave time. Count actual page protocol request types and
+successful response byte lengths, retaining only metadata and
+counters, not additional body copies. Require both modes to
+restore exactly the committed wire byte count, identity, title,
+every asset and slide. Require assembled mode one full-buffer
+response and one status probe, streamed mode multiple bounded
+responses <= 3 MiB, two status probes and no store.get. Earlier
+benchmarks retain their codec/batching controls. Register the
+initial large run in affected CI then move to full tier.
+
+CI and measurements pending. Per-part observation and additional
+page messages can increase latency; sampled process-tree RSS
+includes validation and is not unique physical memory. Both
+variants use their actual authorization paths, which are not
+identical: streaming checks generation and independent file
+state per part and final status. No production changes in this
+slice. Next compare peak memory against 1500 MiB, assess latency,
+and identify whether streaming still retains large intermediate
+strings or whether the write side dominates. Continue legacy
+compatibility, lifecycle and 1000-edit endurance qualification.
+Production incremental recovery remains disabled.

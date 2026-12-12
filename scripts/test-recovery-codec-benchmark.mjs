@@ -20,7 +20,8 @@ const mode = process.env.BENTO_CODEC_MODE
 const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
 const directDecode = process.env.BENTO_RECOVERY_COMPARE === 'decode'
 const readPairs = process.env.BENTO_RECOVERY_COMPARE === 'pairs'
-const modes = readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
+const streamRestore = process.env.BENTO_RECOVERY_COMPARE === 'stream'
+const modes = streamRestore ? ['assembled', 'streamed'] : readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
   for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
@@ -63,7 +64,7 @@ try {
     : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
   // Hold the previously qualified comparisons at their original allocating
   // decode path. Only the new direct variant enables setFromBase64.
-  const decodePrefix = mode === 'direct' || readPairs
+  const decodePrefix = mode === 'direct' || readPairs || streamRestore
     ? "if (typeof Uint8Array.prototype.setFromBase64 !== 'function') throw Error('direct relay decoder unavailable'); Uint8Array.fromBase64 = () => { throw Error('allocating decoder called in direct fixture') };\n"
     : "Object.defineProperty(Uint8Array.prototype, 'setFromBase64', { value: undefined });\n"
   // Count actual worker messages and decoded chunks in the isolated relay
@@ -90,14 +91,21 @@ try {
       "window.postMessage(response, '*')")
   }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
-    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,' + (mode === 'paired' ? '\n      experimentalReadBatch: true,' : ''))
-  patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
+    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,' + (mode === 'paired' ? '\n      experimentalReadBatch: true,' : '') +
+    (streamRestore ? '\n      experimentalHostWriteCoordination: true,' : '') +
+    (mode === 'streamed' ? '\n      experimentalStreamRead: true,' : ''))
+  patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", (mode === 'streamed' ? "'saveas', 'store', 'recovery-delta-v1', 'recovery-stream-read-v1']" : "'saveas', 'store', 'recovery-delta-v1']"))
   const entry = join(work, 'entry.ts'), bundle = join(work, 'bundle.js')
   writeFileSync(entry, [
     'import { docStore, negotiatedRecoveryTransport } from ' + JSON.stringify(join(root, 'kernel/src/docstore.ts')),
     'import { planRecoveryChunks } from ' + JSON.stringify(join(root, 'kernel/src/recovery-chunks.ts')),
     'import { transferRecoveryChunks } from ' + JSON.stringify(join(root, 'kernel/src/recovery-transfer.ts')),
-    'globalThis.rig = { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks }',
+    ...(streamRestore ? [
+      'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
+      'import { getRecovery } from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
+      'configureApp({appId:"bento-slides",appName:"bento/slides",manifestUrl:"https://example.invalid/m.json"})',
+    ] : []),
+    'globalThis.rig = { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks' + (streamRestore ? ', getRecovery' : '') + ' }',
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + bundle])
   ctx = await pw.chromium.launchPersistentContext(join(work, 'profile'), {
@@ -169,7 +177,7 @@ try {
   assert(incremental.result.sent < initial.result.sent * 0.2)
   await p.close()
   p = await open(file)
-  const restored = await phase(() => p.evaluate(async ({ large, readPairs }) => {
+  const restored = await phase(() => p.evaluate(async ({ large, readPairs, streamRestore }) => {
     let counts
     if (readPairs) counts = new Promise(resolve => {
       const listener = ev => {
@@ -181,22 +189,58 @@ try {
       setTimeout(() => { window.removeEventListener('message', listener); resolve(null) }, 20000)
     })
     const start = performance.now()
-    const bytes = await globalThis.rig.docStore().get('recovery')
-    const got = performance.now()
-    const text = new TextDecoder().decode(bytes)
-    const decoded = performance.now()
-    const snapshot = JSON.parse(text)
-    const outer = performance.now()
+    let snapshot, byteCount, timings, streamCounts
+    if (streamRestore) {
+      // Observe the real page protocol, counting only metadata and byte
+      // lengths. Do not retain the response buffers or instrument parsing.
+      const outstanding = new Map()
+      streamCounts = { status: 0, parts: 0, assembled: 0, responses: 0, bytes: 0, maxResponseBytes: 0 }
+      const listener = ev => {
+        const d = ev.data
+        if (ev.source !== window || !d?.__bento_tray__) return
+        if (d.dir === 'req') {
+          if (d.op === 'store.recovery.status') streamCounts.status++
+          else if (d.op === 'store.recovery.readPart' || d.op === 'store.get') {
+            if (d.op === 'store.get') streamCounts.assembled++
+            else streamCounts.parts++
+            outstanding.set(d.id, d.op)
+          }
+        } else if (d.dir === 'res' && outstanding.delete(d.id)) {
+          const bytes = d.result?.bytes
+          if (d.result?.ok && bytes instanceof Uint8Array) {
+            streamCounts.responses++
+            streamCounts.bytes += bytes.byteLength
+            streamCounts.maxResponseBytes = Math.max(streamCounts.maxResponseBytes, bytes.byteLength)
+          }
+        }
+      }
+      window.addEventListener('message', listener)
+      try { snapshot = await globalThis.rig.getRecovery('codec-fixture') }
+      finally { window.removeEventListener('message', listener) }
+      if (!snapshot || outstanding.size) throw Error('autosave restore refused or incomplete responses')
+      byteCount = streamCounts.bytes
+      timings = { autosaveMs: performance.now() - start }
+    } else {
+      const bytes = await globalThis.rig.docStore().get('recovery')
+      const got = performance.now()
+      const text = new TextDecoder().decode(bytes)
+      const decoded = performance.now()
+      snapshot = JSON.parse(text)
+      const outer = performance.now()
+      byteCount = bytes.length
+      timings = { getMs: got - start, decodeMs: decoded - got, outerParseMs: outer - decoded }
+    }
+    const parseStart = performance.now()
     const doc = JSON.parse(snapshot.json)
-    const inner = performance.now()
+    timings.innerParseMs = performance.now() - parseStart
     const count = large ? 135 : 4
-    return { bytes: bytes.length, ...(readPairs ? { readCounts: await counts } : {}), timings: { getMs: got - start, decodeMs: decoded - got,
-      outerParseMs: outer - decoded, innerParseMs: inner - outer }, exact: doc.title === 'edited' &&
+    return { bytes: byteCount, ...(readPairs ? { readCounts: await counts } : {}),
+      ...(streamRestore ? { streamCounts } : {}), timings, exact: snapshot.docId === 'codec-fixture' && doc.docId === 'codec-fixture' && doc.title === 'edited' &&
       Object.keys(doc.assets).length === count &&
       Array.from({ length: count }, (_, i) => doc.assets['media-' + i] === 'A'.repeat(999988) + String(i).padStart(12, '0')).every(Boolean) &&
       doc.slides.length === (large ? 1487 : 20) &&
       doc.slides.every((s, i) => s.id === 's' + i && s.notes === (i === 0 ? 'new' : 'N'.repeat(large ? 4000 : 100))) }
-  }, { large, readPairs }))
+  }, { large, readPairs, streamRestore }))
   assert(restored.result.exact)
   assert.equal(restored.result.bytes, incremental.result.size)
   if (readPairs) {
@@ -205,6 +249,17 @@ try {
     assert.equal(c.chunks, mode === 'paired' ? c.messages + c.pairs : c.messages)
     assert.equal(c.messages, mode === 'paired' ? Math.ceil(c.chunks / 2) : c.chunks)
     assert.equal(c.pairs, mode === 'paired' ? Math.floor(c.chunks / 2) : 0)
+  }
+  if (streamRestore) {
+    const c = restored.result.streamCounts
+    assert(c && c.bytes === restored.result.bytes)
+    if (mode === 'streamed') {
+      assert(c.parts > 1 && c.assembled === 0 && c.responses === c.parts && c.status === 2)
+      assert(c.maxResponseBytes <= 3 * 1024 * 1024)
+    } else {
+      assert(c.parts === 0 && c.assembled === 1 && c.responses === 1 && c.status === 1)
+      assert.equal(c.maxResponseBytes, c.bytes)
+    }
   }
   console.log('RELAY CODEC BENCH ' + JSON.stringify({ mode, large, initial, incremental, restored }))
   await p.close()
