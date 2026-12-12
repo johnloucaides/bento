@@ -617,6 +617,11 @@ function report(c, r) {
       } catch { /* malformed diagnostics never substitute for rig outcome */ }
     }
   }
+  if (r.status === 'ok' && label(s) === 'test-slides-save-schedule-benchmark.mjs' && r.out) {
+    for (const line of r.out.split('\n').filter(l => l.startsWith('SAVE SCHEDULE BENCH ')).slice(0, 2)) {
+      if (line.length <= 20000) console.log(line)
+    }
+  }
   if (r.status === 'ok' && ['test-slides-large-deck-browser.mjs', 'test-slides-phase-memory-browser.mjs', 'test-slides-save-memory-browser.mjs'].includes(label(s)) && r.out) {
     const line = r.out.split('\n').find(l => l.startsWith('BENCH metrics '))
     if (line && line.length <= 20000) {
