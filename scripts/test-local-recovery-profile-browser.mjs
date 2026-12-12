@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { phaseMemory } from './lib/phase-memory.mjs'
 import { treeMb } from './lib/job-memory.mjs'
 
+const mode = process.env.BENTO_LOCAL_CAPTURE_MODE ?? 'legacy'
+assert(['legacy', 'bounded'].includes(mode))
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dir = mkdtempSync(join(tmpdir(), 'local-recovery-profile-'))
 let bundle
@@ -19,7 +21,10 @@ try {
     'import * as recovery from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
     'configureApp({appId:"local-recovery-profile",appName:"Profile",manifestUrl:"https://local-recovery.test/manifest"})',
-    'globalThis.rig = recovery',
+    ...(mode === 'bounded' ? [
+      'import { boundedLocalRecoveryJSON } from ' + JSON.stringify(join(root, 'kernel/src/recovery-local-json.ts')),
+      'globalThis.rig = { ...recovery, boundedLocalRecoveryJSON }',
+    ] : ['globalThis.rig = recovery']),
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + out])
   bundle = readFileSync(out, 'utf8')
@@ -47,7 +52,7 @@ try {
     phases.mark(name)
   })
   await page.goto('https://local-recovery.test/deck')
-  const stats = await page.evaluate(async () => {
+  const stats = await page.evaluate(async mode => {
     const mark = name => console.log('LOCAL RECOVERY PHASE ' + name)
     mark('fixture')
     const doc = { docId: 'local-profile', title: 'Edited', format: 'bento/slides',
@@ -59,14 +64,19 @@ try {
     const stringify = JSON.stringify, proto = IDBObjectStore.prototype
     const put = proto.put, add = proto.add
     const rows = [], acknowledgements = []
-    let captureMs = 0, captures = 0, chars = 0
+    let captureMs = 0, captures = 0, chars = 0, candidateActive = false
     JSON.stringify = function(value, ...args) {
       const target = value?.docId === doc.docId && value?.assets && !Object.hasOwn(value, 'collab')
-      if (!target) return stringify.call(this, value, ...args)
+      if (!target || candidateActive) return stringify.call(this, value, ...args)
       captures++
       mark('capture')
       const start = performance.now()
-      const result = stringify.call(this, value, ...args)
+      let result
+      candidateActive = true
+      try {
+        result = mode === 'bounded' ? globalThis.rig.boundedLocalRecoveryJSON(value) : stringify.call(this, value, ...args)
+        if (typeof result !== 'string') throw Error('candidate unexpectedly refused canonical fixture')
+      } finally { candidateActive = false }
       captureMs += performance.now() - start
       chars = result.length
       return result
@@ -107,8 +117,8 @@ try {
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('transaction observer timeout')), 10000) }),
       ])
     } finally { clearTimeout(timer); JSON.stringify = stringify; proto.put = put; proto.add = add }
-    return { stored, captures, captureMs, chars, rows }
-  })
+    return { mode, stored, captures, captureMs, chars, rows }
+  }, mode)
   // Let queued console events reach the host before stopping the sampler.
   await page.evaluate(() => null)
   const phasePeaks = phases.stop()
@@ -128,7 +138,12 @@ try {
     const version = summaries.length === 1 ? await readVersion(id, summaries[0].id) : null
     if (!recovery || !version || recovery.json !== version.json) return false
     const doc = JSON.parse(recovery.json)
-    return recovery.at === version.at && doc.title === 'Edited' && doc.slides.length === 1487 &&
+    const expected = { docId: 'local-profile', title: 'Edited', format: 'bento/slides',
+      slides: Array.from({ length: 1487 }, (_, i) => ({ id: 's' + i, notes: 'N'.repeat(4000) })),
+      assets: Object.fromEntries(Array.from({ length: 135 }, (_, i) => [
+        'media-' + i, 'data:image/png;base64,' + 'A'.repeat(999967) + String(i).padStart(12, '0'),
+      ])) }
+    return recovery.json === JSON.stringify(expected) && recovery.at === version.at && doc.title === 'Edited' && doc.slides.length === 1487 &&
       doc.slides.every((s, i) => s.id === 's' + i && s.notes === 'N'.repeat(4000)) &&
       !Object.hasOwn(doc, 'collab') && Object.keys(doc.assets).length === 135 &&
       Array.from({ length: 135 }, (_, i) => doc.assets['media-' + i] ===

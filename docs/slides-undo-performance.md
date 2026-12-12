@@ -571,3 +571,45 @@ window peak; avoid claiming allocation causality. Keep short rig fast.
 Next compare a compatible bounded capture candidate and measure any
 benefit through actual legacy IDB writes. Do not switch default without
 matched evidence or change frozen-reader record semantics.
+
+
+## B5.13 — bounded local capture comparison
+
+CI [49011852559](https://github.com/johnloucaides/bento/actions/runs/49011852559),
+head 4a5a3fb63d247d1f37af891d88a10dbe7e2168df. Both fresh Chromium
+arms passed exact legacy string restoration after reload; 140987690
+characters per record, paired recovery/version both acknowledged.
+Overall CI failed only on red-on-base replay of benchmark wrappers
+that attempted to import the candidate absent on base. Parity rig
+already demonstrated the new helper absent on base.
+
+| Metric | Legacy | Bounded |
+| --- | ---: | ---: |
+| Capture ms | 473.7 | 229.0 |
+| Capture peak MiB | 853 | 807 |
+| Recovery put peak MiB | 1106 | 1292 |
+| Version add peak MiB | 1139 | 1320 |
+| Workload peak MiB | 1139 | 1320 |
+| Recovery ack ms | 210.1 | 304.4 |
+| Version ack ms | 243.0 | 213.9 |
+
+Capture latency improved 51.7%, but peak RSS increased 15.9%; reject
+bounded capture as default. Deferred string flattening is a hypothesis,
+not measured allocation attribution. Preserve this prototype as an
+unselected benchmark candidate only; no production import or switch.
+The isolated synthetic fixture is not the packaged editor. A single
+matched pair does not establish a stable absolute peak. Legacy profiling
+must run independently of candidate presence; the comparison now emits
+an explicit missing-candidate red row instead of a bundler crash.
+
+Next: design revision-aware elimination of redundant local recovery
+writes. Preserve an acknowledged recovery before claiming backup, and
+always retain manual version checkpoints; do not skip a write merely
+because a native file was saved. Scope to standalone local IndexedDB,
+leave hosted and sealed paths unchanged. Consider a timed checkpoint
+already pending for the exact current revision when a successful manual
+save schedules its paired checkpoint. Cancel or coalesce only where
+revision/document identity, capture timing, failure recovery, seal
+transitions and independent version acknowledgement are established by
+tests. Avoid storing an additional full JSON string in a persistent
+cache. No production memory gain from this experiment.
