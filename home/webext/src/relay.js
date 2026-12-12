@@ -141,6 +141,20 @@ const ask = (op, payload) => chrome.runtime.sendMessage({ op, payload })
 
 async function storeRequest(op, payload) {
   if (op === 'store.recovery.status') return ask(op, {})
+  if (op === 'store.recovery.readPart') {
+    // Do not accept a page-selected partition, key name or extra fields.
+    if (!payload || Object.keys(payload).some(k => k !== 'generation' && k !== 'i'))
+      return { ok: false, reason: 'bad request' }
+    const r = await ask(op, { generation: payload.generation, i: payload.i })
+    if (!r?.ok) return r
+    if (r.generation !== payload.generation || r.i !== payload.i ||
+        !Number.isInteger(r.size) || r.size < 0 || r.size > STORE_CHUNK ||
+        typeof r.data !== 'string' || r.data.length !== Math.ceil(r.size / 3) * 4)
+      return { ok: false, reason: 'invalid response' }
+    const bytes = new Uint8Array(r.size)
+    if (decodeInto(bytes, 0, r.data) !== r.size) return { ok: false, reason: 'invalid response' }
+    return { ok: true, generation: r.generation, i: r.i, bytes }
+  }
   if (op === 'store.recovery.seal') return ask(op, { sealed: payload?.sealed })
   if (op === 'store.recovery.begin') return ask(op, { expected: payload?.expected, parts: payload?.parts })
   if (op === 'store.recovery.stage') {
@@ -215,7 +229,7 @@ window.addEventListener('message', async (ev) => {
     // The successful get owns a fresh, complete byte buffer. Transfer
     // ownership to the page rather than structured-cloning the entire
     // restored document; nothing in the relay uses it after posting.
-    if (d.op === 'store.get' && result?.ok && result.bytes instanceof Uint8Array) {
+    if ((d.op === 'store.get' || d.op === 'store.recovery.readPart') && result?.ok && result.bytes instanceof Uint8Array) {
       window.postMessage(response, '*', [result.bytes.buffer])
     } else window.postMessage(response, '*')
     return
