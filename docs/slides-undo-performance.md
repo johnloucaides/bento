@@ -268,7 +268,11 @@ to the pinned fork. Workload samples exclude the final full saved
 body verification allocation. Results are one sequential matched
 pair, not repeatability or actual user's hardware qualification.
 
-Initial 30-edit comparison in affected CI, no results yet. Local
+Initial 30-edit comparison in affected CI 48979139517: fork passed,
+upstream timed out after the saved-state sample. Fork p95 edit 165.2 ms,
+workload process-tree peak 2763 MiB, nine mounted previews; upstream
+mounted 1487 previews and completed at least 30 edits, but no complete
+latency, RSS or saved-media verification result was returned. Local
 sandbox cannot resolve github.com; runner checkout/build required.
 Before making a recurring release-tier benchmark, generalize pinned
 fork build selection and timeout for longer runs; repeat in reverse
@@ -276,3 +280,16 @@ order, then compare 100/1000 edits and separate sync/recovery rigs.
 Experimental delta/streaming recovery is disabled in both default
 runs and needs its own explicitly labelled comparison. No runtime
 changes in this measurement slice.
+
+
+### B3.1 — incomplete verification retry
+
+Retain the exact saved-media equality and position checks for both
+variants. Read the live asset map once, add explicit read/parse/asset
+verification phase markers, and raise the bounded 30-edit child limit
+from 70 to 110 seconds (still within the quick check's 180-second step
+limit when the other work fits). Do not claim that a timeout is a
+product failure or that its cause is known. The pin guard explicitly
+permits the independent measurement-only #71 files after main integration;
+no runtime or build-input change is allowed. Retry CI pending. Longer
+endurance runs require separately qualified overall step limits.
