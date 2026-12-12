@@ -10,13 +10,19 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { deflateSync } from 'node:zlib'
 import { performance } from 'node:perf_hooks'
+import { sampler } from './lib/job-memory.mjs'
 
 const N = 1487, ASSETS = 135, batch = 10
 const edits = Number(process.env.BENTO_BENCH_EDITS ?? 100)
 assert(Number.isSafeInteger(edits) && edits >= 10 && edits <= 1000 && edits % batch === 0)
 const dir = mkdtempSync(join(tmpdir(), 'bento-large-deck-'))
 const file = join(dir, 'benchmark.bento.html')
-const shell = readFileSync(new URL('../slides/dist-single/Bento_Slides.bento.html', import.meta.url), 'utf8')
+// Comparative mode accepts an externally built pinned shell. The original
+// qualification retains all fork-specific performance assertions.
+const compare = process.env.BENTO_BENCH_COMPARE === '1'
+const shell = readFileSync(compare && process.env.BENTO_BENCH_SHELL
+  ? process.env.BENTO_BENCH_SHELL
+  : new URL('../slides/dist-single/Bento_Slides.bento.html', import.meta.url), 'utf8')
 // Match actual script opening markup regardless of attribute order, quote
 // style, or whitespace. Do not accidentally match a string in a loader.
 const openings = [...shell.matchAll(/<script\b(?=[^>]*\bid\s*=\s*["']bento-doc["'])(?=[^>]*\btype\s*=\s*["']application\/bento\+json["'])[^>]*>/gi)]
@@ -98,6 +104,8 @@ const origin = 'http://127.0.0.1:' + server.address().port
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 let browser
 const report = { bodyBytes, mediaChars, slides: N, assets: ASSETS, edits, samples: [], editMs: [], recovery: [], native: null }
+const rss = compare ? sampler(100).watch(process.pid) : null
+let benchmarkPhase = 'boot'
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
   const context = await browser.newContext({ viewport: { width: 1440, height: 800 } })
@@ -131,7 +139,10 @@ try {
         const info = { writes: 0, maxBytes: 0, bytes: 0, active: 0, maxActive: 0, start: performance.now() }
         return {
           async write(blob) {
-            info.writes++; info.bytes += blob.size; info.maxBytes = Math.max(info.maxBytes, blob.size)
+            const size = typeof blob === 'string' ? new TextEncoder().encode(blob).byteLength :
+              blob instanceof Blob ? blob.size : ArrayBuffer.isView(blob) || blob instanceof ArrayBuffer ? blob.byteLength : NaN
+            if (!Number.isFinite(size)) throw Error('unsupported benchmark write type')
+            info.writes++; info.bytes += size; info.maxBytes = Math.max(info.maxBytes, size)
             info.active++; info.maxActive = Math.max(info.maxActive, info.active)
             try { await stream.write(blob) } finally { info.active-- }
           },
@@ -158,7 +169,8 @@ try {
       x: window.bento.doc.slides[0].elements[0].x,
     }))
     assert.equal(ui.rows, N, 'all slide rows retained')
-    assert(ui.previews > 0 && ui.previews <= 24, 'bounded mounted previews')
+    assert(ui.previews > 0, 'visible preview is mounted')
+    if (!compare) assert(ui.previews <= 24, 'bounded mounted previews')
     report.samples.push({ label, beforeGcUsedSize: beforeGc.usedSize, ...heap, ...dom, ...ui })
     console.log('BENCH sample ' + JSON.stringify(report.samples.at(-1)))
   }
@@ -182,6 +194,7 @@ try {
   await page.waitForFunction(() => window.bento.selection.includes('text-0'))
   const initialX = await page.evaluate(() => window.bento.doc.slides[0].elements[0].x)
   await sample('boot')
+  benchmarkPhase = 'edit'
   for (let i = 1; i <= edits; i++) {
     const before = performance.now()
     await page.keyboard.press('ArrowRight')
@@ -195,22 +208,30 @@ try {
       assert.equal(errors.length, 0, errors.join('; '))
     }
   }
+  benchmarkPhase = 'undo-redo'
   const undoStart = performance.now()
   await page.evaluate(() => window.bento.undo())
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits - 1)
   report.undoMs = performance.now() - undoStart
+  const redoStart = performance.now()
   await page.evaluate(() => window.bento.redo())
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits)
+  report.redoMs = performance.now() - redoStart
+  benchmarkPhase = 'save'
+  const saveStart = performance.now()
   await page.keyboard.press('ControlOrMeta+s')
   await page.waitForFunction(() => window.benchWrites.length > 0, undefined, { timeout: 90000 })
   await page.waitForFunction(() => !document.querySelector('.ed-dirty.on'), undefined, { timeout: 45000 })
+  report.saveRoundTripMs = performance.now() - saveStart
   report.native = await page.evaluate(() => window.benchWrites[0])
-  assert(report.native.writes > 1 && report.native.maxBytes <= 1024 * 1024 && report.native.maxActive === 1,
+  if (!compare) assert(report.native.writes > 1 && report.native.maxBytes <= 1024 * 1024 && report.native.maxActive === 1,
     'native save uses bounded sequential writes')
   assert(report.native.bytes > 140_000_000, 'full media payload reached native file')
   await sample('saved')
   report.recovery = await page.evaluate(() => window.benchRecovery)
   assert(report.recovery.some(row => row.store === 'recovery' && row.chars > 140_000_000), 'full standalone recovery checkpoint acknowledged')
+  const workloadPeakMiB = rss?.stop()
+  benchmarkPhase = 'verify'
   // Verification allocates a complete saved body deliberately, AFTER the heap samples.
   const saved = await page.evaluate(async () => {
     const f = await window.benchHandle.getFile()
@@ -249,12 +270,24 @@ try {
     nativeWriteCount: report.native.writes, nativeMaxWriteBytes: report.native.maxBytes,
     nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
   }
+  if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
+    ...metrics, status: 'passed', completedEdits: report.editMs.length,
+    editEndHeapBytes: report.samples.find(s => s.label === 'edit-' + edits).usedSize,
+    editHeapGrowthBytes: report.samples.find(s => s.label === 'edit-' + edits).usedSize - report.samples[0].usedSize,
+    redoMs: report.redoMs, saveRoundTripMs: report.saveRoundTripMs, workloadPeakMiB,
+  }))
   console.log('BENCH metrics ' + JSON.stringify(metrics))
   console.log('BENCH result ' + JSON.stringify(report))
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,
     '\n### Bento large-deck benchmark\n\n' + '~~~json\n' + JSON.stringify(report, null, 2) + '\n~~~\n')
   await context.close()
 } catch (err) {
+  if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
+    status: 'failed', phase: benchmarkPhase, completedEdits: report.editMs.length,
+    edits, bodyBytes, mediaChars, bootMs: report.bootMs ?? null,
+    workloadPeakMiB: rss?.stop(), samples: report.samples.map(s => ({ label: s.label, bytes: s.usedSize, previews: s.previews })),
+    error: String(err?.message ?? err).slice(0, 300),
+  }))
   console.error('BENCH partial ' + JSON.stringify(report))
   throw err
 } finally {
