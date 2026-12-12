@@ -721,3 +721,8 @@ runs:
       # Initial qualification; separate disposable browser profiles and sampled RSS.
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-codec-benchmark.mjs
+
+    - name: Compare cloned and transferred large recovery response buffers
+      # Initial matched qualification, same native codec and current worker.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-ownership-benchmark.mjs
