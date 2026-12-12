@@ -813,5 +813,61 @@ console.log('\n— bounded experimental recovery read pairs')
     !(await get()).found, 'sealed partition refuses batched reads and hides its head')
 }
 
+console.log('\n— generation-pinned streaming recovery reads')
+{
+  const mem = memory()
+  const plain = '<script id="bento-doc" type="application/json">{"format":"bento/slides"}</' + 'script>'
+  const encrypted = '<script id="bento-doc" type="application/json">{"format":"bento/enc"}</' + 'script>'
+  let file = plain, probes = 0
+  const d = deps({ ...mem, atomic: async (fn: any) => fn(mem) }, {
+    experimentalRecovery: true, experimentalFileObservation: true,
+    experimentalHostWriteCoordination: true, experimentalStreamRead: true,
+    readRecoveryFile: async () => { probes++; return new Response(file) },
+  })
+  const path = bg.pathFromSender(A)!
+  const parts = ['hello ', 'world!']
+  const seed = await st.beginRecovery(path, { expected: null, parts: parts.map(s => ({ size: s.length })) }, d)
+  if (!seed.ok) throw Error('fixture begin failed')
+  for (let i = 0; i < parts.length; i++)
+    if (!(await st.stageRecovery(path, { tx: seed.tx, i, data: enc(parts[i]) }, d)).ok) throw Error('fixture stage failed')
+  if (!(await st.commitRecovery(path, { tx: seed.tx }, d)).ok) throw Error('fixture commit failed')
+  const op = 'store.recovery.readPart'
+  const request = { generation: seed.tx, i: 0 }
+  const result = await bg.storeOp(op, A, request, d)
+  ok(result.ok && result.generation === seed.tx && result.i === 0 && result.size === parts[0].length &&
+    dec(result.data) === parts[0] && probes > 0, 'streaming read resolves one pinned committed part after independent file observation')
+  const before = probes
+  const second = await bg.storeOp(op, A, { ...request, i: 1 }, d)
+  ok(second.ok && dec(second.data) === parts[1] && probes === before + 1, 'each streamed part independently observes current file state')
+  for (const flag of ['experimentalRecovery', 'experimentalFileObservation', 'experimentalHostWriteCoordination', 'experimentalStreamRead'])
+    ok((await bg.storeOp(op, A, request, { ...d, [flag]: false })).reason === 'unsupported',
+      'streaming read requires ' + flag)
+  ok(!(await bg.storeOp(op, B, request, d)).ok &&
+    !(await bg.storeOp(op, { ...A, frameId: 1 }, request, d)).ok &&
+    !(await bg.storeOp(op, A, { ...request, name: 'memberkey' }, d)).ok &&
+    !(await bg.storeOp(op, A, { ...request, path: bg.pathFromSender(B) }, d)).ok,
+    'streaming reads cannot select another partition, frame or member key')
+  ok(!(await bg.storeOp(op, A, { ...request, i: 2 }, d)).ok &&
+    !(await bg.storeOp(op, A, { ...request, count: 2 }, d)).ok,
+    'streaming read rejects index overflow and extra fields')
+  file = 'unrecognized'
+  const unknown = await bg.storeOp(op, A, request, d)
+  ok(!unknown.ok && unknown.reason === 'recovery file state unknown' &&
+    (await st.recoveryStatus(path, {}, d)).ok, 'unknown external state refuses part without establishing a seal')
+  file = plain
+  const replacement = await st.beginRecovery(path, { expected: seed.tx, parts: [{ reuse: 1 }, { reuse: 0 }] }, d)
+  if (!replacement.ok || !(await st.commitRecovery(path, { tx: replacement.tx }, d)).ok) throw Error('fixture replacement failed')
+  ok((await bg.storeOp(op, A, request, d)).reason === 'gone', 'streaming read never substitutes a replacement generation')
+  const reordered = await bg.storeOp(op, A, { generation: replacement.tx, i: 0 }, d)
+  ok(reordered.ok && dec(reordered.data) === parts[1], 'pinned streaming read follows committed logical ref order')
+  file = encrypted
+  const denied = await bg.storeOp(op, A, { generation: replacement.tx, i: 1 }, d)
+  ok(!denied.ok && denied.reason === 'sealed' && (await st.recoveryStatus(path, {}, d)).reason === 'sealed',
+    'external encryption between parts refuses next read and establishes durable seal')
+  file = plain
+  ok((await bg.storeOp(op, A, { generation: replacement.tx, i: 1 }, d)).reason === 'sealed',
+    'later plaintext observation cannot reopen a sealed stream')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
