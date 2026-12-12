@@ -1432,5 +1432,57 @@ console.log('\nnegotiated streaming autosave authority')
   }
 }
 
+console.log('\ndeferred recovery encoding')
+{
+  const doc = { docId: 'deferred-fixture', title: 'before 🚀', assets: {
+    media: 'A'.repeat(3200001) + '🚀\\\n"\ud800', other: '☃',
+  }, slides: [{ notes: 'original' }] }
+  const eager = planRecoveryChunks(doc, 123, null)!
+  const lazy = planRecoveryChunks(doc, 123, null, undefined, 'deferred')!
+  ok(lazy.fresh.size === 0 && lazy.deferred?.size === eager.fresh.size &&
+    JSON.stringify(lazy.parts) === JSON.stringify(eager.parts) &&
+    JSON.stringify(lazy.sizes) === JSON.stringify(eager.sizes),
+    'deferred planner retains no encoded fresh chunk arrays and preserves exact manifest')
+  const captured = new Map([...eager.fresh].map(([i,b]) => [i, Buffer.from(b)]))
+  doc.title = 'after'; doc.assets.media = 'different'; doc.slides[0].notes = 'changed'
+  let staged = 0, commits = 0, aborts = 0, exact = true, encodes = 0
+  let cancelled = false
+  const originalEncode = TextEncoder.prototype.encode
+  const transport: RecoveryChunkTransport = {
+    begin: async () => ({ ok: true, tx: 'deferred-test-001', size: lazy.sizes.reduce((a,b) => a+b,0) }),
+    stage: async (_tx, i, bytes) => {
+      staged++
+      exact &&= Buffer.from(bytes).equals(captured.get(i)!)
+      return { ok: true }
+    },
+    commit: async () => { commits++; return { ok: true, generation: 'deferred-test-001' } },
+    abort: async () => { aborts++; return { ok: true } },
+  }
+  TextEncoder.prototype.encode = function(input) { encodes++; return originalEncode.call(this,input) }
+  try {
+    const result = await transferRecoveryChunks(transport, lazy, () => cancelled)
+    ok(result.kind === 'stored' && exact && staged === captured.size && encodes === staged && commits === 1,
+      'deferred transfer encodes only at stage and preserves synchronously captured bytes after mutation')
+    if (result.kind === 'stored') {
+      const next = planRecoveryChunks({ ...doc, assets: { media: 'A'.repeat(3200001) + '🚀\\\n"\ud800', other: '☃' } },
+        124, result.base.generation, result.base, 'deferred')!
+      ok(next.parts.some(p => 'reuse' in p) && next.fresh.size === 0 &&
+        (next.deferred?.size ?? Infinity) < captured.size,
+        'deferred checkpoint retains generation-bound asset reuse')
+    }
+    staged = commits = encodes = 0
+    const cancelledTransfer = await transferRecoveryChunks({
+      ...transport,
+      stage: async (...args) => {
+        const reply = await transport.stage(...args)
+        cancelled = true
+        return reply
+      },
+    }, lazy, () => cancelled)
+    ok(cancelledTransfer.kind === 'sealed' && staged === 1 && encodes === 1 && commits === 0 && aborts === 1,
+      'deferred transfer cancels before encoding the next part and aborts staging')
+  } finally { TextEncoder.prototype.encode = originalEncode }
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
