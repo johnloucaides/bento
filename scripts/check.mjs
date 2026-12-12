@@ -603,6 +603,20 @@ function report(c, r) {
   // Successful benchmarks need observable measurements, not just a green row.
   // Restrict to the known rig and a bounded, validated JSON record. Print
   // serialized JSON rather than arbitrary child-process output or commands.
+  // An incomplete upstream workload is itself useful evidence. Surface
+  // bounded benchmark records even if the comparative rig fails.
+  if (label(s) === 'test-slides-upstream-benchmark.mjs' && r.out) {
+    const prefix = 'UPSTREAM COMPARISON '
+    for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
+      if (line.length > 8192) continue
+      try {
+        const row = JSON.parse(line.slice(prefix.length))
+        if (['fork', 'upstream'].includes(row.variant) &&
+            /^[0-9a-f]{40}$/.test(row.commit) && ['passed', 'failed'].includes(row.status))
+          console.log(prefix + JSON.stringify(row))
+      } catch { /* malformed diagnostics never substitute for rig outcome */ }
+    }
+  }
   if (r.status === 'ok' && label(s) === 'test-slides-large-deck-browser.mjs' && r.out) {
     const line = r.out.split('\n').find(l => l.startsWith('BENCH metrics '))
     if (line && line.length <= 20000) {
