@@ -90,7 +90,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
       for(const e of elements){if(e.hidden||!box(e))continue
         const option=make('option');option.value=e.id;option.textContent=e.type+' — '+e.id;select.append(option)
         const g=svg('g');const turn=safeNumber(e.rotation)?e.rotation:0;set(g,{transform:'translate('+e.x+' '+e.y+') rotate('+turn+' '+e.w/2+' '+e.h/2+')',opacity:safeNumber(e.opacity)?Math.min(1,Math.max(0,e.opacity)):1});const supported=simple(e)
-        const image=e.type==='image'?embeddedPNG(doc.assets,e.src):null
+        const image=e.type==='image'&&mediaCount<4&&!Object.hasOwn(e,'crop')?embeddedPNG(doc.assets,e.src):null
         const showImage=!!image&&mediaCount<4&&image.length<=mediaBudget&&(!Object.hasOwn(e,'crop'))
         if(showImage){mediaBudget-=image!.length;mediaCount++}
         const r=svg(e.shape==='ellipse'&&supported?'ellipse':'rect');if(r.localName==='ellipse')set(r,{cx:e.w/2,cy:e.h/2,rx:e.w/2,ry:e.h/2});else set(r,{width:e.w,height:e.h})
@@ -108,12 +108,12 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
     inputs.forEach((input,i)=>{input.value=e?String(e[fields[i]]):'';input.disabled=!enabled});geometry.disabled=!enabled
     text.value=e?.type==='text'?plainText(e.html)??'':'';text.disabled=applyText.disabled=!enabled||e?.type!=='text'
   }
-  function apply(p:Geometry|{text:string}){if(!closed&&ctx.writable()&&editCanvas(ctx.doc(),ctx.index(),selected,p,ctx.commit)){ctx.changed();refresh()}}
+  function apply(p:Geometry|{text:string}){if(!closed&&ctx.writable()&&editCanvas(ctx.doc(),ctx.index(),selected,p,ctx.commit)){ctx.changed();refresh();return true}return false}
   select.addEventListener('change',()=>{selected=select.value;refresh()});geometry.addEventListener('click',()=>{if(inputs.some(i=>!i.value.trim()))return;apply({x:Number(inputs[0].value),y:Number(inputs[1].value),w:Number(inputs[2].value),h:Number(inputs[3].value)})});applyText.addEventListener('click',()=>apply({text:text.value}))
   const add=(create:()=>CanvasElement)=>{if(closed||!ctx.writable())return;const e=create();if(insertCanvas(ctx.doc(),ctx.index(),e,ctx.commit)){selected=e.id;ctx.changed();refresh()}}
   addText.addEventListener('click',()=>{if(factory)add(factory.text)});addShape.addEventListener('click',()=>{if(factory)add(factory.shape)})
   surface.addEventListener('pointermove',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);if(!p)return;const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(next&&!a.resize)a.node.setAttribute('transform','translate('+next.x+' '+next.y+')')})
-  surface.addEventListener('pointerup',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);cancelDrag();if(p&&a.index===ctx.index()&&a.id===selected&&ctx.writable()){const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(next&&fields.some(k=>next[k]!==a.start[k]))apply(next);refresh()}else refresh()})
+  surface.addEventListener('pointerup',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);cancelDrag();if(p&&a.index===ctx.index()&&a.id===selected&&ctx.writable()){const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(!next||!fields.some(k=>next[k]!==a.start[k])||!apply(next))refresh()}else refresh()})
   surface.addEventListener('pointercancel',()=>{cancelDrag();refresh()});surface.addEventListener('lostpointercapture',()=>{if(drag){drag=undefined;refresh()}})
   root.replaceChildren(heading,notice,...tools,surface,select,...inputs,geometry,text,applyText);refresh()
   return {refresh,close(){closed=true;cancelDrag();root.replaceChildren()}}
