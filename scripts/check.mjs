@@ -634,13 +634,13 @@ function report(c, r) {
       } catch { /* diagnostics never substitute for a passing rig */ }
     }
   }
-  if (r.status === 'ok' && ['test-recovery-codec-benchmark.mjs', 'test-recovery-ownership-benchmark.mjs'].includes(label(s)) && r.out) {
+  if (r.status === 'ok' && ['test-recovery-codec-benchmark.mjs', 'test-recovery-ownership-benchmark.mjs', 'test-recovery-decode-benchmark.mjs'].includes(label(s)) && r.out) {
     const prefix = 'RELAY CODEC BENCH '
     for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
       if (line.length > 4096) continue
       try {
         const raw = JSON.parse(line.slice(prefix.length))
-        if (!['fallback', 'native', 'clone', 'transfer'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
+        if (!['fallback', 'native', 'clone', 'transfer', 'allocating', 'direct'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
         const pick = value => ({ ms: value?.ms, peakMiB: value?.peakMiB })
         const initial = { ...pick(raw.initial), sent: raw.initial?.result?.sent, size: raw.initial?.result?.size }
         const incremental = { ...pick(raw.incremental), sent: raw.incremental?.result?.sent, size: raw.incremental?.result?.size }
