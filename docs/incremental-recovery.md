@@ -1202,3 +1202,32 @@ this is logical JS conversion work, not measured native memory or RSS.
 CI pending. Next qualify and measure the actual installed-extension
 141 MB fixture with comparable old/new runs; isolate restore and
 transfer peaks before choosing the next allocation reduction.
+
+
+### Phase 9a qualification follow-up
+
+CI 48903240487 at dad7be4db3de0d6183f4167d300cf095b37f7a52
+passed 17 head checks but failed the red-on-base gate: the codec
+test's native-feature condition did not distinguish the old relay
+in the CI runtime. No waiver. Use a deterministic Buffer-backed
+typed-array feature stand-in in the Node VM rig to verify dispatch
+and exact wire bytes on every runtime; this is not evidence of native
+allocation behavior.
+
+Add test-recovery-codec-benchmark.mjs for real native Chromium
+qualification and matched large-fixture performance measurement.
+Run separate child processes and fresh browser profiles; disable
+the native typed-array methods only in the disposable fallback
+relay, and make old btoa/atob calls fail in the native fixture.
+Both variants must commit an initial and incremental checkpoint
+and restore the exact document in a newly opened page. Report
+initial capture/transfer, incremental capture/transfer and restore
+elapsed time and independently sampled process-tree RSS peaks
+(100 ms sampler; includes child/browser processes, not unique
+physical memory, and may miss short-lived peaks). Neither variant
+changes production settings or the recovery wire format.
+Register the 141 MB A/B run for initial quick-CI qualification,
+then move the slow comparison to the full tier after evidence is
+collected. The check reporter exposes bounded validated metrics.
+Do not claim a memory improvement until actual measurements.
+Exact-head requalification pending.
