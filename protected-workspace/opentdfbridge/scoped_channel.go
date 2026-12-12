@@ -44,6 +44,7 @@ type editorChannel struct {
 	allow                      func(write bool) bool
 	opened                     bool
 	lastBase, lastOperation    string
+	transfer                   documentTransfer
 }
 
 func exactJSON(raw []byte, dst any) error {
@@ -147,6 +148,7 @@ func serveScoped(ctx context.Context, conn io.ReadWriteCloser, catalog catalogAP
 	if editor != nil && (!catalogID(editor.revision) || editor.documentID == "" || editor.revisions == nil || editor.allow == nil || (editor.mode != "view" && editor.mode != "edit")) {
 		return errChannel
 	}
+	if editor != nil { defer editor.transfer.reset() }
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -248,6 +250,15 @@ func dispatchDiagnostics(ctx context.Context, d diagnosticAPI, q channelRequest)
 	return v, ""
 }
 func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, string) {
+	// Legacy small messages remain available only outside an active transfer.
+	switch q.Method {
+	case "open.begin", "open.chunk", "open.finish", "commit.begin", "commit.chunk", "commit.finish", "transfer.abort":
+		return s.stream(ctx,q)
+	}
+	if s.transfer.id != "" {
+		if !s.allow(false) { s.transfer.reset(); return nil,"denied" }
+		return nil,"invalid"
+	}
 	if !s.allow(false) {
 		if q.Method == "commit" {
 			return map[string]string{"kind": "denied"}, ""
@@ -290,29 +301,37 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 		}
 		data := []byte(p.JSON)
 		defer clear(data)
-		id, ro, e := documentIdentity(data)
-		if e != nil || ro || id != s.documentID {
-			return nil, "invalid"
-		}
-		if !s.allow(false) || !s.allow(true) {
-			return map[string]string{"kind": "denied"}, ""
-		}
-		rev, e := s.revisions.Commit(ctx, p.Base, p.Operation, data)
-		if errors.Is(e, errConflict) {
-			return map[string]string{"kind": "conflict"}, ""
-		}
-		if errors.Is(e, errPermission) {
-			return map[string]string{"kind": "denied"}, ""
-		}
-		if e != nil || !catalogID(rev) || rev == p.Base {
-			return nil, "unavailable"
-		}
-		s.lastBase, s.lastOperation, s.revision = p.Base, p.Operation, rev
-		if !s.allow(false) || !s.allow(true) {
-			return map[string]string{"kind": "denied"}, ""
-		}
-		return map[string]string{"kind": "committed", "revision": rev, "operation": p.Operation}, ""
+		return s.commitData(ctx,p.Base,p.Operation,data)
 	default:
 		return nil, "denied"
 	}
+}
+
+
+// Shared finalization: no chunk publishes a revision before this check.
+func (s *editorChannel) commitData(ctx context.Context, base, operation string, data []byte) (any,string) {
+	if !s.opened || s.mode != "edit" || !s.allow(false) || !s.allow(true) { return map[string]string{"kind":"denied"},"" }
+	if base != s.revision && (base != s.lastBase || operation != s.lastOperation) { return map[string]string{"kind":"conflict"},"" }
+	id, ro, e := documentIdentity(data)
+	if e != nil || ro || id != s.documentID {
+		return nil, "invalid"
+	}
+	if !s.allow(false) || !s.allow(true) {
+		return map[string]string{"kind": "denied"}, ""
+	}
+	rev, e := s.revisions.Commit(ctx, base, operation, data)
+	if errors.Is(e, errConflict) {
+		return map[string]string{"kind": "conflict"}, ""
+	}
+	if errors.Is(e, errPermission) {
+		return map[string]string{"kind": "denied"}, ""
+	}
+	if e != nil || !catalogID(rev) || rev == base {
+		return nil, "unavailable"
+	}
+	s.lastBase, s.lastOperation, s.revision = base, operation, rev
+	if !s.allow(false) || !s.allow(true) {
+		return map[string]string{"kind": "denied"}, ""
+	}
+	return map[string]string{"kind": "committed", "revision": rev, "operation": operation}, ""
 }
