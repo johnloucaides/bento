@@ -1484,5 +1484,46 @@ console.log('\ndeferred recovery encoding')
   } finally { TextEncoder.prototype.encode = originalEncode }
 }
 
+console.log('\nbounded ASCII asset encoding')
+{
+  const cap = Math.floor(RECOVERY_CHUNK_BYTES / 3)
+  const media = 'data:image/png;base64,' + 'A'.repeat(cap * 2 + 1)
+  const doc = { docId: 'bounded-ascii-fixture', title: 'quote " and 🚀', assets: {
+    media, empty: '', punctuation: ' !#$%&()*+,-./09:;<=>?@AZ[]^_' + String.fromCharCode(96) + 'az{|}~',
+    before: 'B'.repeat(cap - 5), boundary: 'C'.repeat(cap - 4),
+    split: 'D'.repeat(cap - 3), after: 'E'.repeat(cap - 2),
+    escaped: 'F"\\\n\u0000🚀\ud800\u007f',
+  } }
+  const eager = planRecoveryChunks(doc, 123, null, undefined, 'eager')!
+  const original = JSON.stringify
+  let wholeMediaQuotes = 0, escapedQuotes = 0
+  JSON.stringify = function(value, ...args) {
+    if (value === media) wholeMediaQuotes++
+    if (value === doc.assets.escaped) escapedQuotes++
+    return original.apply(JSON, [value, ...args] as any)
+  } as typeof JSON.stringify
+  let bounded: ReturnType<typeof planRecoveryChunks>
+  try { bounded = planRecoveryChunks(doc, 123, null, undefined, 'bounded-ascii') }
+  finally { JSON.stringify = original }
+  ok(!!bounded && wholeMediaQuotes === 0 && escapedQuotes > 0 &&
+    bounded.fresh.size === eager.fresh.size && !bounded.deferred,
+    'bounded ASCII planner bypasses whole media JSON escaping but retains eager bytes and general escaping')
+  const equal = !!bounded && JSON.stringify(bounded.parts) === JSON.stringify(eager.parts) &&
+    JSON.stringify(bounded.sizes) === JSON.stringify(eager.sizes) &&
+    [...eager.fresh].every(([i, bytes]) => {
+      const actual = bounded!.fresh.get(i)
+      return actual && Buffer.from(actual).equals(Buffer.from(bytes))
+    })
+  ok(equal, 'ASCII fast path preserves exact chunk boundaries and bytes including split escape quotes and Unicode fallback')
+  if (bounded) {
+    const base = eager.accept('ascii-base-0001')
+    const next = planRecoveryChunks({ ...doc, title: 'edited' }, 124, base.generation, base, 'bounded-ascii')!
+    const reference = planRecoveryChunks({ ...doc, title: 'edited' }, 124, base.generation, base, 'eager')!
+    ok(next.parts.some(p => 'reuse' in p) && JSON.stringify(next.parts) === JSON.stringify(reference.parts) &&
+      [...reference.fresh].every(([i, bytes]) => Buffer.from(next.fresh.get(i)!).equals(Buffer.from(bytes))),
+      'bounded ASCII planner preserves reference reuse across encoding modes')
+  }
+}
+
 console.log(`\n[${APP}] ${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
