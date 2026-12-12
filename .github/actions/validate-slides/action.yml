@@ -772,3 +772,14 @@ runs:
       run: |
         slides/node_modules/.bin/esbuild scripts/test-slides-brand.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/test-slides-brand.mjs"
         node "$RUNNER_TEMP/test-slides-brand.mjs"
+
+    - name: Protected slides model and store round trip
+      # Synthetic scoped channel, real model/Store, identity and save receipt.
+      # Not an OpenTDF, native IPC or independent confinement qualification.
+      shell: bento-step {0}
+      run: node scripts/test-protected-slides.ts
+    - name: Protected canvas model round trip
+      # Restricted shape/text edits through the real Store and save/reopen.
+      # The graphical browser and native host gates remain separate.
+      shell: bento-step {0}
+      run: node scripts/test-protected-canvas.ts
