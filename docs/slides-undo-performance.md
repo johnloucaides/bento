@@ -542,3 +542,32 @@ CI [49005551403](https://github.com/johnloucaides/bento/actions/runs/49005551403
 | Recovery logical characters | 705912720 | 705912720 |
 
 Second pair confirms no overall peak reduction, despite eliminating native-write recovery overlap. Total completion takes 59.6% longer with drain. Reject mandatory wait. Codex review of b7a73a6 completed without findings. Return benchmark to full tier; final CI/review required for updated head. Next isolate full-string capture and storage costs rather than shifting timing.
+
+
+## B5.10 — isolated local recovery baseline
+
+CI [49007546238](https://github.com/johnloucaides/bento/actions/runs/49007546238),
+head 114f4080ee680f492591e2f1667306c53d8854e4: seven fresh checks,
+zero failures, three remaining release checks; 3.4 s rig. One capture,
+140987690 logical characters; recovery and version each persisted the
+same capture and both restored exactly after reload, collab excluded.
+
+| Window | Peak MiB | Duration ms | Samples |
+| --- | ---: | ---: | ---: |
+| Fixture | 548 | 37.8 | 2 |
+| Capture | 907 | 524.8 | 12 |
+| Recovery put | 1211 | 268.3 | 7 |
+| Between | 1039 | 26.9 | 3 |
+| Version add | 1219 | 217.0 | 6 |
+| Complete | 1059 | 30.9 | 3 |
+
+Capture 524.8 ms; recovery synchronous put 291.1 ms, acknowledgment
+292.3 ms; version synchronous add 239.4 ms, acknowledgment 240.4 ms.
+No missed samples. Initial fixture strings are synthetic, not decoded
+media; process-tree RSS includes browser/harness and console receipt
+boundaries are approximate. Two records total 281975380 logical
+characters, not physical disk bytes. Storage windows exceed capture
+window peak; avoid claiming allocation causality. Keep short rig fast.
+Next compare a compatible bounded capture candidate and measure any
+benefit through actual legacy IDB writes. Do not switch default without
+matched evidence or change frozen-reader record semantics.
