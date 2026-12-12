@@ -12,6 +12,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const upstream = 'a787d6c4a02112484778c6e68d5eed1ab08a1431'
 const fork = '7c306fc19face6de3474516943946ce1d50eb2a8'
 const edits = process.env.BENTO_BENCH_EDITS ?? '30'
+// The initial upstream run reached the saved sample but hit the 70 s
+// child limit before verification returned. Keep a bounded per-child limit.
+const childTimeoutMs = Math.max(110000, Number(edits) * 1500 + 65000)
+assert(Number.isSafeInteger(childTimeoutMs) && childTimeoutMs <= 1565000)
 // The check planner detects this browser provider dependency explicitly.
 const playwrightModule = process.env.PLAYWRIGHT_MODULE || 'playwright'
 const work = mkdtempSync(join(tmpdir(), 'bento-upstream-ab-'))
@@ -30,11 +34,14 @@ try {
     'scripts/test-slides-large-deck-browser.mjs', 'scripts/test-slides-upstream-benchmark.mjs',
     'scripts/check.mjs', 'scripts/lib/test-tiers.mjs',
     '.github/actions/validate-slides/action.yml', 'docs/slides-undo-performance.md',
+    // #71 changed only the independent recovery measurement harness.
+    '.github/actions/validate-kernel/action.yml', 'docs/incremental-recovery.md',
+    'scripts/test-recovery-bounded-ascii-benchmark.mjs', 'scripts/test-recovery-codec-benchmark.mjs',
   ])
   assert(changed.every(p => allowed.has(p)), 'fork runtime differs from pinned revision: ' + changed.filter(p => !allowed.has(p)).join(', '))
   const run = (variant, commit, shell) => {
     const child = spawnSync(process.execPath, [join(root, 'scripts/test-slides-large-deck-browser.mjs')], {
-      cwd: root, encoding: 'utf8', timeout: 70000, maxBuffer: 8 * 1024 * 1024,
+      cwd: root, encoding: 'utf8', timeout: childTimeoutMs, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, BENTO_BENCH_COMPARE: '1', BENTO_BENCH_EDITS: edits, BENTO_BENCH_SHELL: shell,
         GITHUB_STEP_SUMMARY: '', PLAYWRIGHT_MODULE: playwrightModule },
     })
@@ -47,6 +54,7 @@ try {
       record = { status: 'failed', edits: Number(edits),
         completedEditsAtLeast: Math.max(0, ...samples.map(s => Number(s.label.replace(/^edit-/, '')) || 0)),
         samples: samples.map(s => ({ label: s.label, bytes: s.usedSize, previews: s.previews })),
+        lastPhase: (child.stdout ?? '').split('\n').filter(l => l.startsWith('BENCH phase ')).at(-1)?.slice('BENCH phase '.length) ?? null,
         error: String(child.error?.message ?? child.stderr ?? 'missing benchmark record').slice(0, 500) }
     }
     if (child.status !== 0 || child.error) record.status = 'failed'
