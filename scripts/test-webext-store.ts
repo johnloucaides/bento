@@ -701,5 +701,58 @@ console.log('\n— relay native codec and compatibility fallback')
   }
 }
 
+console.log('\n— direct recovery chunk decode')
+{
+  const source = readFileSync(join(SRC, 'src/relay.js'), 'utf8')
+  // Stand-ins exercise dispatch even on Node versions without setFromBase64.
+  // Real browser coverage separately exercises the native implementation.
+  let direct = 0, temporary = 0
+  class DirectBytes extends Uint8Array {}
+  Object.defineProperty(DirectBytes, 'fromBase64', { value: (data: string) => {
+    temporary++
+    return new DirectBytes(Buffer.from(data, 'base64'))
+  } })
+  Object.defineProperty(DirectBytes.prototype, 'setFromBase64', { value: function(this: Uint8Array, data: string) {
+    direct++
+    const bytes = Buffer.from(data, 'base64')
+    if (bytes.length > this.length) return { read: 0, written: 0 }
+    this.set(bytes)
+    return { read: data.length, written: bytes.length }
+  } })
+  class FallbackBytes extends DirectBytes {}
+  Object.defineProperty(FallbackBytes.prototype, 'setFromBase64', { value: undefined })
+  const chunks = [Buffer.from([0, 1, 255]), Buffer.from([254, 3]), Buffer.from([42])]
+  const expected = Buffer.concat(chunks)
+  const run = async (Bytes: typeof Uint8Array, size: number, pieces = chunks) => {
+    const win = { addEventListener() {}, postMessage() {} }
+    const ctx = createContext({ window: win, Uint8Array: Bytes, btoa, atob, String, console,
+      chrome: { runtime: { sendMessage: async ({ op, payload }: any) => {
+        if (op === 'store.get') return { ok: true, found: true, size, n: pieces.length, tx: 'fixture-generation' }
+        if (op === 'store.chunk') return { ok: true, data: pieces[payload.i].toString('base64') }
+        return {}
+      } } } })
+    runInContext(source, ctx)
+    try { return await runInContext('storeRequest', ctx)('store.get', { name: 'recovery' }) }
+    catch { return { ok: false } }
+  }
+  const result = await run(DirectBytes, expected.length)
+  ok(result.ok && Buffer.from(result.bytes).equals(expected) && direct === chunks.length && temporary === 0,
+    'chunked recovery decodes directly into exact output without temporary decoded arrays')
+  const before = temporary
+  const fallback = await run(FallbackBytes, expected.length)
+  ok(fallback.ok && Buffer.from(fallback.bytes).equals(expected) && temporary === before + chunks.length,
+    'older browser still decodes exact chunks through allocating fallback')
+  ok(!(await run(DirectBytes, expected.length + 1)).ok &&
+    !(await run(FallbackBytes, expected.length + 1)).ok,
+    'both codecs refuse incomplete assembly instead of returning zero-filled tail')
+  ok(!(await run(DirectBytes, expected.length - 1)).ok &&
+    !(await run(FallbackBytes, expected.length - 1)).ok,
+    'both codecs refuse chunk data exceeding remaining destination capacity')
+  const big = Buffer.alloc(st.CHUNK, 173)
+  const full = await run(DirectBytes, st.CHUNK + 2, [big, Buffer.from([0,255])])
+  ok(full.ok && full.bytes.length === st.CHUNK + 2 && Buffer.from(full.bytes).equals(Buffer.concat([big, Buffer.from([0,255])])),
+    'full-size chunk and padded final chunk assemble byte for byte')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
