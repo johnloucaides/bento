@@ -111,7 +111,7 @@ const b64Len = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ?
 // the page. A null path is not a document: every op refuses it.
 
 export async function get(path, p, deps) {
-  return mutate(deps, d => readHead(path, p, d))
+  return mutate(deps, d => readHead(path, p, { ...d, experimentalReadBatch: deps.experimentalReadBatch === true && typeof deps.db.atomic === 'function' }))
 }
 
 async function readHead(path, p, deps) {
@@ -125,19 +125,38 @@ async function readHead(path, p, deps) {
     if (c == null) return { ok: false, reason: 'missing chunk' }
     return { ok: true, found: true, size: m.size, inline: c }
   }
-  return { ok: true, found: true, size: m.size, tx: m.tx, n: m.n }
+  const batch = p.name === recoveryName && deps.experimentalRecovery === true &&
+    deps.experimentalReadBatch === true ? { batch: 2 } : {}
+  return { ok: true, found: true, size: m.size, tx: m.tx, n: m.n, ...batch }
 }
 
 export async function chunk(path, p, deps) {
+  if (p?.count !== undefined && !deps.db.atomic) return { ok: false, reason: 'unsupported' }
   return mutate(deps, d => readChunk(path, p, d))
 }
 
 async function readChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0) return { ok: false, reason: 'bad request' }
+  // A batched response is opt-in, recovery-only and bounded to two
+  // chunks. All members use one manifest and one atomic seal check.
+  if (p.count !== undefined && (p.name !== recoveryName || deps.experimentalRecovery !== true ||
+      deps.experimentalReadBatch !== true || p.count !== 2))
+    return { ok: false, reason: 'bad request' }
   if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   const m = await deps.db.get(mKey(path, p.name))
   if (!m || m.tx !== p.tx || p.i >= m.n) return { ok: false, reason: 'gone' } // replaced mid-read: the caller starts over
+  if (p.count === 2) {
+    if (p.i + 2 > m.n) return { ok: false, reason: 'bad request' }
+    const data = []
+    for (let i = p.i; i < p.i + 2; i++) {
+      const c = await deps.db.get(m.refs ? refKey(path, m.refs[i]) : cKey(path, p.name, p.tx, i))
+      if (typeof c !== 'string') return { ok: false, reason: 'missing chunk' }
+      if (c.length > Math.ceil(CHUNK / 3) * 4) return { ok: false, reason: 'chunk too large' }
+      data.push(c)
+    }
+    return { ok: true, chunks: data }
+  }
   const c = await deps.db.get(m.refs ? refKey(path, m.refs[p.i]) : cKey(path, p.name, p.tx, p.i))
   return c == null ? { ok: false, reason: 'missing chunk' } : { ok: true, data: c }
 }

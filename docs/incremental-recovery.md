@@ -1397,3 +1397,53 @@ generation/seal checks. Current latest measured restore peak is
 1924 MiB versus target below 1500 MiB. Production delta remains off;
 trusted export, historical origin enforcement and release/endurance
 gates remain outstanding.
+
+
+## Phase 9e — qualified direct-decode comparison
+
+PR #59 merged as 0e1fc05f8ebab14c559e4754ed696149ee8dd266 after
+CI 48924322958: seven fresh checks, zero failures; measurement-only
+change, behavioral regression already qualified in #58. Both modes
+restored exactly 140996053 bytes. Benchmark 20.4s; five release checks
+outstanding. Move to full tier.
+
+| Phase | Allocating time | Direct time | Allocating peak MiB | Direct peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 4273 ms | 4107 ms | 1718 | 1783 |
+| Incremental | 602 ms | 569 ms | 1651 | 1852 |
+| Restore | 3123 ms | 3060 ms | 1925 | 1916 |
+
+Direct retrieval took 2744 ms vs 2830 ms. Restore peak decreased
+only 9 MiB in this single comparison, not evidence of a material or
+repeatable RSS reduction. The target below 1500 MiB remains unmet.
+
+## Phase 9f — bounded read pairs
+
+Experimental host-only flag experimentalReadBatch, in addition to
+experimentalRecovery, permits a two-chunk recovery read. Advertise
+only on a multi-chunk recovery head with an atomic-capable adapter.
+The relay follows the worker's advertisement; requests exactly two
+chunks while at least two remain, then a single tail if needed.
+Each pair resolves both logical refs from one manifest and transaction,
+checking the existing durable seal, browser-stamped partition and
+generation. Member keys, unnegotiated reads, and non-atomic adapters
+are not eligible. Each chunk is individually bounded to 3 MiB decoded
+and 4 MiB encoded; response maximum is two such encoded strings.
+The existing replacement retry and final assembly size check remain.
+No production flag is enabled.
+
+Acceptance: five committed chunks require three chunk messages instead
+of five, with exact restored bytes; reject wrong partition, subframe,
+out-of-range and excess count, member key, stale generation and seal.
+Test logical ref reuse in committed order and legacy read compatibility.
+The installed Chromium origin fixture checks actual reduced chunk
+messages, native direct decode, exact content and transfer detachment.
+CI pending. A pair doubles the maximum per-response payload relative
+to one chunk; lower round-trip count is not necessarily lower RSS.
+A sealed or replaced generation cannot authorize a subsequent pair,
+but already returned bytes cannot be revoked, and this is not an
+atomic transaction spanning the entire restore or independent file
+observation. Next measure single versus paired retrieval on the
+large fixture before deciding whether to keep this experimental path.
+Production delta activation and security lifecycle/endurance gates
+remain outstanding.

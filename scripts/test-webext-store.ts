@@ -754,5 +754,64 @@ console.log('\n— direct recovery chunk decode')
     'full-size chunk and padded final chunk assemble byte for byte')
 }
 
+console.log('\n— bounded experimental recovery read pairs')
+{
+  const mem = memory()
+  let atomic = 0
+  const d = deps({ ...mem, atomic: async (fn: any) => { atomic++; return fn(mem) } }, {
+    experimentalRecovery: true, experimentalReadBatch: true,
+  })
+  const path = bg.pathFromSender(A)!
+  const pieces = ['first-', 'second-', 'third-', 'fourth-', 'last']
+  const initial = await st.beginRecovery(path, { expected: null, parts: pieces.map(s => ({ size: s.length })) }, d)
+  if (!initial.ok) throw Error('fixture begin failed')
+  for (let i = 0; i < pieces.length; i++) {
+    if (!(await st.stageRecovery(path, { tx: initial.tx, i, data: enc(pieces[i]) }, d)).ok) throw Error('fixture stage failed')
+  }
+  if (!(await st.commitRecovery(path, { tx: initial.tx }, d)).ok) throw Error('fixture commit failed')
+  const get = () => bg.storeOp('store.get', A, { name: 'recovery' }, d)
+  const head = await get()
+  const request = { name: 'recovery', tx: head.tx, i: 0, count: 2 }
+  const before = atomic
+  const pair = await bg.storeOp('store.chunk', A, request, d)
+  ok(head.batch === 2 && pair.ok && pair.chunks?.map(dec).join('') === pieces.slice(0,2).join('') && atomic === before + 1,
+    'worker advertises bounded pairs and resolves both refs in one atomic read')
+  ok(!(await bg.storeOp('store.chunk', B, request, d)).ok &&
+    !(await bg.storeOp('store.chunk', { ...A, frameId: 1 }, request, d)).ok,
+    'batch cannot escape browser-stamped document partition or top frame')
+  ok(!(await bg.storeOp('store.chunk', A, { ...request, count: 3 }, d)).ok &&
+    !(await bg.storeOp('store.chunk', A, { ...request, i: 4 }, d)).ok &&
+    !(await bg.storeOp('store.chunk', A, { ...request, name: 'memberkey' }, d)).ok,
+    'batch rejects excess count, tail overflow and member key requests')
+  const ordinary = { ...d, experimentalReadBatch: false }
+  ok((await bg.storeOp('store.get', A, { name: 'recovery' }, ordinary)).batch === undefined &&
+    !(await bg.storeOp('store.chunk', A, request, ordinary)).ok &&
+    (await bg.storeOp('store.chunk', A, { name: 'recovery', tx: head.tx, i: 0 }, ordinary)).data === enc(pieces[0]),
+    'unnegotiated worker preserves legacy single reads but refuses pairs')
+  let messages = 0, paired = 0
+  const win = { addEventListener() {}, postMessage() {} }
+  const ctx = createContext({ window: win, Uint8Array, btoa, atob, String, console,
+    chrome: { runtime: { sendMessage: async (m: any) => {
+      if (m.op === 'hello') return {}
+      if (m.op === 'store.chunk') { messages++; if (m.payload.count === 2) paired++ }
+      return bg.storeOp(m.op, A, m.payload, d)
+    } } } })
+  runInContext(readFileSync(join(SRC, 'src/relay.js'), 'utf8'), ctx)
+  const restored = await runInContext('storeRequest', ctx)('store.get', { name: 'recovery' })
+  ok(restored.ok && new TextDecoder().decode(restored.bytes) === pieces.join('') && messages === 3 && paired === 2,
+    'actual relay reads five chunks with three worker messages and exact bytes')
+  const replacement = await st.beginRecovery(path, { expected: head.tx, parts: [{ reuse: 2 }, { reuse: 0 }] }, d)
+  if (!replacement.ok || !(await st.commitRecovery(path, { tx: replacement.tx }, d)).ok) throw Error('fixture replacement failed')
+  ok((await bg.storeOp('store.chunk', A, request, d)).reason === 'gone',
+    'stale batch generation cannot read replacement')
+  const newHead = await get()
+  const newPair = await bg.storeOp('store.chunk', A, { ...request, tx: newHead.tx }, d)
+  ok(newPair.ok && newPair.chunks?.map(dec).join('') === pieces[2]+pieces[0],
+    'batch resolves reused refs in committed logical order')
+  if (!(await st.sealRecovery(path, { sealed: true }, d)).ok) throw Error('fixture seal failed')
+  ok((await bg.storeOp('store.chunk', A, { ...request, tx: newHead.tx }, d)).reason === 'sealed' &&
+    !(await get()).found, 'sealed partition refuses batched reads and hides its head')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)
