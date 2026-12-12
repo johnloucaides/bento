@@ -17,8 +17,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 // Separate child processes and profiles avoid a previous run's retained
 // JS heap affecting the next run. Force only the old codec feature branch.
 const mode = process.env.BENTO_CODEC_MODE
+const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
+const modes = ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
-  for (const codec of ['fallback', 'native']) {
+  for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
     try {
       execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -32,7 +34,7 @@ if (!mode) {
   }
   process.exit(0)
 }
-assert(['fallback', 'native'].includes(mode))
+assert(modes.includes(mode))
 const large = process.env.BENTO_RECOVERY_LARGE === '1'
 const measure = sampler(100)
 const phase = async fn => {
@@ -58,6 +60,12 @@ try {
     ? "Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: undefined }); Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined });\n"
     : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
   writeFileSync(relay, prefix + readFileSync(relay, 'utf8'))
+  // Both ownership variants use the same native codec and current worker.
+  // Revert only the response transfer list in the disposable clone variant.
+  if (mode === 'clone') {
+    patch(relay, "window.postMessage(response, '*', [result.bytes.buffer])",
+      "window.postMessage(response, '*')")
+  }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
     '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,')
   patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
@@ -139,11 +147,18 @@ try {
   await p.close()
   p = await open(file)
   const restored = await phase(() => p.evaluate(async large => {
+    const start = performance.now()
     const bytes = await globalThis.rig.docStore().get('recovery')
-    const snapshot = JSON.parse(new TextDecoder().decode(bytes))
+    const got = performance.now()
+    const text = new TextDecoder().decode(bytes)
+    const decoded = performance.now()
+    const snapshot = JSON.parse(text)
+    const outer = performance.now()
     const doc = JSON.parse(snapshot.json)
+    const inner = performance.now()
     const count = large ? 135 : 4
-    return { bytes: bytes.length, exact: doc.title === 'edited' &&
+    return { bytes: bytes.length, timings: { getMs: got - start, decodeMs: decoded - got,
+      outerParseMs: outer - decoded, innerParseMs: inner - outer }, exact: doc.title === 'edited' &&
       Object.keys(doc.assets).length === count &&
       Array.from({ length: count }, (_, i) => doc.assets['media-' + i] === 'A'.repeat(999988) + String(i).padStart(12, '0')).every(Boolean) &&
       doc.slides.length === (large ? 1487 : 20) &&
