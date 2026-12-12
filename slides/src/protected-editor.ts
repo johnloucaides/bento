@@ -14,6 +14,11 @@ export interface EditorSession<D extends EditorDoc> {
   status(): SaveState
   close(): Promise<void>
 }
+export interface EditorExtensionContext<D extends EditorDoc> {
+  doc: () => D; index: () => number; writable: () => boolean
+  commit: (change: () => void) => void; changed: () => void
+}
+export type EditorExtension<D extends EditorDoc> = (root: HTMLElement, ctx: EditorExtensionContext<D>) => { refresh(): void; close(): void }
 export interface EditorLabels {
   title: string; notes: string; slide: string; save: string; close: string
   previous: string; next: string; readOnly: string; saving: string
@@ -60,7 +65,7 @@ export function createProtectedAutosave(session: Pick<EditorSession<EditorDoc>, 
 // Limited first surface: title and speaker notes. Other slide content is kept
 // in the real Store unchanged. Do not render document HTML or active objects.
 // Host supplies localized labels and controls access to the session channel.
-export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, session: EditorSession<D>, labels: EditorLabels, delay = 2500) {
+export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, session: EditorSession<D>, labels: EditorLabels, delay = 2500, extension?: EditorExtension<D>) {
   const document = root.ownerDocument
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K) => document.createElement(tag)
   const button = (text: string) => { const b = make('button'); b.type = 'button'; b.textContent = text; return b }
@@ -71,11 +76,15 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   const previous = button(labels.previous), next = button(labels.next), save = button(labels.save), close = button(labels.close)
   const slide = make('p'), status = make('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite')
   let index = 0, closed = false
+  let extra: ReturnType<EditorExtension<D>> | undefined
+  const extraRoot = make('section')
   const report = (state: SaveState | 'saving') => {
     if (closed) return
     status.textContent = state === 'saving' ? labels.saving : labels.states[state]
     const blocked = session.store.readOnly || state === 'denied' || state === 'closed' || state === 'conflict'
+    const changedPermission = title.readOnly !== blocked
     title.readOnly = notes.readOnly = blocked
+    if (changedPermission) extra?.refresh()
     save.disabled = blocked || state === 'saving'
   }
   const auto = createProtectedAutosave(session, report, delay)
@@ -84,6 +93,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     notes.value = session.store.doc.slides[index]?.notes ?? ''
     slide.textContent = labels.slide + ' ' + (index + 1) + ' / ' + session.store.doc.slides.length
     previous.disabled = index === 0; next.disabled = index >= session.store.doc.slides.length - 1
+    extra?.refresh()
   }
   const edit = (field: 'title' | 'notes') => {
     if (closed || session.store.readOnly || title.readOnly || notes.readOnly) return
@@ -102,13 +112,18 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   save.addEventListener('click', () => { void auto.save() })
   const shutdown = async () => {
     if (closed) return
-    closed = true; title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
+    closed = true; extra?.close(); title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
   }
   // Close can lose unsaved edits; host should provide the explicit discard
   // confirmation. Until then the visible close button cannot discard them.
   close.addEventListener('click', () => { if (!session.store.dirty) void shutdown().catch(() => {}) })
-  root.replaceChildren(titleLabel, slide, previous, next, notesLabel, save, close, status)
+  root.replaceChildren(titleLabel, slide, previous, next, extraRoot, notesLabel, save, close, status)
   refresh(); report(session.status())
+  if (extension) extra = extension(extraRoot, {
+    doc: () => session.store.doc, index: () => index,
+    writable: () => !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    commit: change => session.store.commit(change), changed: auto.changed,
+  })
   if (session.store.readOnly) status.textContent = labels.readOnly
   return { save: auto.save, close: shutdown }
 }
