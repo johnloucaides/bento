@@ -58,7 +58,7 @@ try {
       collab: { key: 'NOT-FOR-RECOVERY' } }
     const stringify = JSON.stringify, proto = IDBObjectStore.prototype
     const put = proto.put, add = proto.add
-    const rows = []
+    const rows = [], acknowledgements = []
     let captureMs = 0, captures = 0, chars = 0
     JSON.stringify = function(value, ...args) {
       const target = value?.docId === doc.docId && value?.assets && !Object.hasOwn(value, 'collab')
@@ -76,19 +76,37 @@ try {
       mark(phase)
       const start = performance.now()
       const req = original.call(this, value, ...args)
-      const row = { store, chars: value.json.length, at: value.at, callMs: performance.now() - start, ackMs: null }
+      const row = { store, chars: value.json.length, at: value.at, callMs: performance.now() - start, ackMs: null, outcome: 'pending' }
       rows.push(row)
-      this.transaction.addEventListener('complete', () => {
-        row.ackMs = performance.now() - start
-        mark(store === 'recovery' ? 'between' : 'complete')
-      }, { once: true })
+      const transaction = this.transaction
+      acknowledgements.push(new Promise(resolve => {
+        transaction.addEventListener('complete', () => {
+          row.ackMs = performance.now() - start
+          row.outcome = 'complete'
+          mark(store === 'recovery' ? 'between' : 'complete')
+          resolve()
+        }, { once: true })
+        transaction.addEventListener('abort', () => {
+          row.outcome = 'abort'
+          resolve()
+        }, { once: true })
+      }))
       return req
     }
     proto.put = track(put, 'recovery', 'recovery-put')
     proto.add = track(add, 'versions', 'version-add')
     let stored
-    try { stored = await globalThis.rig.checkpointRecovery(doc, true) }
-    finally { JSON.stringify = stringify; proto.put = put; proto.add = add }
+    let timer
+    try {
+      stored = await globalThis.rig.checkpointRecovery(doc, true)
+      // Production's transaction oncomplete handler may resume its awaiting
+      // promise before our later observer listener runs. Drain the observer
+      // promises explicitly before returning the measurements over CDP.
+      await Promise.race([
+        Promise.all(acknowledgements),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error('transaction observer timeout')), 10000) }),
+      ])
+    } finally { clearTimeout(timer); JSON.stringify = stringify; proto.put = put; proto.add = add }
     return { stored, captures, captureMs, chars, rows }
   })
   // Let queued console events reach the host before stopping the sampler.
@@ -98,7 +116,7 @@ try {
   assert(phasePeaks.every(p => p.samples > 0 && p.peakMiB > 0))
   assert(stats.stored && stats.captures === 1 && stats.chars > 140_000_000)
   assert.deepEqual(stats.rows.map(r => r.store), ['recovery', 'versions'])
-  assert(stats.rows.every(r => r.chars === stats.chars && r.ackMs !== null))
+  assert(stats.rows.every(r => r.chars === stats.chars && r.ackMs !== null && r.outcome === 'complete'), JSON.stringify(stats))
   assert.equal(stats.rows[0].at, stats.rows[1].at)
   // Read both records through production readers in a fresh page.
   await page.reload()
