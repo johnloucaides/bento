@@ -5,6 +5,7 @@ package opentdfbridge
 import (
  "context"
  "io"
+ "net"
 )
 
 // PublishedSession is trusted host-side orchestration. It must not be
@@ -38,4 +39,21 @@ func(s *PublishedSession) ServeInspector(ctx context.Context,conn io.ReadWriteCl
  if s==nil{_ = conn.Close();return errPermission}
  snapshot,e:=s.host.inventory(ctx,workspace,revision);if e!=nil{_ = conn.Close();return e}
  return serveScoped(ctx,conn,nil,nil,snapshot)
+}
+
+// RunHeadlessEditor is the initial native peer launch integration, NOT the
+// graphical application. The host must verify the installed closure and
+// establish external quotas before admission, and cancel ctx on revocation.
+// Never pass a manifest obtained from the workspace or renderer.
+func(s *PublishedSession) RunHeadlessEditor(ctx context.Context,m RendererManifest,request PublishedLaunch,admitted func()bool)error{
+ if s==nil||admitted==nil||!admitted(){return errPermission}
+ if _,ok:=ctx.Deadline();!ok{return errRenderer}
+ _,bound,e:=s.host.selectWorkspace(ctx,request.Workspace,request.Revision,request.Mode);if e!=nil||bound!=request{return errPermission}
+ ctx,cancel:=context.WithCancel(ctx);defer cancel()
+ host,child:=net.Pipe();defer host.Close();defer child.Close()
+ done:=make(chan error,1)
+ go func(){done<-s.host.editor(ctx,bound.Workspace,bound.Revision,bound.Mode,host);_ = host.Close()}()
+ e=runRenderer(ctx,m,child,func()bool{action:="read";if bound.Mode=="edit"{action="write"};return admitted()&&s.host.allowed(bound.Workspace,action)})
+ _ = child.Close();cancel();serveErr:=<-done
+ if e!=nil{return e};return serveErr
 }
