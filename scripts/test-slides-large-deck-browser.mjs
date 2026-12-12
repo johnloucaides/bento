@@ -22,6 +22,9 @@ const file = join(dir, 'benchmark.bento.html')
 // qualification retains all fork-specific performance assertions.
 const compare = process.env.BENTO_BENCH_COMPARE === '1'
 const profile = process.env.BENTO_BENCH_PHASE_MEMORY === '1'
+const saveDetail = profile && process.env.BENTO_BENCH_SAVE_DETAIL === '1'
+const saveMarkers = ['save-picker', 'save-open', 'save-write', 'save-close', 'save-complete']
+const observedSaveMarkers = []
 const shell = readFileSync(compare && process.env.BENTO_BENCH_SHELL
   ? process.env.BENTO_BENCH_SHELL
   : new URL('../slides/dist-single/Bento_Slides.bento.html', import.meta.url), 'utf8')
@@ -116,14 +119,24 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 800 } })
   await context.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
   await context.routeWebSocket('**/*', ws => ws.close())
-  await context.addInitScript(() => {
+  await context.addInitScript(saveDetail => {
     localStorage.setItem('bento-slideshow-started', '1')
     window.benchRecovery = []
+    const saveMark = phase => { if (saveDetail) console.log('BENCH save-phase ' + phase) }
+    window.benchIdbWindows = []
     const proto = IDBObjectStore.prototype
     for (const method of ['put', 'add']) {
       const original = proto[method]
       proto[method] = function(value, ...args) {
+        const tracked = saveDetail && (this.name === 'recovery' || this.name === 'versions') && typeof value?.json === 'string'
+        const started = tracked ? performance.now() : 0
         const request = original.call(this, value, ...args)
+        if (tracked) {
+          const row = { store: this.name, start: started, end: null, outcome: 'pending' }
+          window.benchIdbWindows.push(row)
+          this.transaction.addEventListener('complete', () => { row.end = performance.now(); row.outcome = 'complete' }, { once: true })
+          this.transaction.addEventListener('abort', () => { row.end = performance.now(); row.outcome = 'abort' }, { once: true })
+        }
         if ((this.name === 'recovery' || this.name === 'versions') && typeof value?.json === 'string') {
           const row = { store: this.name, chars: value.json.length, at: value.at, start: performance.now() }
           this.transaction.addEventListener('complete', () => {
@@ -135,12 +148,15 @@ try {
     }
     window.benchWrites = []
     window.showSaveFilePicker = async () => {
+      saveMark('save-picker')
       const root = await navigator.storage.getDirectory()
       const handle = await root.getFileHandle('saved.bento.html', { create: true })
       window.benchHandle = handle
       const open = handle.createWritable.bind(handle)
       handle.createWritable = async (...args) => {
+        saveMark('save-open')
         const stream = await open(...args)
+        saveMark('save-write')
         const info = { writes: 0, maxBytes: 0, bytes: 0, active: 0, maxActive: 0, start: performance.now() }
         return {
           async write(blob) {
@@ -151,18 +167,32 @@ try {
             info.active++; info.maxActive = Math.max(info.maxActive, info.active)
             try { await stream.write(blob) } finally { info.active-- }
           },
-          async close() { await stream.close(); window.benchWrites.push({ ...info, elapsedMs: performance.now() - info.start }) },
+          async close() {
+            saveMark('save-close')
+            await stream.close()
+            saveMark('save-complete')
+            window.benchWrites.push({ ...info, elapsedMs: performance.now() - info.start })
+          },
           async abort() { await stream.abort() },
         }
       }
       return handle
     }
-  })
+  }, saveDetail)
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   if (compare) page.on('console', message => {
     if (['BENCH phase verify-read', 'BENCH phase verify-parse', 'BENCH phase verify-assets', 'BENCH phase verify-complete'].includes(message.text())) console.log(message.text())
+  })
+  if (saveDetail) page.on('console', message => {
+    const prefix = 'BENCH save-phase '
+    const text = message.text()
+    if (benchmarkPhase !== 'save' || !text.startsWith(prefix)) return
+    const name = text.slice(prefix.length)
+    if (!saveMarkers.includes(name)) return
+    observedSaveMarkers.push(name)
+    mark(name)
   })
   page.on('crash', () => errors.push('renderer crashed'))
   const cdp = await context.newCDPSession(page)
@@ -231,12 +261,24 @@ try {
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits)
   report.redoMs = performance.now() - redoStart
   benchmarkPhase = 'save'
-  mark('save')
+  mark(saveDetail ? 'save-before-picker' : 'save')
+  const browserSaveStart = saveDetail ? await page.evaluate(() => performance.now()) : null
   const saveStart = performance.now()
   await page.keyboard.press('ControlOrMeta+s')
   await page.waitForFunction(() => window.benchWrites.length > 0, undefined, { timeout: 90000 })
   await page.waitForFunction(() => !document.querySelector('.ed-dirty.on'), undefined, { timeout: 45000 })
   report.saveRoundTripMs = performance.now() - saveStart
+  if (saveDetail) {
+    assert.deepEqual(observedSaveMarkers, saveMarkers, 'native save phase order')
+    mark('save-diagnostics')
+    report.saveRecoveryOverlap = await page.evaluate(start => {
+      const end = performance.now()
+      const rows = window.benchIdbWindows.filter(r => r.start <= end && (r.end === null || r.end >= start))
+      return { recovery: rows.filter(r => r.store === 'recovery').length,
+        versions: rows.filter(r => r.store === 'versions').length,
+        pending: rows.filter(r => r.end === null).length, aborted: rows.filter(r => r.outcome === 'abort').length }
+    }, browserSaveStart)
+  }
   report.native = await page.evaluate(() => window.benchWrites[0])
   if (!compare) assert(report.native.writes > 1 && report.native.maxBytes <= 1024 * 1024 && report.native.maxActive === 1,
     'native save uses bounded sequential writes')
@@ -246,7 +288,8 @@ try {
   assert(report.recovery.some(row => row.store === 'recovery' && row.chars > 140_000_000), 'full standalone recovery checkpoint acknowledged')
   const phasePeaks = phases?.stop()
   if (profile) {
-    assert.deepEqual(phasePeaks.map(r => r.phase), ['boot', 'edit', 'recovery-wait', 'heap-sample', 'undo-redo', 'save'])
+    const savePhases = saveDetail ? ['save-before-picker', ...saveMarkers, 'save-diagnostics'] : ['save']
+    assert.deepEqual(phasePeaks.map(r => r.phase), ['boot', 'edit', 'recovery-wait', 'heap-sample', 'undo-redo', ...savePhases])
     assert(phasePeaks.every(r => r.samples > 0 && r.peakMiB > 0 && r.durationMs >= 0))
     report.phasePeaks = phasePeaks
   }
@@ -299,6 +342,7 @@ try {
     nativeWriteCount: report.native.writes, nativeMaxWriteBytes: report.native.maxBytes,
     nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
     ...(profile ? { phasePeaks, workloadPeakMiB } : {}),
+    ...(saveDetail ? { saveRecoveryOverlap: report.saveRecoveryOverlap } : {}),
   }
   if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
     ...metrics, status: 'passed', completedEdits: report.editMs.length,
