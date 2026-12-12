@@ -13,6 +13,11 @@ import (
 const MaxPayload = 256 * 1024 * 1024
 const maxTDF = MaxPayload + 16*1024*1024
 
+// Sanitized classification for host qualification; never return raw SDK errors.
+// KAS audit evidence is still needed to distinguish entitlement denial from
+// other server-side permission failures.
+var errKASDenied = errors.New("OpenTDF KAS permission denied")
+
 // Adapter holds policy from the trusted host, not the document. The SDK must
 // already be configured for a verified user's session with strict TLS and
 // network confinement. This constructor does NOT authenticate the user.
@@ -107,6 +112,7 @@ func (a *Adapter) Open(ctx context.Context, tdf []byte) ([]byte, error) {
 		return nil, err
 	}
 	if err := r.Init(ctx); err != nil {
+        if errors.Is(err, sdk.ErrRewrapForbidden) { return nil, errKASDenied }
 		return nil, errors.New("OpenTDF authorization or rewrap failed")
 	}
 	out := boundedBuffer{limit: MaxPayload}
