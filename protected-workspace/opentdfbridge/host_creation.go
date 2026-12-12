@@ -2,7 +2,7 @@
 
 package opentdfbridge
 
-import "context"
+import ("context";"os")
 
 // CreationSession belongs to the trusted native host, not a renderer.
 // A reservation is bound to the admitted subject and the create permission;
@@ -29,4 +29,10 @@ func (s *CreationSession) Complete(ctx context.Context,operation string,raw []by
 // This is owner-only administrative metadata, NOT general workspace ACLs.
 func (s *CreationSession) Published(ctx context.Context)([]CreationReceipt,error){
  if s==nil{return nil,errPermission};return s.service.published(ctx)
+}
+
+// CompleteSelected imports a descriptor opened by the trusted native picker.
+// The host owns the descriptor and user consent; no renderer pathname.
+func (s *CreationSession) CompleteSelected(ctx context.Context,operation string,source *os.File)(CreationReceipt,error){
+ if s==nil{return CreationReceipt{},errPermission};return s.service.completeSelected(ctx,operation,source)
 }
