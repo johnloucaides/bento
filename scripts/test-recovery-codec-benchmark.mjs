@@ -19,7 +19,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const mode = process.env.BENTO_CODEC_MODE
 const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
 const directDecode = process.env.BENTO_RECOVERY_COMPARE === 'decode'
-const modes = directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
+const readPairs = process.env.BENTO_RECOVERY_COMPARE === 'pairs'
+const modes = readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
   for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
@@ -62,10 +63,26 @@ try {
     : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
   // Hold the previously qualified comparisons at their original allocating
   // decode path. Only the new direct variant enables setFromBase64.
-  const decodePrefix = mode === 'direct'
+  const decodePrefix = mode === 'direct' || readPairs
     ? "if (typeof Uint8Array.prototype.setFromBase64 !== 'function') throw Error('direct relay decoder unavailable'); Uint8Array.fromBase64 = () => { throw Error('allocating decoder called in direct fixture') };\n"
     : "Object.defineProperty(Uint8Array.prototype, 'setFromBase64', { value: undefined });\n"
-  writeFileSync(relay, prefix + decodePrefix + readFileSync(relay, 'utf8'))
+  // Count actual worker messages and decoded chunks in the isolated relay
+  // without retaining response bodies or changing the request/response.
+  const countsPrefix = [
+    'let fixtureReadMessages = 0, fixtureReadChunks = 0, fixturePairMessages = 0',
+    'const fixtureSend = chrome.runtime.sendMessage.bind(chrome.runtime)',
+    'chrome.runtime.sendMessage = async function(message, ...args) {',
+    '  const result = await fixtureSend(message, ...args)',
+    '  if (message?.op === "store.chunk") { fixtureReadMessages++; if (message.payload?.count === 2) fixturePairMessages++; if (result?.ok) fixtureReadChunks += Array.isArray(result.chunks) ? result.chunks.length : 1 }',
+    '  return result',
+    '}',
+    'const fixturePost = window.postMessage.bind(window)',
+    'window.postMessage = function(message, ...args) {',
+    '  if (message?.result?.bytes instanceof Uint8Array) fixturePost({ fixtureReadCounts: { messages: fixtureReadMessages, chunks: fixtureReadChunks, pairs: fixturePairMessages } }, "*")',
+    '  return fixturePost(message, ...args)',
+    '}',
+  ].join('\n') + '\n'
+  writeFileSync(relay, prefix + decodePrefix + (readPairs ? countsPrefix : '') + readFileSync(relay, 'utf8'))
   // Both ownership variants use the same native codec and current worker.
   // Revert only the response transfer list in the disposable clone variant.
   if (mode === 'clone') {
@@ -73,7 +90,7 @@ try {
       "window.postMessage(response, '*')")
   }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
-    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,')
+    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,' + (mode === 'paired' ? '\n      experimentalReadBatch: true,' : ''))
   patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
   const entry = join(work, 'entry.ts'), bundle = join(work, 'bundle.js')
   writeFileSync(entry, [
@@ -152,7 +169,17 @@ try {
   assert(incremental.result.sent < initial.result.sent * 0.2)
   await p.close()
   p = await open(file)
-  const restored = await phase(() => p.evaluate(async large => {
+  const restored = await phase(() => p.evaluate(async ({ large, readPairs }) => {
+    let counts
+    if (readPairs) counts = new Promise(resolve => {
+      const listener = ev => {
+        if (ev.source !== window || !ev.data?.fixtureReadCounts) return
+        window.removeEventListener('message', listener)
+        resolve(ev.data.fixtureReadCounts)
+      }
+      window.addEventListener('message', listener)
+      setTimeout(() => { window.removeEventListener('message', listener); resolve(null) }, 20000)
+    })
     const start = performance.now()
     const bytes = await globalThis.rig.docStore().get('recovery')
     const got = performance.now()
@@ -163,15 +190,22 @@ try {
     const doc = JSON.parse(snapshot.json)
     const inner = performance.now()
     const count = large ? 135 : 4
-    return { bytes: bytes.length, timings: { getMs: got - start, decodeMs: decoded - got,
+    return { bytes: bytes.length, ...(readPairs ? { readCounts: await counts } : {}), timings: { getMs: got - start, decodeMs: decoded - got,
       outerParseMs: outer - decoded, innerParseMs: inner - outer }, exact: doc.title === 'edited' &&
       Object.keys(doc.assets).length === count &&
       Array.from({ length: count }, (_, i) => doc.assets['media-' + i] === 'A'.repeat(999988) + String(i).padStart(12, '0')).every(Boolean) &&
       doc.slides.length === (large ? 1487 : 20) &&
       doc.slides.every((s, i) => s.id === 's' + i && s.notes === (i === 0 ? 'new' : 'N'.repeat(large ? 4000 : 100))) }
-  }, large))
+  }, { large, readPairs }))
   assert(restored.result.exact)
   assert.equal(restored.result.bytes, incremental.result.size)
+  if (readPairs) {
+    const c = restored.result.readCounts
+    assert(c && Number.isSafeInteger(c.chunks) && c.chunks > 2)
+    assert.equal(c.chunks, mode === 'paired' ? c.messages + c.pairs : c.messages)
+    assert.equal(c.messages, mode === 'paired' ? Math.ceil(c.chunks / 2) : c.chunks)
+    assert.equal(c.pairs, mode === 'paired' ? Math.floor(c.chunks / 2) : 0)
+  }
   console.log('RELAY CODEC BENCH ' + JSON.stringify({ mode, large, initial, incremental, restored }))
   await p.close()
 } finally {
