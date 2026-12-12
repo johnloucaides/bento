@@ -69,6 +69,7 @@ export const ENTRIES = [
   { rig: 'test-recovery-origin-browser.mjs', tier: 'fast', why: 'focused installed-extension and real Chromium origin authorization/cleanup regression, no packaged or historical build' },
   { rig: 'test-recovery-codec-benchmark.mjs', tier: 'full', why: 'large native/fallback A/B qualified in CI 48905293536 (26.5 s); retain exact restore and phase measurements in release sweep' },
   { rig: 'test-recovery-ownership-benchmark.mjs', tier: 'full', why: 'large ownership A/B qualified in CI 48916048062 (22.8 s); retain in release sweep' },
+  { rig: 'test-recovery-decode-benchmark.mjs', tier: 'fast', pin: true, why: 'initial large matched direct decode qualification; move to full tier after evidence' },
   { rig: 'test-slides-save-recovery-browser.mjs', tier: 'full', why: 'packaged recovery and selected-version restore took 10.2 s in CI run 48239679553; qualified in PR #34, retain all rows in the release sweep' },
   { rig: 'test-slides-sidebar-click-browser.mjs', tier: 'fast', why: 'slide-sidebar navigation and incremental thumbnail DOM identity regression; catches unnecessary whole-deck redraws in the packaged shell' },
   { rig: 'test-slides-large-deck-browser.mjs', tier: 'full', why: '100 real edits took 51.7 s on CI run 48055567444; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },

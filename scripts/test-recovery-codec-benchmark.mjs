@@ -18,7 +18,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 // JS heap affecting the next run. Force only the old codec feature branch.
 const mode = process.env.BENTO_CODEC_MODE
 const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
-const modes = ownership ? ['clone', 'transfer'] : ['fallback', 'native']
+const directDecode = process.env.BENTO_RECOVERY_COMPARE === 'decode'
+const modes = directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
   for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
@@ -59,7 +60,12 @@ try {
   const prefix = mode === 'fallback'
     ? "Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: undefined }); Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined });\n"
     : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
-  writeFileSync(relay, prefix + readFileSync(relay, 'utf8'))
+  // Hold the previously qualified comparisons at their original allocating
+  // decode path. Only the new direct variant enables setFromBase64.
+  const decodePrefix = mode === 'direct'
+    ? "if (typeof Uint8Array.prototype.setFromBase64 !== 'function') throw Error('direct relay decoder unavailable'); Uint8Array.fromBase64 = () => { throw Error('allocating decoder called in direct fixture') };\n"
+    : "Object.defineProperty(Uint8Array.prototype, 'setFromBase64', { value: undefined });\n"
+  writeFileSync(relay, prefix + decodePrefix + readFileSync(relay, 'utf8'))
   // Both ownership variants use the same native codec and current worker.
   // Revert only the response transfer list in the disposable clone variant.
   if (mode === 'clone') {
