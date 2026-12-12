@@ -80,7 +80,7 @@ export const ENTRIES = [
   { rig: 'test-slides-sidebar-click-browser.mjs', tier: 'fast', why: 'slide-sidebar navigation and incremental thumbnail DOM identity regression; catches unnecessary whole-deck redraws in the packaged shell' },
   { rig: 'test-slides-large-deck-browser.mjs', tier: 'full', why: '100 real edits took 51.7 s on CI run 48055567444; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-slides-phase-memory-browser.mjs', tier: 'full', why: '30-edit operation-window RSS profiling qualified in CI 48984905117 (29.0 s); retain in release sweep' },
-  { rig: 'test-slides-save-memory-browser.mjs', tier: 'fast', pin: true, why: 'initial native save subphase profiling qualification; move to full after evidence' },
+  { rig: 'test-slides-save-memory-browser.mjs', tier: 'full', why: '30-edit native save subphase and recovery overlap profiling qualified in CI 48992731998 (31.7 s)' },
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
