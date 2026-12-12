@@ -1361,3 +1361,39 @@ decode in a matched large fixture after behavioral qualification.
 Production incremental recovery remains disabled; trusted export,
 historical-origin enforcement, full release and endurance gates
 remain unresolved.
+
+
+## Phase 9d — direct decode qualification
+
+PR #58 merged as 05a5ea0f16f562136d15f41959d8d1a4f83ce813 after
+CI 48916333716: 17 fresh checks, zero failures; two unit and one
+actual Chromium regression row red on base, green on head, no
+waived or skipped replay. Browser origin rig 3.2s. Eight release
+checks outstanding. Native direct chunk writes, exact restoration,
+incomplete assembly rejection and older-browser fallback qualified.
+No new RSS measurement yet.
+
+## Phase 9e — matched direct decode A/B
+
+Extend the qualified comparison harness with a separate decode
+entry point. Both modes use native encoding, buffer ownership
+transfer and the same current worker and 141 MB synthetic document.
+Disable only setFromBase64 in the allocating mode; in direct mode
+require native setFromBase64 and reject allocating decoder calls
+in this multi-chunk fixture. Keep the earlier codec and ownership
+comparisons on their original allocating decode path to avoid
+confounding their controls with the new optimization.
+
+Run separate processes and profiles; require exact restored assets,
+slide notes, document metadata and assembled byte length. Report
+initial/incremental/restore sampled process-tree RSS and timing,
+including retrieval, UTF-8 decode and both JSON parses. Register
+initial large comparison in quick CI then move to full after evidence.
+No application or production extension changes in this slice.
+CI and measurements pending. Next: assess whether retrieval remains
+the dominant bottleneck; consider worker round-trip batching or a
+streaming restore architecture only with bounded memory and preserved
+generation/seal checks. Current latest measured restore peak is
+1924 MiB versus target below 1500 MiB. Production delta remains off;
+trusted export, historical origin enforcement and release/endurance
+gates remain outstanding.
