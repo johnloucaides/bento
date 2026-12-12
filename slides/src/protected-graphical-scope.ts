@@ -3,7 +3,7 @@
 export type GraphicalScope = 'catalog'|'editor'|'inspector'
 export type GraphicalExchange = (q:{id:string;method:string;params:object})=>Promise<unknown>
 const methods:Record<GraphicalScope,ReadonlySet<string>>={
- catalog:new Set(['list','launch','close']),
+ catalog:new Set(['list','launch','native.create','native.import','close']),
  editor:new Set(['open.begin','open.chunk','open.finish','commit.begin','commit.chunk','commit.finish','transfer.abort','close']),
  inspector:new Set(['list','close'])
 }
@@ -23,4 +23,24 @@ export function graphicalScope(scope:GraphicalScope,exchange:GraphicalExchange,d
   }catch{close();throw Error('compartment unavailable')}finally{busy=false}
  }
  return {exchange:request,close}
+}
+
+// A trusted native webview binding supplies this single text callback. No
+// general native function selector, URL, or filesystem argument is exposed.
+export function graphicalTextExchange(call:(json:string)=>Promise<string>):GraphicalExchange{
+ return async q=>{
+  const raw=JSON.stringify(q)
+  if(new TextEncoder().encode(raw).length>512*1024)throw Error('request too large')
+  const reply=await call(raw)
+  if(typeof reply!=='string'||reply.length>4*1024*1024||new TextEncoder().encode(reply).length>4*1024*1024)throw Error('invalid host reply')
+  return JSON.parse(reply)
+ }
+}
+export type GraphicalActionResult='published'|'cancelled'|'denied'|'unavailable'
+export function graphicalNativeAction(exchange:GraphicalExchange,method:'native.create'|'native.import',newID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')):Promise<GraphicalActionResult>{
+ const id=newID()
+ return exchange({id,method,params:{}}).then(r=>{
+  if(!r||typeof r!=='object'||!('id' in r)||r.id!==id||!('result' in r)||('error' in r))return 'unavailable'
+  const v=r.result;return v==='published'||v==='cancelled'||v==='denied'||v==='unavailable'?v:'unavailable'
+ })
 }
