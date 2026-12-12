@@ -428,3 +428,43 @@ subdivide save around picker, preparation, writable creation, native
 writes and completion; identify concurrent recovery or version writes.
 Retain security, immutable capture, exact bytes and legacy compatibility.
 Then implement a bounded change with matched peak-memory evidence.
+
+
+## B5.4 — save subphase memory and recovery overlap
+
+CI [48992731998](https://github.com/johnloucaides/bento/actions/runs/48992731998),
+head 47530810d65d2676f16a72d7087bafbbeed2ff9a: seven fresh checks,
+zero failures, six remaining release checks; 31.7 s rig. Exact saved
+media and position, bounded sequential writes, recovery and undo passed.
+
+| Window | Peak MiB | Duration ms | Samples |
+| --- | ---: | ---: | ---: |
+| Before picker | 1618 | 219.5 | 4 |
+| Picker | 1624 | 18.1 | 2 |
+| Writable open | 1629 | 18.1 | 2 |
+| Native writes | 2524 | 2663.1 | 29 |
+| Close | 2214 | 16.5 | 2 |
+| Completion | 2768 | 844.8 | 10 |
+| Save diagnostics | 2690 | 352.7 | 6 |
+
+No missed samples; two recovery and one version transactions overlapped
+save, none pending or aborted at observation. Sampled workload peak
+2768 MiB; recovery-wait peak 2164 MiB. Console markers are host-receipt
+boundaries, not exact browser allocation attribution. Short windows
+have few samples. Save completion includes asynchronous background work;
+pre-put serialization is not counted by transaction overlap observations.
+
+Source inspection: Slides schedules a recovery timer on document changes,
+including undo/redo, and a separate idle recovery+version checkpoint after
+manual save. The kernel shares one captured JSON for a paired checkpoint
+but independently initiated checkpoints still serialize and persist full
+snapshots. The save queue already structurally copies containers and shares
+immutable asset strings; native writes are bounded. Avoid removing recovery
+or version history, clearing dirty flags early, or treating a file close as
+proof of current-revision durability. Next B5.5: test the contribution of
+manual-save checkpoint versus timed autosave via controlled benchmark-only
+scheduling, with all eventual recovery and version writes acknowledged;
+then consider revision-aware serialization/coalescing of redundant captures
+only if exact identity, seal, mutation and failure semantics are preserved.
+Do not activate experimental recovery capabilities. Move this qualified rig
+to full tier and obtain final review; no production memory reduction yet.
