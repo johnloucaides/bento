@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -53,7 +53,9 @@ try {
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
     'import * as autosave from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
     'import * as stores from ' + JSON.stringify(join(root, 'kernel/src/docstore.ts')),
-    'import * as restore from ' + JSON.stringify(join(root, 'kernel/src/recovery-restore.ts')),
+    existsSync(join(root, 'kernel/src/recovery-restore.ts'))
+      ? 'import * as restore from ' + JSON.stringify(join(root, 'kernel/src/recovery-restore.ts'))
+      : 'const restore = {}',
     'configureApp({appId:"bento-slides",appName:"bento/slides",manifestUrl:"https://example.invalid/m.json"})',
     'globalThis.rig = { autosave, ...stores, ...restore }',
   ].join('\n'))
