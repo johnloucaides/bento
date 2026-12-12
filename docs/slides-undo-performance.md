@@ -489,8 +489,8 @@ and position and full post-close recovery+version acknowledgement passed.
 | Manual save round-trip ms | 3615.5 | 3010.4 |
 | Pre-save wait ms | 0.0 | 2629.6 |
 | Redo-end to paired checkpoint ms | 3655.9 | 5683.0 |
-| Recovery transactions intersecting save | 2 | 1 |
-| Version transactions intersecting save | 1 | 1 |
+| Recovery transactions through post-save wait (superseded overlap metric) | 2 | 1 |
+| Version transactions through post-save wait (superseded overlap metric) | 1 | 1 |
 | Acknowledged recovery count | 5 | 5 |
 | Logical recovery characters | 705912720 | 705912720 |
 | Version count | 2 | 2 |
@@ -511,3 +511,16 @@ legacy records, independent outcomes, ordering, seal checks and frozen
 reader compatibility. No persistent whole-document serialization cache
 or new storage schema without separate qualification. A scheduling-only
 change is not the memory solution; no new production optimization claimed.
+
+### B5.7a — review correction pending rerun
+
+Codex P2 on 6d6101f correctly identified that the original overlap counter
+extended through the paired post-save wait. The original counts above are
+not native-save overlap counts. Freeze browser timestamps at first native
+close and UI acknowledgement, before the explicit checkpoint wait; report
+both interval intersections separately, with pending/aborted status as of
+each boundary. Use half-open intervals so a transaction beginning exactly
+at close is excluded from native overlap. Continue sampling RSS through
+paired checkpoint completion; the previously recorded overall peaks and
+latencies remain valid observations. Requalify the corrected counter before
+merge, and restore full tier after the fresh run.
