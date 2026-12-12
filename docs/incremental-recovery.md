@@ -1729,3 +1729,55 @@ and identify whether streaming still retains large intermediate
 strings or whether the write side dominates. Continue legacy
 compatibility, lifecycle and 1000-edit endurance qualification.
 Production incremental recovery remains disabled.
+
+
+## Phase 9l — large integrated streaming benchmark qualified
+
+PR #66 merged as f5684d7d44d544b2a7b76fed316c04abc0bd2cb2 after
+CI 48975597250: seven fresh checks, zero failures, 20.1s benchmark;
+seven release checks outstanding. Test/report-only change; behavioral
+regression already proven in #65.
+
+| Metric | Assembled | Streamed |
+| --- | ---: | ---: |
+| Restore peak MiB | 1927 | 1812 |
+| Restore time ms | 2982 | 3550 |
+| Autosave retrieval ms | 2844 | 3395 |
+| Maximum page response bytes | 140996053 | 1048576 |
+| Initial write peak MiB | 1778 | 1777 |
+| Incremental write peak MiB | 1861 | 1860 |
+
+Both restored exactly 140996053 bytes; streamed used 278 bounded
+part reads, two status probes, no full get. Single matched run shows
+115 MiB (6.0%) lower restore peak, 19.1% slower restore. Not a
+repeatability claim. Retain streaming experimental; move benchmark
+to full tier. All three phases exceed 1500 MiB. Shift to write-side
+allocation reduction before further restore micro-optimizations.
+
+## Phase 9m — deferred recovery chunk encoding
+
+The experimental delta checkpoint now captures immutable escaped
+text slices synchronously and obtains exact UTF-8 lengths using one
+reusable <=3 MiB encodeInto scratch buffer, released before transfer.
+Do not retain all encoded fresh chunk arrays. After begin accepts
+the manifest, encode one captured slice per sequential stage, after
+the existing cancellation check; reject any length discrepancy.
+Keep eager planner mode for reference tests and matched benchmark.
+The existing wire bytes, ref ordering, generation and asset-reuse
+semantics remain unchanged. Capture still precedes asynchronous
+staging; later doc edits cannot change staged bytes. Tests compare
+manifests and captured bytes including Unicode/escapes, verify no
+retained encoded arrays in deferred plan, stage-time encoding,
+reuse and cancellation before encoding next part. Existing real
+Chromium autosave qualification also exercises the deferred path.
+
+Deferred mode retains escaped strings (potentially large), and
+performs encoding twice, once for sizing and once for staging;
+actual peak RSS and latency may not improve. No measured savings
+claimed. Next qualify and perform matched eager/deferred initial
+and incremental write A/B in installed Chromium with same fixture,
+checking exact restore, stage counts and peak process-tree RSS.
+Production delta and streaming capabilities remain disabled.
+Legacy streaming compatibility, full release, historical-origin
+and trusted-export lifecycle, and 1000-edit endurance gates
+remain outstanding.
