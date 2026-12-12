@@ -7,8 +7,17 @@ export interface LibraryLabels {
   availability: Record<WorkspaceEntry['availability'], string>
 }
 
-// A metadata-only view; launching is a host action, not a document import.
-export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvider, labels: LibraryLabels) {
+// Native host actions take no document bytes, paths or workspace IDs from the
+// catalog. The trusted host owns user consent, file selection, authorization,
+// reservations and reconciliation after an uncertain result.
+export type NativeCreationResult = 'published' | 'cancelled' | 'denied' | 'unavailable'
+export interface NativeLibraryActions {
+  createBlank(): Promise<NativeCreationResult>
+  importJSON(): Promise<NativeCreationResult>
+  labels: { create:string; importJSON:string; busy:string; results:Record<NativeCreationResult,string> }
+}
+// A metadata-only view; launching and creation are independent host actions.
+export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvider, labels: LibraryLabels, actions?: NativeLibraryActions, onClose:()=>void=()=>{}) {
   const doc = root.ownerDocument
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K) => doc.createElement(tag)
   const button = (label: string, act: () => void) => {
@@ -24,12 +33,29 @@ export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvid
   const list = make('ul')
   const refresh = button(labels.refresh, () => { void controller.search(field.value) })
   const more = button(labels.more, () => { void controller.more() })
-  const close = button(labels.close, () => { controller.close(); root.replaceChildren() })
+  const close = button(labels.close, shutdown)
+  let closed=false, creating=false
+  const actionStatus=make('p');actionStatus.setAttribute('role','status')
+  const create=button(actions?.labels.create??'',()=>{void perform('createBlank')})
+  const importJSON=button(actions?.labels.importJSON??'',()=>{void perform('importJSON')})
   const controller = createProtectedLibrary(provider, render)
+  const busyState=()=>{const state=controller.view().state;return closed||creating||state==='loading'||state==='launching'}
+  async function perform(kind:'createBlank'|'importJSON'){
+    if(!actions||busyState())return
+    creating=true;actionStatus.textContent=actions.labels.busy;render()
+    let result:NativeCreationResult='unavailable'
+    try{const value=await actions[kind]();if(['published','cancelled','denied','unavailable'].includes(value))result=value}catch{/* no raw host error */}
+    if(closed)return
+    actionStatus.textContent=actions.labels.results[result]
+    if(result==='published'){field.value='';await controller.search('')}
+    creating=false;if(!closed)render()
+  }
+  function shutdown(){if(closed)return;closed=true;controller.close();root.replaceChildren();onClose()}
   function render() {
-    const v = controller.view(), busy = v.state === 'loading' || v.state === 'launching'
+    const v = controller.view(), busy = busyState()
     status.textContent = v.state === 'ready' && !v.entries.length ? labels.empty : labels.states[v.state]
     field.disabled = submit.disabled = refresh.disabled = busy
+    create.disabled=importJSON.disabled=busy
     more.disabled = busy || !v.more; more.hidden = !v.more
     list.replaceChildren()
     for (const row of v.entries) {
@@ -41,8 +67,8 @@ export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvid
       item.append(title, info, view, edit); list.append(item)
     }
   }
-  form.addEventListener('submit', e => { e.preventDefault(); void controller.search(field.value) })
-  root.replaceChildren(heading, form, refresh, status, list, more, close)
+  form.addEventListener('submit', e => { e.preventDefault(); if(!busyState())void controller.search(field.value) })
+  root.replaceChildren(heading, form, refresh, ...(actions?[create,importJSON,actionStatus]:[]), status, list, more, close)
   void controller.search('')
-  return { close: () => { controller.close(); root.replaceChildren() } }
+  return { close:shutdown }
 }
