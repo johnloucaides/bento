@@ -1,0 +1,62 @@
+//go:build linux
+
+package opentdfbridge
+
+import (
+ "context"
+ "io"
+ "path/filepath"
+)
+
+// The registry is owner-only for this preview. A separate host policy gates
+// metadata, read, write and inspect; create permission is not consulted here.
+// Neither a published receipt nor a catalog launch proves KAS entitlement.
+type PublishedLaunch struct { Workspace, Revision, DocumentID, Mode string }
+type publishedHost struct {
+ registry creationService
+ policy func(workspace, action string) bool
+ launch func(context.Context, PublishedLaunch) error
+}
+func(h publishedHost) allowed(id,action string)bool{
+ return h.registry.valid()&&revisionID(id)&&h.policy!=nil&&h.policy(id,"metadata")&&h.policy(id,"read")&&(action=="read"||h.policy(id,action))
+}
+func(h publishedHost) records(ctx context.Context)(map[string]CreationReceipt,error){
+ rows,e:=h.registry.published(ctx);if e!=nil{return nil,e};out:=make(map[string]CreationReceipt,len(rows))
+ for _,r:=range rows{if _,ok:=out[r.Workspace];ok{return nil,errCreation};out[r.Workspace]=r};return out,nil
+}
+func(h publishedHost) lookup(ctx context.Context,id string)(CreationReceipt,error){
+ if !h.allowed(id,"read"){return CreationReceipt{},errPermission};rows,e:=h.records(ctx);if e!=nil{return CreationReceipt{},e};r,ok:=rows[id];if !ok||!h.allowed(id,"read"){return CreationReceipt{},errPermission};return r,nil
+}
+func(h publishedHost) store(r CreationReceipt)(*revisionStore,error){
+ if !h.allowed(r.Workspace,"read")||!privateDirectory(filepath.Join(h.registry.root,r.Workspace)){return nil,errPermission}
+ return openRevisionPersistence(h.registry.root,r.Workspace,h.registry.subject,h.registry.cipher,func(w bool)bool{if w{return h.allowed(r.Workspace,"write")};return h.allowed(r.Workspace,"read")})
+}
+// Bind the registry's initial receipt to the actual linear revision index;
+// do not list a missing, empty or substituted index as a new workspace.
+func boundHead(ctx context.Context,s *revisionStore,r CreationReceipt)(string,error){
+ if e:=s.authorized(ctx,false);e!=nil{return "",e};unlock,e:=s.lock(ctx);if e!=nil{return "",e};defer unlock();x,e:=s.index();if e!=nil{return "",e}
+ if len(x.Revisions)==0||x.Revisions[0].ID!=r.Revision||x.Revisions[0].Operation!=r.Operation||!revisionID(x.Head){return "",errCreation};if e=s.authorized(ctx,false);e!=nil{return "",e};return x.Head,nil
+}
+func(h publishedHost) selectWorkspace(ctx context.Context,id,revision,mode string)(*revisionStore,PublishedLaunch,error){
+ var empty PublishedLaunch
+ if !revisionID(revision)||(mode!="view"&&mode!="edit"){return nil,empty,errPermission};action:="read";if mode=="edit"{action="write"};if !h.allowed(id,action){return nil,empty,errPermission}
+ r,e:=h.lookup(ctx,id);if e!=nil{return nil,empty,e};s,e:=h.store(r);if e!=nil{return nil,empty,e};head,e:=boundHead(ctx,s,r);if e!=nil{return nil,empty,e};if head!=revision{return nil,empty,errConflict};if !h.allowed(id,action){return nil,empty,errPermission};return s,PublishedLaunch{id,revision,r.DocumentID,mode},nil
+}
+func(h publishedHost) catalog()hostCatalog{
+ var rows map[string]CreationReceipt
+ return hostCatalog{registry:func(ctx context.Context)([]CatalogRecord,error){var e error;rows,e=h.records(ctx);if e!=nil{return nil,e};out:=[]CatalogRecord{};for id:=range rows{if h.allowed(id,"read"){out=append(out,CatalogRecord{ID:id,Title:"Workspace "+id})}};return out,nil},allow:func(id string,w bool)bool{if w{return h.allowed(id,"write")};return h.allowed(id,"read")},head:func(ctx context.Context,id string)(string,error){r,ok:=rows[id];if !ok{return "",errPermission};s,e:=h.store(r);if e!=nil{return "",e};return boundHead(ctx,s,r)},launch:func(ctx context.Context,id,rev,mode string)error{if h.launch==nil{return errPermission};_,request,e:=h.selectWorkspace(ctx,id,rev,mode);if e!=nil{return e};return h.launch(ctx,request)}}
+}
+func(h publishedHost) List(ctx context.Context,q string,c *string,n int)(CatalogPage,error){return h.catalog().list(ctx,q,c,n)}
+func(h publishedHost) Launch(ctx context.Context,id,rev,mode string)(string,error){return h.catalog().open(ctx,id,rev,mode)}
+type publishedRevisions struct{s *revisionStore}
+func(r publishedRevisions)Read(ctx context.Context,id string)([]byte,error){return r.s.read(ctx,id)}
+func(r publishedRevisions)Commit(ctx context.Context,base,op string,b []byte)(string,error){return r.s.commit(ctx,base,op,b)}
+func(h publishedHost) editor(ctx context.Context,id,rev,mode string,conn io.ReadWriteCloser)error{
+ s,request,e:=h.selectWorkspace(ctx,id,rev,mode);if e!=nil{_ = conn.Close();return e}
+ return serveScoped(ctx,conn,nil,&editorChannel{revisions:publishedRevisions{s},revision:rev,documentID:request.DocumentID,mode:mode,allow:s.allow},nil)
+}
+func(h publishedHost) inventory(ctx context.Context,id,rev string)(*InventorySnapshot,error){
+ if !h.allowed(id,"inspect"){return nil,errPermission};s,request,e:=h.selectWorkspace(ctx,id,rev,"view");if e!=nil{return nil,e}
+ read:=func(ctx context.Context,revision string)([]byte,error){b,e:=s.read(ctx,revision);if e!=nil{return nil,e};doc,_,e:=documentIdentity(b);if e!=nil||doc!=request.DocumentID{clear(b);return nil,errCreation};return b,nil}
+ return newInventorySnapshot(ctx,rev,read,func()bool{return h.allowed(id,"inspect")})
+}
