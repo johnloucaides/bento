@@ -319,6 +319,31 @@ export function recoveryStatus(path, _p, deps) {
   })
 }
 
+// Experimental streaming reads only expose committed canonical chunk refs.
+// No legacy full-value or member-key access through this operation.
+export function readRecoveryPart(path, p, deps) {
+  if (deps.experimentalRecovery !== true || deps.experimentalStreamRead !== true ||
+      deps.experimentalFileObservation !== true || deps.experimentalHostWriteCoordination !== true)
+    return Promise.resolve({ ok: false, reason: 'unsupported' })
+  return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
+    if (!validTx(p?.generation) || !Number.isInteger(p?.i) || p.i < 0 ||
+        p.i >= MAX_RECOVERY_CHUNKS || Object.keys(p).some(k => k !== 'generation' && k !== 'i'))
+      return { ok: false, reason: 'bad request' }
+    const { head, generation } = await recoveryHead(path, db)
+    if (generation !== p.generation) return { ok: false, reason: 'gone' }
+    if (!Array.isArray(head?.refs)) return { ok: false, reason: 'unsupported' }
+    const ref = head.refs[p.i]
+    if (!ref) return { ok: false, reason: 'bad request' }
+    if (!Number.isInteger(ref.size) || ref.size < 0 || ref.size > CHUNK)
+      return { ok: false, reason: 'invalid chunk' }
+    const data = await db.get(refKey(path, ref))
+    if (typeof data !== 'string' || data.length !== Math.ceil(ref.size / 3) * 4 ||
+        b64Len(data) !== ref.size) return { ok: false, reason: 'invalid chunk' }
+    return { ok: true, generation, i: p.i, size: ref.size, data }
+  })
+}
+
 async function cancelPending(path, db, pending) {
   if (!pending) return
   for (const ref of pending.refs) if (ref.tx === pending.tx) await db.del(refKey(path, ref))
