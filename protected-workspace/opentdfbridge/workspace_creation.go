@@ -61,11 +61,11 @@ func blankCreation(r creationRecord)[]byte{
 func importIdentity(data []byte)(string,error){
  if len(data)==0||len(data)>revisionLimit||!utf8.Valid(data){return "",errCreation}
  id,ro,e:=documentIdentity(data);if e!=nil||ro{return "",errCreation}
- var doc struct{Version int; Size struct{Width,Height float64}; Slides []json.RawMessage}
- if json.Unmarshal(data,&doc)!=nil||doc.Version!=1||math.IsNaN(doc.Size.Width)||math.IsNaN(doc.Size.Height)||doc.Size.Width<1||doc.Size.Width>100000||doc.Size.Height<1||doc.Size.Height>100000||len(doc.Slides)==0||len(doc.Slides)>10000{return "",errCreation}
+ var doc,size map[string]json.RawMessage;var version int;var width,height float64;var slides []json.RawMessage
+ if json.Unmarshal(data,&doc)!=nil||json.Unmarshal(doc["version"],&version)!=nil||version!=1||json.Unmarshal(doc["size"],&size)!=nil||json.Unmarshal(size["width"],&width)!=nil||json.Unmarshal(size["height"],&height)!=nil||math.IsNaN(width)||math.IsNaN(height)||width<1||width>100000||height<1||height>100000||json.Unmarshal(doc["slides"],&slides)!=nil||len(slides)==0||len(slides)>10000{return "",errCreation}
  seen:=map[string]bool{};count:=0
- for _,raw:=range doc.Slides{var slide struct{ID string;Elements []json.RawMessage};if json.Unmarshal(raw,&slide)!=nil||slide.ID==""||len(slide.ID)>512||seen[slide.ID]||slide.Elements==nil||len(slide.Elements)>10000{return "",errCreation};seen[slide.ID]=true;ids:=map[string]bool{}
-  for _,raw:=range slide.Elements{var el struct{ID,Type string};count++;if count>100000||json.Unmarshal(raw,&el)!=nil||el.ID==""||len(el.ID)>512||el.Type==""||len(el.Type)>128||ids[el.ID]{return "",errCreation};ids[el.ID]=true}
+ for _,raw:=range slides{var slide map[string]json.RawMessage;var slideID string;var elements []json.RawMessage;if json.Unmarshal(raw,&slide)!=nil||json.Unmarshal(slide["id"],&slideID)!=nil||slideID==""||len(slideID)>512||seen[slideID]||json.Unmarshal(slide["elements"],&elements)!=nil||elements==nil||len(elements)>10000{return "",errCreation};seen[slideID]=true;ids:=map[string]bool{}
+  for _,raw:=range elements{var el map[string]json.RawMessage;var elID,kind string;count++;if count>100000||json.Unmarshal(raw,&el)!=nil||json.Unmarshal(el["id"],&elID)!=nil||json.Unmarshal(el["type"],&kind)!=nil||elID==""||len(elID)>512||kind==""||len(kind)>128||ids[elID]{return "",errCreation};ids[elID]=true}
  }
  return id,nil
 }
