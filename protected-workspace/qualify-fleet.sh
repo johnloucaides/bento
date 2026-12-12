@@ -44,6 +44,7 @@ if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
 else
   record receipt-validation 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
+run classical-boundary 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v classical_boundary_test.go'
 run native-build 300 bash -c 'cd protected-workspace/opentdfbridge && go test -c -o "$1" chromium_messaging.go chromium_roles_fixture_test.go graphical_bridge.go published_host.go published_host_test.go workspace_creation.go revision_persistence.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go' _ "$evidence/native-roles"
 run inspector-build 120 env TSC="$bento/slides/node_modules/.bin/tsc" node protected-workspace/test-fixtures/chromium/build-real-inspector.mjs "$evidence/inspector"
 if passed native-build && passed inspector-build; then
@@ -64,7 +65,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation model-slides model-canvas graphical-build native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation model-slides model-canvas graphical-build classical-boundary native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
