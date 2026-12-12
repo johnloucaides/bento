@@ -524,3 +524,21 @@ at close is excluded from native overlap. Continue sampling RSS through
 paired checkpoint completion; the previously recorded overall peaks and
 latencies remain valid observations. Requalify the corrected counter before
 merge, and restore full tier after the fresh run.
+
+### B5.7b — corrected repeat qualified
+
+CI [49005551403](https://github.com/johnloucaides/bento/actions/runs/49005551403), head b7a73a667f505d35ae1ed388f715033bb45e27d9: five fresh checks, zero failures, nine remaining release checks; 60.2 s rig. Both arms acknowledged the full manual pair and passed saved-media/position integrity; no missed samples.
+
+| Metric | Immediate | Drained |
+| --- | ---: | ---: |
+| Native write peak MiB | 2490 | 2272 |
+| Completion peak MiB | 2768 | 2770 |
+| Overall peak MiB | 2768 | 2770 |
+| Native-close overlap recovery / versions | 1 / 0 | 0 / 0 |
+| UI-ack overlap recovery / versions | 2 / 1 | 1 / 1 |
+| Pending at UI ack | 1 | 0 |
+| Save round-trip ms | 3711.3 | 3302.5 |
+| Redo-end to paired checkpoint ms | 3768.7 | 6015.5 |
+| Recovery logical characters | 705912720 | 705912720 |
+
+Second pair confirms no overall peak reduction, despite eliminating native-write recovery overlap. Total completion takes 59.6% longer with drain. Reject mandatory wait. Codex review of b7a73a6 completed without findings. Return benchmark to full tier; final CI/review required for updated head. Next isolate full-string capture and storage costs rather than shifting timing.
