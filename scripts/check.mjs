@@ -634,13 +634,13 @@ function report(c, r) {
       } catch { /* diagnostics never substitute for a passing rig */ }
     }
   }
-  if (r.status === 'ok' && ['test-recovery-codec-benchmark.mjs', 'test-recovery-ownership-benchmark.mjs', 'test-recovery-decode-benchmark.mjs', 'test-recovery-read-pair-benchmark.mjs', 'test-recovery-stream-benchmark.mjs'].includes(label(s)) && r.out) {
+  if (r.status === 'ok' && ['test-recovery-codec-benchmark.mjs', 'test-recovery-ownership-benchmark.mjs', 'test-recovery-decode-benchmark.mjs', 'test-recovery-read-pair-benchmark.mjs', 'test-recovery-stream-benchmark.mjs', 'test-recovery-write-benchmark.mjs'].includes(label(s)) && r.out) {
     const prefix = 'RELAY CODEC BENCH '
     for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
       if (line.length > 4096) continue
       try {
         const raw = JSON.parse(line.slice(prefix.length))
-        if (!['fallback', 'native', 'clone', 'transfer', 'allocating', 'direct', 'single', 'paired', 'assembled', 'streamed'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
+        if (!['fallback', 'native', 'clone', 'transfer', 'allocating', 'direct', 'single', 'paired', 'assembled', 'streamed', 'eager-write', 'deferred-write'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
         const pick = value => ({ ms: value?.ms, peakMiB: value?.peakMiB })
         const initial = { ...pick(raw.initial), sent: raw.initial?.result?.sent, size: raw.initial?.result?.size }
         const incremental = { ...pick(raw.incremental), sent: raw.incremental?.result?.sent, size: raw.incremental?.result?.size }
@@ -657,6 +657,15 @@ function report(c, r) {
           const streamCounts = streaming ? Object.fromEntries(
             ['status', 'parts', 'assembled', 'responses', 'bytes', 'maxResponseBytes'].map(k => [k, raw.restored?.result?.streamCounts?.[k]])) : null
           if (streamCounts && !Object.values(streamCounts).every(n => Number.isSafeInteger(n) && n >= 0)) continue
+          const writeEncoding = ['eager-write', 'deferred-write'].includes(raw.mode)
+          if (writeEncoding) {
+            const keys = ['planMs', 'transferMs', 'retainedEncoded', 'capturedChars', 'stages', 'maxStageBytes']
+            const extract = phase => Object.fromEntries(keys.map(k => [k, phase?.result?.writeMetrics?.[k]]))
+            const a = extract(raw.initial), b = extract(raw.incremental)
+            if (![...Object.values(a), ...Object.values(b)].every(n => Number.isFinite(n) && n >= 0)) continue
+            initial.writeMetrics = a
+            incremental.writeMetrics = b
+          }
           console.log(prefix + JSON.stringify({ mode: raw.mode, large: raw.large, initial, incremental, restored: { ...restored, timings, ...(counts ? { readCounts: counts } : {}), ...(streamCounts ? { streamCounts } : {}) } }))
         }
       } catch { /* diagnostic is not a substitute for the passing rig */ }

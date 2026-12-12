@@ -21,7 +21,8 @@ const ownership = process.env.BENTO_RECOVERY_COMPARE === 'ownership'
 const directDecode = process.env.BENTO_RECOVERY_COMPARE === 'decode'
 const readPairs = process.env.BENTO_RECOVERY_COMPARE === 'pairs'
 const streamRestore = process.env.BENTO_RECOVERY_COMPARE === 'stream'
-const modes = streamRestore ? ['assembled', 'streamed'] : readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
+const writeEncoding = process.env.BENTO_RECOVERY_COMPARE === 'write-encoding'
+const modes = writeEncoding ? ['eager-write', 'deferred-write'] : streamRestore ? ['assembled', 'streamed'] : readPairs ? ['single', 'paired'] : directDecode ? ['allocating', 'direct'] : ownership ? ['clone', 'transfer'] : ['fallback', 'native']
 if (!mode) {
   for (const codec of modes) {
     const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
@@ -64,7 +65,7 @@ try {
     : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
   // Hold the previously qualified comparisons at their original allocating
   // decode path. Only the new direct variant enables setFromBase64.
-  const decodePrefix = mode === 'direct' || readPairs || streamRestore
+  const decodePrefix = mode === 'direct' || readPairs || streamRestore || writeEncoding
     ? "if (typeof Uint8Array.prototype.setFromBase64 !== 'function') throw Error('direct relay decoder unavailable'); Uint8Array.fromBase64 = () => { throw Error('allocating decoder called in direct fixture') };\n"
     : "Object.defineProperty(Uint8Array.prototype, 'setFromBase64', { value: undefined });\n"
   // Count actual worker messages and decoded chunks in the isolated relay
@@ -92,7 +93,7 @@ try {
   }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
     '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,' + (mode === 'paired' ? '\n      experimentalReadBatch: true,' : '') +
-    (streamRestore ? '\n      experimentalHostWriteCoordination: true,' : '') +
+    (streamRestore || writeEncoding ? '\n      experimentalHostWriteCoordination: true,' : '') +
     (mode === 'streamed' ? '\n      experimentalStreamRead: true,' : ''))
   patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", (mode === 'streamed' ? "'saveas', 'store', 'recovery-delta-v1', 'recovery-stream-read-v1']" : "'saveas', 'store', 'recovery-delta-v1']"))
   const entry = join(work, 'entry.ts'), bundle = join(work, 'bundle.js')
@@ -141,7 +142,7 @@ try {
   writeFileSync(file, '<!doctype html><script id="bento-doc">{"format":"bento/slides","docId":"codec-fixture"}</' +
     'script><script src="bundle.js"></script>')
   let p = await open(file)
-  const initial = await phase(() => p.evaluate(async large => {
+  const initial = await phase(() => p.evaluate(async ({ large, writeEncoding, mode }) => {
     const { docStore, negotiatedRecoveryTransport, planRecoveryChunks, transferRecoveryChunks } = globalThis.rig
     const real = negotiatedRecoveryTransport(docStore())
     const doc = { docId: 'codec-fixture', title: 'initial',
@@ -155,26 +156,53 @@ try {
     const write = async base => {
       const status = await real.status()
       if (!status.ok) throw Error('status refused: ' + status.reason)
-      const plan = planRecoveryChunks(doc, Date.now(), status.generation, base)
-      let sent = 0
-      const transport = { ...real, stage: (tx, i, bytes) => { sent += bytes.length; return real.stage(tx, i, bytes) } }
+      const planStart = performance.now()
+      const plan = planRecoveryChunks(doc, Date.now(), status.generation, base, mode === 'deferred-write' ? 'deferred' : 'eager')
+      const planMs = performance.now() - planStart
+      if (!plan) throw Error('planner refused fixture')
+      // Report logical retained bytes, not guessed heap usage. Neither
+      // counting pass materializes text or copies any byte arrays.
+      const retainedEncoded = writeEncoding ? [...plan.fresh.values()].reduce((n, bytes) => n + bytes.byteLength, 0) : 0
+      const capturedChars = writeEncoding && plan.deferred ? [...plan.deferred.values()].reduce((n, text) => n + text.length, 0) : 0
+      let sent = 0, stages = 0, maxStageBytes = 0, exactStages = true
+      const transport = { ...real, stage: (tx, i, bytes) => {
+        sent += bytes.length
+        stages++
+        maxStageBytes = Math.max(maxStageBytes, bytes.byteLength)
+        exactStages &&= bytes.byteLength === plan.sizes[i]
+        return real.stage(tx, i, bytes)
+      } }
+      const transferStart = performance.now()
       const result = await transferRecoveryChunks(transport, plan, () => false)
+      const transferMs = performance.now() - transferStart
       if (result.kind !== 'stored') throw Error('transfer refused: ' + result.kind)
-      return { base: result.base, sent, size: plan.sizes.reduce((a, b) => a + b, 0) }
+      if (writeEncoding) {
+        if (!exactStages || stages !== (plan.deferred ?? plan.fresh).size) throw Error('stage manifest mismatch')
+        if (mode === 'deferred-write' ? (!plan.deferred || retainedEncoded !== 0) :
+          (plan.deferred || retainedEncoded !== sent)) throw Error('incorrect write encoding path')
+      }
+      return { base: result.base, sent, size: plan.sizes.reduce((a, b) => a + b, 0),
+        ...(writeEncoding ? { writeMetrics: { planMs, transferMs, retainedEncoded, capturedChars, stages, maxStageBytes } } : {}) }
     }
     const first = await write()
     globalThis.codecFixture = { doc, write, base: first.base }
-    return { sent: first.sent, size: first.size }
-  }, large))
+    return { sent: first.sent, size: first.size, ...(writeEncoding ? { writeMetrics: first.writeMetrics } : {}) }
+  }, { large, writeEncoding, mode }))
   assert(initial.result.sent >= (large ? 140000000 : 4000000))
   assert.equal(initial.result.sent, initial.result.size)
   const incremental = await phase(() => p.evaluate(async () => {
     const { doc, write, base } = globalThis.codecFixture
     doc.title = 'edited'; doc.slides[0].notes = 'new'
     const result = await write(base)
-    return { sent: result.sent, size: result.size }
+    return { sent: result.sent, size: result.size, ...(result.writeMetrics ? { writeMetrics: result.writeMetrics } : {}) }
   }))
   assert(incremental.result.sent < initial.result.sent * 0.2)
+  if (writeEncoding) for (const phaseResult of [initial.result, incremental.result]) {
+    const m = phaseResult.writeMetrics
+    assert(m && m.stages > 0 && m.maxStageBytes <= 3 * 1024 * 1024)
+    assert.equal(m.retainedEncoded, mode === 'deferred-write' ? 0 : phaseResult.sent)
+    assert(mode !== 'deferred-write' || m.capturedChars > 0)
+  }
   await p.close()
   p = await open(file)
   const restored = await phase(() => p.evaluate(async ({ large, readPairs, streamRestore }) => {

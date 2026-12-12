@@ -1781,3 +1781,45 @@ Production delta and streaming capabilities remain disabled.
 Legacy streaming compatibility, full release, historical-origin
 and trusted-export lifecycle, and 1000-edit endurance gates
 remain outstanding.
+
+
+## Phase 9m — deferred encoding qualification
+
+PR #67 merged as bc366762a94dc1ff48b9e1636ae73b6e2b4e5583 after
+CI 48977059223: 30 fresh checks, zero failures; four planner/transfer
+regression rows red on base, green on head, no skipped or waived
+replay. Autosave rig 9.8s, installed Chromium origin rig 2.3s;
+281 checks left to release qualification in this affected run.
+No new measured peak RSS improvement yet.
+
+## Phase 9n — matched large eager/deferred write A/B
+
+Reuse the installed Chromium benchmark and compare only the
+planner's encoding mode, holding native direct relay codec,
+ownership transfer, independent file observation, host write
+coordination, worker, 141 MB fixture and assembled restore path
+constant. Separate child processes and profiles. Measure sampled
+initial and incremental write peaks, end-to-end durations,
+planning and transfer durations, number of stages, maximum stage
+bytes, retained encoded bytes and captured escaped UTF-16 code
+units at planning completion. Require exact staged manifest lengths,
+successful commit, unchanged logical incremental transfer reduction
+and exact restoration of every asset and slide. The deferred
+planner must retain zero encoded fresh arrays, eager must retain
+the full sent byte count; deferred text code units are not a
+physical heap measurement. Keep existing comparisons eager to
+preserve previous controls. Report bounded validated metrics in
+CI and move the slow comparison to full tier after qualification.
+
+CI and measurements pending. This comparison isolates the planner
+and transfer pipeline, not the complete autosave/version checkpoint.
+Deferred mode may retain large escaped strings and may cost an extra
+encoding pass, so no physical memory or latency improvement is
+claimed. Current targets below 1500 MiB remain unmet in all three
+phases. Select next work from measured initial and incremental write
+results: if deferred mode does not improve memory, investigate
+capturing unescaped asset slices or bounded escaping at stage time,
+without weakening synchronous capture, wire compatibility or seal
+checks. Keep production incremental recovery and streaming disabled.
+Legacy compatibility, security lifecycle, full release qualification
+and 1000-edit endurance remain open.
