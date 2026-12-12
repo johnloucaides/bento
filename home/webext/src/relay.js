@@ -181,7 +181,13 @@ window.addEventListener('message', async (ev) => {
   if (typeof d.op === 'string' && d.op.startsWith('store.')) {
     let result
     try { result = await storeRequest(d.op, d.payload) } catch (e) { result = { ok: false, reason: String(e?.message || e) } }
-    window.postMessage({ [CH]: true, dir: 'res', id: d.id, result }, '*')
+    const response = { [CH]: true, dir: 'res', id: d.id, result }
+    // The successful get owns a fresh, complete byte buffer. Transfer
+    // ownership to the page rather than structured-cloning the entire
+    // restored document; nothing in the relay uses it after posting.
+    if (d.op === 'store.get' && result?.ok && result.bytes instanceof Uint8Array) {
+      window.postMessage(response, '*', [result.bytes.buffer])
+    } else window.postMessage(response, '*')
     return
   }
 
