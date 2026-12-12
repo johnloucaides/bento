@@ -468,3 +468,46 @@ then consider revision-aware serialization/coalescing of redundant captures
 only if exact identity, seal, mutation and failure semantics are preserved.
 Do not activate experimental recovery capabilities. Move this qualified rig
 to full tier and obtain final review; no production memory reduction yet.
+
+
+## B5.7 — scheduling-only A/B qualification
+
+CI [48993493994](https://github.com/johnloucaides/bento/actions/runs/48993493994),
+head e0ea9accf5515f41e498e11a18378ad4f1ab7563: seven fresh checks,
+zero failures, seven remaining release checks; 54.1 s matched rig.
+Both schedules used the same 141197376-byte body, 1487 slides, 30 edits,
+1134 bounded native writes and 142147470 saved bytes. Exact saved media
+and position and full post-close recovery+version acknowledgement passed.
+
+| Metric | Immediate | Drained |
+| --- | ---: | ---: |
+| Native write peak MiB | 2584 | 2282 |
+| Save completion peak MiB | 2700 | 2725 |
+| Workload peak MiB | 2711 | 2725 |
+| Recovery-wait peak MiB | 2070 | 2201 |
+| Native write ms | 2663.4 | 2056.2 |
+| Manual save round-trip ms | 3615.5 | 3010.4 |
+| Pre-save wait ms | 0.0 | 2629.6 |
+| Redo-end to paired checkpoint ms | 3655.9 | 5683.0 |
+| Recovery transactions intersecting save | 2 | 1 |
+| Version transactions intersecting save | 1 | 1 |
+| Acknowledged recovery count | 5 | 5 |
+| Logical recovery characters | 705912720 | 705912720 |
+| Version count | 2 | 2 |
+
+No missed samples or observed aborted transactions. Waiting reduced
+native-write peak 11.7% but did not reduce total peak, and increased
+end-to-end time 55.4%. Reject mandatory pre-save drain as production
+policy. One sequential pair, not allocation attribution or proof of
+repeatability. Reverse-order repeat remains available. Promote to full.
+
+Next B5.8: isolate the cost of the legacy full-string local checkpoint,
+including capture/stringify, recovery put and version add, with the
+same immutable large fixture and existing exact wire format. Use fresh
+browser contexts, retain paired checkpoint acknowledgment and exact
+restoration. Investigate bounded capture that avoids full media encoding
+intermediates and unnecessary repeat captures, but retain string-valued
+legacy records, independent outcomes, ordering, seal checks and frozen
+reader compatibility. No persistent whole-document serialization cache
+or new storage schema without separate qualification. A scheduling-only
+change is not the memory solution; no new production optimization claimed.
