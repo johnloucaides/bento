@@ -343,9 +343,24 @@ One sequential pair is not repeatability or attribution to individual
 optimizations. 2760 MiB workload peak does not meet the 1500 MiB target;
 this full editor workload is distinct from the hosted recovery rig.
 
-Before merging, move the comparison to full tier and make the historic
-fork pin reproducible after future runtime changes by building its exact
-checkout when the current shell cannot be proven equivalent. Retain
-strict lockfile/pin checks; qualify that path and obtain final review.
+Before merging, qualify isolated historical builds (B3.4), move the
+comparison to full tier and obtain final review.
 Repeat in reverse order and test actual large files and longer endurance
 as separate checkpoints. No production change or full release claim.
+
+
+### B3.4 — exact historical build inputs
+
+Build both variants from fresh detached checkouts of their full pinned
+SHAs, independently of the current checkout's shell or runtime paths.
+Verify checked-out SHAs and byte-identical pinned slides lockfiles. Reuse
+current installed dependencies only if its lock matches; otherwise run
+bounded npm ci against the historical fork lock in its isolated checkout
+and copy that dependency set to upstream. Fail closed on unequal pinned
+locks, checkout, install or build errors; report explicit failed records.
+Build both before starting the two sequential browser workloads. No
+runtime modifications to either pin. Keep the initial exact-build retry
+in fast CI until actual qualification, then move this long rig to full.
+Historical dependency installation fallback and longer timeout budget
+remain to be exercised if current lock differs. Pin changes must be
+explicit; this is a repeatable historical pair, not a moving upstream test.
