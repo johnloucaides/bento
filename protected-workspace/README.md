@@ -119,3 +119,20 @@ rm -rf "$tmp"
 ```
 
 Full-checkout reproduction with real catalog/diagnostic declarations, full SDK build/lock, live KAS, actual native renderer bridge, OS confinement, full browser/graphical editor and fleet qualification remain NOT RUN. No standalone runtime changes. Next critical path: qualify real OpenTDF #920 with two entitled/unentitled identities and the actual SDK-backed store, then supply trusted renderer bridge and full graphical editor. Do not treat the fixture key or test-only process as a deployable service. No production data, merge or preview admission.
+
+## Turn 15 — restricted graphical editing slice (partial)
+
+Added slides/src/protected-canvas.ts and an optional editor extension lifecycle in protected-editor.ts / protected-entry.ts. When the trusted host supplies CanvasLabels, the protected entry mounts a graphical SVG view of the current slide alongside the title/notes editor. Users select objects visually or from a dropdown, apply X/Y/W/H changes, and replace supported plain text (escaped into the model); each successful change goes through Store.commit and the existing protected autosave scheduler. The canvas refreshes on navigation and permission-state change and is removed on close. No ordinary Editor or renderer import, asset resolution, HTML execution, file output, network, presentation or legacy persistence initialization. This is deliberately approximate: simple rect/ellipse/text only, limited colors, text preview truncated to 256 characters, no full typography/rotation/slide background fidelity, no drag, insertion/deletion, media or presentation mode. Unsupported elements with valid geometry are shown as placeholders; hidden/invalid geometry is not drawn. Unapplied field edits are transient and are not part of the document until Apply. Selected object edits reject locked/hidden objects, unknown selected fields, rich markup, duplicate IDs, invalid geometry and known cross-element dependencies; this conservative check does not establish complete semantic reference safety. Canvas caps a slide at 1,000 elements. No claim of full graphical editor support or security confinement. Standalone entry unchanged.
+
+Actual local Node 22.16.0 / TypeScript 5.8.3: strict isolated compilation with noUnusedLocals/noUnusedParameters of protected-canvas.ts PASS; 4/4 tests PASS, zero FAIL/SKIP. Tests cover escaped plain text, one-commit geometry updates, preservation of untouched elements, invalid geometry/identity and known dependency guards. Matching committed Git blobs: protected-canvas.ts 255b396a7745e25bea965631b906c687773b41d5; test-protected-canvas.cjs a07b99bcd03813523ea9d91f5deb1df344d2b226. Browser smoke harness test-protected-canvas-browser.cjs 74de2d325afefebaea98caed5470b662432247f5 attempted against Chromium; ETIMEDOUT after 10 seconds, no DOM result, NOT PASS. Browser harness uses a disposable synthetic fixture and no-sandbox is not a Forge configuration. Existing editor lifecycle changes and full entry/actual model typecheck/build NOT RUN; added scripts/test-protected-canvas.ts full-checkout model/store round-trip rig (NOT RUN). Reproduce isolated tests:
+
+```sh
+tmp=$(mktemp -d)
+tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$tmp/out" slides/src/protected-canvas.ts
+cp protected-workspace/test-protected-canvas*.cjs "$tmp/"
+(cd "$tmp" && node --test test-protected-canvas.cjs)
+(cd "$tmp" && node test-protected-canvas-browser.cjs)
+rm -rf "$tmp"
+```
+
+Next: isolate/reuse the real rendering and canvas mutation primitives under an independently enforced host profile, qualify with real Store/browser and add safe object creation/editing and presentation; do not enable ordinary Editor until legacy export/recovery/sharing and external resources are independently blocked. Streaming and actual native host/SDK/KAS/Forge configuration remain outstanding; #920 is still a critical dependency. No preview admission or merge.
