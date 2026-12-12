@@ -173,10 +173,21 @@ async function storeRequest(op, payload) {
       const out = new Uint8Array(m.size)
       let at = 0
       let gone = false
-      for (let i = 0; i < m.n; i++) {
-        const c = await ask('store.chunk', { name: payload.name, tx: m.tx, i })
+      for (let i = 0; i < m.n;) {
+        // Only the worker's head response can opt this read into batching.
+        // Never request more than two chunks or batch member key reads.
+        const paired = payload.name === 'recovery' && m.batch === 2 && i + 2 <= m.n
+        const c = await ask('store.chunk', { name: payload.name, tx: m.tx, i, ...(paired ? { count: 2 } : {}) })
         if (!c?.ok) { if (c?.reason === 'gone') { gone = true; break } return c }
-        at += decodeInto(out, at, c.data)
+        if (paired) {
+          if (!Array.isArray(c.chunks) || c.chunks.length !== 2)
+            return { ok: false, reason: 'invalid recovery batch' }
+          for (const data of c.chunks) at += decodeInto(out, at, data)
+          i += 2
+        } else {
+          at += decodeInto(out, at, c.data)
+          i++
+        }
       }
       if (!gone) {
         if (at !== out.length) return { ok: false, reason: 'invalid recovery length' }
