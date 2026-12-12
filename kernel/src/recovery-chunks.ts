@@ -39,7 +39,7 @@ const encoder = new TextEncoder()
 export function planRecoveryChunks(
   doc: KernelDoc, at: number, expected: string | null,
   base?: RecoveryChunkBase,
-  encoding: 'eager' | 'deferred' = 'eager',
+  encoding: 'eager' | 'deferred' | 'bounded-ascii' = 'eager',
 ): RecoveryChunkPlan | null {
   const { collab: _collab, assets, ...metadata } = doc as KernelDoc & {
     collab?: unknown; assets?: unknown
@@ -95,6 +95,35 @@ export function planRecoveryChunks(
     }
     return { indices, sizes: lengths }
   }
+  // For printable ASCII assets without quote or backslash, double JSON
+  // escaping is exactly two escaped quotes around the original value.
+  // Encode the virtual string in the original planner's chunk boundaries
+  // without constructing or retaining a whole escaped copy. No raw Unicode
+  // or control characters are eligible for this specialized path.
+  function appendAsciiAsset(value: string): { indices: number[]; sizes: number[] } | null {
+    const indices: number[] = [], lengths: number[] = []
+    const length = value.length + 4
+    const cap = Math.floor(RECOVERY_CHUNK_BYTES / 3)
+    for (let i = 0; i < length; i += cap) {
+      const end = Math.min(length, i + cap)
+      const size = end - i
+      if (parts.length >= RECOVERY_MAX_CHUNKS || total + size > RECOVERY_MAX_BYTES) return null
+      const bytes = new Uint8Array(size)
+      const start = Math.max(i, 2), stop = Math.min(end, value.length + 2)
+      if (stop > start) {
+        const result = encoder.encodeInto(value.slice(start - 2, stop - 2), bytes.subarray(start - i, stop - i))
+        if (result.read !== stop - start || result.written !== stop - start) return null
+      }
+      // The virtual prefix and suffix are each backslash + double quote.
+      for (const position of [0, 1, length - 2, length - 1]) {
+        if (position >= i && position < end)
+          bytes[position - i] = position === 0 || position === length - 2 ? 92 : 34
+      }
+      indices.push(parts.length); lengths.push(size)
+      if (!add({ size }, size, bytes)) return null
+    }
+    return { indices, sizes: lengths }
+  }
   // Snapshot.json is itself a JSON string. Quote fragments twice, without
   // the surrounding quotes on the outer string. This is exactly what the
   // old JSON.parse(snapshot).json reader expects.
@@ -119,7 +148,8 @@ export function planRecoveryChunks(
           // Changed values alone are quoted and encoded. JSON.stringify(value)
           // produces exact inner JSON escaping, including lone surrogates.
           if (value.length > RECOVERY_MAX_BYTES - total) return null
-          const added = append(escaped(JSON.stringify(value)))
+          const added = encoding === 'bounded-ascii' && !/[^\x20-\x21\x23-\x5b\x5d-\x7e]/.test(value)
+            ? appendAsciiAsset(value) : append(escaped(JSON.stringify(value)))
           if (!added) return null
           next.set(key, { value, ...added })
         }
