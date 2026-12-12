@@ -750,6 +750,10 @@ runs:
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-bounded-ascii-benchmark.mjs
 
+    - name: Profile standalone recovery capture and paired IndexedDB writes
+      shell: bento-step {0}
+      run: node scripts/test-local-recovery-profile-browser.mjs
+
     - name: Phase-window RSS sampling accounting
       shell: bento-step {0}
       run: node scripts/test-phase-memory.mjs
