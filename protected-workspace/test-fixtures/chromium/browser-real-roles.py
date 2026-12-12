@@ -58,12 +58,13 @@ with sync_playwright() as p:
                     page.get_by_label("Title", exact=True).fill("Synthetic edited title")
                     page.get_by_label("Notes", exact=True).fill("Synthetic notes")
                     page.get_by_role("button", name="Save", exact=True).click()
+                    page.wait_for_function("document.querySelector('#fixture-status').dataset.committed==='true'")
                     page.wait_for_function("Array.from(document.querySelectorAll('main [role=status]')).some(x=>x.textContent==='Saved')")
                     page.get_by_role("button", name="Present", exact=True).click()
                     page.wait_for_function("Array.from(document.querySelectorAll('main [role=status]')).some(x=>x.textContent.startsWith('Restricted presentation — 1 / 1'))")
                     page.get_by_role("button", name="Stop presenting", exact=True).click()
                 page.get_by_role("button", name="Close", exact=True).click()
-                page.wait_for_function("document.querySelector('#fixture-status').textContent==='Session ended'")
+                page.wait_for_function("document.querySelector('#fixture-status').textContent==='CLOSE PASS'")
                 assert page.locator("main").inner_html() == ""
                 print("CHROMIUM_REAL_ROLE_PASS", role)
             finally:
