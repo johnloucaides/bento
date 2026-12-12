@@ -21,8 +21,10 @@ try {
     'import * as recovery from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
     'configureApp({appId:"local-recovery-profile",appName:"Profile",manifestUrl:"https://local-recovery.test/manifest"})',
-    'import { boundedLocalRecoveryJSON } from ' + JSON.stringify(join(root, 'kernel/src/recovery-local-json.ts')),
-    'globalThis.rig = { ...recovery, boundedLocalRecoveryJSON }',
+    ...(mode === 'bounded' ? [
+      'import { boundedLocalRecoveryJSON } from ' + JSON.stringify(join(root, 'kernel/src/recovery-local-json.ts')),
+      'globalThis.rig = { ...recovery, boundedLocalRecoveryJSON }',
+    ] : ['globalThis.rig = recovery']),
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + out])
   bundle = readFileSync(out, 'utf8')
