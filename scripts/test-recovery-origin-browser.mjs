@@ -28,6 +28,21 @@ try {
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
     '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,\n      experimentalHostWriteCoordination: true,')
   patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
+  // Observe the real isolated-world sender buffer after the browser posts
+  // it. This instrumentation neither modifies the transfer list nor mocks
+  // postMessage. Only the disposable extension copy is changed.
+  const relay = join(ext, 'src/relay.js')
+  const observe = [
+    'const fixturePost = window.postMessage.bind(window)',
+    'window.postMessage = function(message, ...args) {',
+    '  const bytes = message?.result?.bytes',
+    '  const size = bytes instanceof Uint8Array ? bytes.byteLength : 0',
+    '  const answer = fixturePost(message, ...args)',
+    '  if (size) fixturePost({ fixtureTransfer: { size, detached: bytes.buffer.byteLength === 0 } }, "*")',
+    '  return answer',
+    '}',
+  ].join('\n')
+  writeFileSync(relay, observe + '\n' + readFileSync(relay, 'utf8'))
   const entry = join(work, 'entry.ts'), bundle = join(work, 'bundle.js')
   writeFileSync(entry, [
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
@@ -131,9 +146,19 @@ try {
     globalThis.fixture = { doc, key, counts }
     const summaries = await autosave.listVersionSummaries(docId)
     const version = await autosave.readVersion(docId, key)
+    const transfer = new Promise(resolve => {
+      const listener = ev => {
+        if (ev.source !== window || !ev.data?.fixtureTransfer) return
+        window.removeEventListener('message', listener)
+        resolve(ev.data.fixtureTransfer)
+      }
+      window.addEventListener('message', listener)
+      setTimeout(() => { window.removeEventListener('message', listener); resolve(null) }, 5000)
+    })
     const recovery = await autosave.getRecovery(docId)
+    const observedTransfer = await transfer
     return { stored, authorized: summaries.some(v => v.id === key) && version?.docId === docId && recovery?.title === doc.title,
-      counts: await counts() }
+      counts: await counts(), observedTransfer }
   }, { docId, other })
   assert(initial.stored && initial.authorized, 'plain host status allows actual version and recovery reads: ' + JSON.stringify(initial))
   assert.deepEqual(initial.counts, [[1,1,1,1],[1,1,1,1]], 'initial page-origin rows exist in both databases')
@@ -141,6 +166,8 @@ try {
     console.log((ok ? 'ok    ' : 'FAIL  ') + name)
     assert(ok, name)
   }
+  row(initial.observedTransfer?.size > 10000 && initial.observedTransfer.detached === true,
+    'actual Chromium isolated-world recovery response transfers and detaches its complete buffer')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
