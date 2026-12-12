@@ -2,10 +2,16 @@
 // Matched fresh-browser legacy versus bounded local capture experiment.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 // Explicit dependency hints for the CI planner: spawned child needs
 // slides/node_modules/.bin/esbuild and PLAYWRIGHT_MODULE.
 const rig = fileURLToPath(new URL('../scripts/test-local-recovery-profile-browser.mjs', import.meta.url))
+if (!existsSync(new URL('../kernel/src/recovery-local-json.ts', import.meta.url))) {
+  console.log('FAIL bounded local capture candidate available for comparison')
+  process.exit(1)
+}
+console.log('ok    bounded local capture candidate available for comparison')
 const results = []
 for (const mode of ['legacy', 'bounded']) {
   const child = spawnSync(process.execPath, [rig], {
