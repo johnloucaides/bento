@@ -740,3 +740,7 @@ runs:
     - name: Incremental canonical recovery envelope decoder
       shell: bento-step {0}
       run: node scripts/test-recovery-envelope.ts
+
+    - name: Streaming recovery restore orchestration
+      shell: bento-step {0}
+      run: node scripts/test-recovery-restore.ts
