@@ -12,6 +12,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const upstream = 'a787d6c4a02112484778c6e68d5eed1ab08a1431'
 const fork = '7c306fc19face6de3474516943946ce1d50eb2a8'
 const edits = process.env.BENTO_BENCH_EDITS ?? '30'
+// The check planner detects this browser provider dependency explicitly.
+const playwrightModule = process.env.PLAYWRIGHT_MODULE || 'playwright'
 const work = mkdtempSync(join(tmpdir(), 'bento-upstream-ab-'))
 const tree = join(work, 'upstream')
 const shellPath = 'slides/dist-single/Bento_Slides.bento.html'
@@ -34,7 +36,7 @@ try {
     const child = spawnSync(process.execPath, [join(root, 'scripts/test-slides-large-deck-browser.mjs')], {
       cwd: root, encoding: 'utf8', timeout: 70000, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, BENTO_BENCH_COMPARE: '1', BENTO_BENCH_EDITS: edits, BENTO_BENCH_SHELL: shell,
-        GITHUB_STEP_SUMMARY: '' },
+        GITHUB_STEP_SUMMARY: '', PLAYWRIGHT_MODULE: playwrightModule },
     })
     const line = (child.stdout ?? '').split('\n').find(l => l.startsWith('UPSTREAM BENCH '))
     let record
@@ -45,7 +47,7 @@ try {
       record = { status: 'failed', edits: Number(edits),
         completedEditsAtLeast: Math.max(0, ...samples.map(s => Number(s.label.replace(/^edit-/, '')) || 0)),
         samples: samples.map(s => ({ label: s.label, bytes: s.usedSize, previews: s.previews })),
-        error: String(child.error?.message ?? child.stderr ?? 'missing benchmark record').slice(-300) }
+        error: String(child.error?.message ?? child.stderr ?? 'missing benchmark record').slice(0, 500) }
     }
     if (child.status !== 0 || child.error) record.status = 'failed'
     const result = { variant, commit, ...record }
