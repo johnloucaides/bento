@@ -1315,3 +1315,49 @@ decode into the output buffer or a larger restore-pipeline redesign
 is warranted; do not assume a 134.5 MiB RSS improvement.
 Production delta activation remains disabled, with the remaining
 security lifecycle and endurance gates unchanged.
+
+
+## Phase 9c — matched ownership comparison qualified
+
+PR #57 merged as 75f412991842aaca88d0dd7584618cfe521134c8 after
+CI 48916048062: seven fresh checks, zero failures; test/report-only
+change, no applicable red-on-base source regression. Ownership
+behavior was already proven red-on-base in #56. Benchmark 22.8s;
+four release checks outstanding. Move to full tier.
+
+| Phase | Clone time | Transfer time | Clone peak MiB | Transfer peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 5168 ms | 4939 ms | 1805 | 1710 |
+| Incremental | 675 ms | 731 ms | 1854 | 1657 |
+| Restore | 4048 ms | 3742 ms | 2192 | 1924 |
+
+Both restored exactly 140996053 bytes. Transfer restore stages:
+3394.9 ms retrieval, 77.8 ms UTF-8 decode, 128.8 ms outer JSON
+parse, 67.8 ms inner parse. Restore peak fell 268 MiB (12.2%) in
+this single matched sampled run; target remains 1500 MiB. Retrieval
+dominates restore latency; the stage timings do not isolate RSS.
+
+## Phase 9d — direct decode into final recovery buffer
+
+For chunked reads, feature-detect Uint8Array.setFromBase64 on the
+destination view and decode each chunk directly into the existing
+output buffer. Avoid a temporary decoded byte array and subsequent
+copy for each chunk. Keep the allocating decoder on older browsers.
+Reject oversized/nonstring chunk input, partial consumption or
+destination overflow, and incomplete assembled lengths. Existing
+mid-read replacement retry, seal refusal, ownership transfer,
+wire format and persisted values remain unchanged. No new capability.
+Inline reads keep their existing decoder.
+
+The expected avoided decoded-array allocation volume for the large
+chunked restore is approximately 141 MB over the complete read, not
+a simultaneous 141 MB peak reduction. Unit regression exercises
+deterministic feature dispatch, exact padded bytes, full-size chunk,
+fallback and short/overflow responses. Actual Chromium origin rig
+uses a 3.2 MB fixture and observes native writes and sender detachment,
+requiring every restored byte to be decoded directly and exact
+restored asset content. CI pending. Next measure direct vs allocating
+decode in a matched large fixture after behavioral qualification.
+Production incremental recovery remains disabled; trusted export,
+historical-origin enforcement, full release and endurance gates
+remain unresolved.
