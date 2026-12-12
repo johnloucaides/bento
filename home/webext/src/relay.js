@@ -119,6 +119,24 @@ const fromB64 = (b64) => {
   for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i)
   return u8
 }
+// Decode into the final owned buffer. Native setFromBase64 may consume
+// only the input that fits, so check both consumed characters and written
+// bytes. The fallback preserves the existing decoder on older browsers.
+function decodeInto(out, at, data) {
+  if (typeof data !== 'string' || data.length > Math.ceil(STORE_CHUNK / 3) * 4)
+    throw Error('invalid recovery chunk')
+  const target = out.subarray(at, Math.min(out.length, at + STORE_CHUNK))
+  if (typeof target.setFromBase64 === 'function') {
+    const { read, written } = target.setFromBase64(data)
+    if (read !== data.length || !Number.isInteger(written) || written < 0 || written > target.length)
+      throw Error('invalid recovery chunk length')
+    return written
+  }
+  const part = fromB64(data)
+  if (part.length > target.length) throw Error('invalid recovery chunk length')
+  target.set(part)
+  return part.length
+}
 const ask = (op, payload) => chrome.runtime.sendMessage({ op, payload })
 
 async function storeRequest(op, payload) {
@@ -158,11 +176,12 @@ async function storeRequest(op, payload) {
       for (let i = 0; i < m.n; i++) {
         const c = await ask('store.chunk', { name: payload.name, tx: m.tx, i })
         if (!c?.ok) { if (c?.reason === 'gone') { gone = true; break } return c }
-        const part = fromB64(c.data)
-        out.set(part, at)
-        at += part.length
+        at += decodeInto(out, at, c.data)
       }
-      if (!gone) return { ok: true, bytes: out }
+      if (!gone) {
+        if (at !== out.length) return { ok: false, reason: 'invalid recovery length' }
+        return { ok: true, bytes: out }
+      }
     }
     return { ok: false, reason: 'changed while reading' }
   }

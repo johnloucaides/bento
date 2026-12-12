@@ -34,11 +34,14 @@ try {
   const relay = join(ext, 'src/relay.js')
   const observe = [
     'const fixturePost = window.postMessage.bind(window)',
+    'const fixtureDirect = Uint8Array.prototype.setFromBase64',
+    'let fixtureDecoded = 0, fixtureCalls = 0',
+    'if (typeof fixtureDirect === "function") Uint8Array.prototype.setFromBase64 = function(...args) { const result = fixtureDirect.apply(this, args); fixtureDecoded += result.written; fixtureCalls++; return result }',
     'window.postMessage = function(message, ...args) {',
     '  const bytes = message?.result?.bytes',
     '  const size = bytes instanceof Uint8Array ? bytes.byteLength : 0',
     '  const answer = fixturePost(message, ...args)',
-    '  if (size) fixturePost({ fixtureTransfer: { size, detached: bytes.buffer.byteLength === 0 } }, "*")',
+    '  if (size) fixturePost({ fixtureTransfer: { size, detached: bytes.buffer.byteLength === 0, decoded: fixtureDecoded, calls: fixtureCalls, native: typeof fixtureDirect === "function" } }, "*")',
     '  return answer',
     '}',
   ].join('\n')
@@ -90,7 +93,7 @@ try {
   const p = await open(file)
   const initial = await p.evaluate(async ({ docId, other }) => {
     const { autosave } = globalThis.rig
-    const doc = { docId, title: 'host recovery', assets: { fixture: 'A'.repeat(10000) } }
+    const doc = { docId, title: 'host recovery', assets: { fixture: 'A'.repeat(3200001) } }
     const stored = await autosave.putRecovery(doc)
     // Seed genuine page-origin stores, not the extension's separate database.
     const names = ['bento-slides-autosave', 'bento-autosave']
@@ -157,7 +160,7 @@ try {
     })
     const recovery = await autosave.getRecovery(docId)
     const observedTransfer = await transfer
-    return { stored, authorized: summaries.some(v => v.id === key) && version?.docId === docId && recovery?.title === doc.title,
+    return { stored, authorized: summaries.some(v => v.id === key) && version?.docId === docId && recovery?.title === doc.title && JSON.parse(recovery.json).assets.fixture === doc.assets.fixture,
       counts: await counts(), observedTransfer }
   }, { docId, other })
   assert(initial.stored && initial.authorized, 'plain host status allows actual version and recovery reads: ' + JSON.stringify(initial))
@@ -168,6 +171,9 @@ try {
   }
   row(initial.observedTransfer?.size > 10000 && initial.observedTransfer.detached === true,
     'actual Chromium isolated-world recovery response transfers and detaches its complete buffer')
+  row(initial.observedTransfer?.native && initial.observedTransfer.calls > 1 &&
+    initial.observedTransfer.decoded === initial.observedTransfer.size,
+    'actual Chromium native decoder writes every chunk directly into the transferred response buffer')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
