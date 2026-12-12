@@ -291,5 +291,61 @@ from 70 to 110 seconds (still within the quick check's 180-second step
 limit when the other work fits). Do not claim that a timeout is a
 product failure or that its cause is known. The pin guard explicitly
 permits the independent measurement-only #71 files after main integration;
-no runtime or build-input change is allowed. Retry CI pending. Longer
+no runtime or build-input change is allowed. Retry CI 48981504941 failed before Chromium: the shallow PR checkout
+lacked the pinned fork object. Fetch the exact object from origin when
+absent; retain the runtime diff guard. Longer
 endurance runs require separately qualified overall step limits.
+
+
+### B3.3 — completed matched comparison
+
+CI [48982229278](https://github.com/johnloucaides/bento/actions/runs/48982229278),
+head 8d155525f5690994910759be7f78a7a3ca038a3b: 7 fresh checks,
+zero failures, 4 remaining release checks. Comparison took 121.4 s;
+red-on-base replay was not run (outside the affected-check budget).
+Both pinned production-default variants completed 30 edits, undo/redo,
+recovery, OPFS save and exact saved-media/position verification.
+Fixture body 141197376 bytes, media 135146070 characters, 1487 slides.
+
+| Metric | Upstream a787d6c4 | Fork 7c306fc1 |
+| --- | ---: | ---: |
+| Boot ms | 6657.869 | 2569.160 |
+| p95 edit ms | 2402.283 | 150.293 |
+| Undo ms | 3910.279 | 464.527 |
+| Redo ms | 4908.834 | 450.950 |
+| Save round-trip ms | 7488.216 | 3352.317 |
+| Workload process-tree peak MiB | 4343 | 2760 |
+| Max sampled pre-GC JS heap bytes | 1156427248 | 599435880 |
+| Boot retained heap bytes | 157115804 | 139871640 |
+| Edit-end retained heap bytes | 158640088 | 148887060 |
+| Edit-end retained growth bytes | 1524284 | 9015420 |
+| Saved retained heap bytes | 159395164 | 155661160 |
+| Mounted previews max | 1487 | 9 |
+| Recovery count | 6 | 5 |
+| Recovery logical characters | 847095264 | 705912720 |
+| Max recovery acknowledgement ms | 4118.9 | 22.4 |
+| Versions written | 2 | 2 |
+| Native writes | 1 | 1134 |
+| Largest native write bytes | 142141582 | 262144 |
+| Native write ms | 1313.1 | 2616.2 |
+| Saved bytes | 142141582 | 142147470 |
+
+Fork p95 input-to-model round trip was 15.98x faster, sampled
+workload RSS 36.45% lower, end-to-end save 55.23% faster, and
+mounted previews 99.39% fewer. Upstream had lower edit-end heap growth
+and faster native write phase despite a slower overall save. Recovery
+logical payload differs partly because acknowledgement counts differ;
+this is not a physical disk-write or per-checkpoint efficiency claim.
+Recovery acknowledgement timing excludes pre-put serialization.
+The standalone production-default path still writes whole snapshots;
+experimental hosted delta and streaming capabilities remain disabled.
+One sequential pair is not repeatability or attribution to individual
+optimizations. 2760 MiB workload peak does not meet the 1500 MiB target;
+this full editor workload is distinct from the hosted recovery rig.
+
+Before merging, move the comparison to full tier and make the historic
+fork pin reproducible after future runtime changes by building its exact
+checkout when the current shell cannot be proven equivalent. Retain
+strict lockfile/pin checks; qualify that path and obtain final review.
+Repeat in reverse order and test actual large files and longer endurance
+as separate checkpoints. No production change or full release claim.
