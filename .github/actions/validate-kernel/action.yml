@@ -731,3 +731,8 @@ runs:
       # Initial qualification; same native codec and buffer ownership transfer.
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-decode-benchmark.mjs
+
+    - name: Compare single and paired reads on large recovery fixture
+      # Initial qualification; same native direct codec and buffer ownership transfer.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-read-pair-benchmark.mjs

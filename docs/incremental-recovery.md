@@ -1447,3 +1447,40 @@ observation. Next measure single versus paired retrieval on the
 large fixture before deciding whether to keep this experimental path.
 Production delta activation and security lifecycle/endurance gates
 remain outstanding.
+
+
+## Phase 9f — bounded read pair qualification
+
+PR #60 merged as 187aa7bdcbb713ba4d80d92308a1018d82bed23f after
+CI 48924772915: 20 fresh checks, zero failures; five unit and one
+installed Chromium regression row red on base, green on head, no
+waived or skipped replay. Browser origin rig 2.5s. Nine release
+checks outstanding. Experimental pairs reduce worker messages while
+preserving exact content, committed generation and partition checks.
+No new RSS measurement yet.
+
+## Phase 9g — matched single/paired retrieval A/B
+
+Reuse the large benchmark with independently tiered single and
+paired modes. Both use the same native direct decoder, transferred
+response buffer, current worker, file observation and 141 MB fixture.
+Only the paired worker opts into experimentalReadBatch. Run fresh
+child processes/profiles and preserve previous comparison controls.
+Observe actual runtime message responses in the disposable isolated
+relay, retaining counts only. Assert single mode sends one request
+per chunk; paired mode sends ceil(chunks/2) with floor(chunks/2)
+pairs and exact restored bytes. Report sampled phase RSS, stage
+timings and actual worker message/chunk counts through bounded CI
+reporter. The observer adds small identical measurement overhead
+to both modes; RSS is sampled, includes process tree, and is not
+unique physical memory.
+
+Register initial large comparison in quick CI; move to full tier
+after evidence. No production code or capability activation in this
+slice. CI and measurements pending. Retain the experimental batching
+path only if the latency/memory tradeoff warrants it. Latest measured
+restore peak 1916 MiB, target below 1500 MiB. If paired reads do not
+materially improve the remaining peak, investigate streamed restore
+or alternative host transport with bounded memory and unchanged
+generation/seal semantics. Security lifecycle, full release and
+1000-edit endurance gates remain unresolved.
