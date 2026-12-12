@@ -196,3 +196,35 @@ rm -rf "$tmp"
 ```
 
 No full-checkout build, integrated cross-process large-document test, browser, actual SDK/KAS or fleet qualification this turn. Native host must explicitly select streamingWorkspaceChannel; standalone Bento unchanged. Next: qualify actual cross-process large transfer and memory usage, then encrypted workspace creation/import. #920 remains blocking. No merge or preview admission.
+
+## Turn 19 — actual large-document transport qualification and optimization
+
+Prioritized resolving Turn 18's cross-process qualification gap before adding creation/import. Reconstructed the exact committed scoped dispatcher (3c14e6967ac6a3cefef5faeab0d5a8f69e30bd90), stream channel/transfer (b6d405b96ca29296c66f576f4893f065b9eefcc4 / cf02fe093a1f85ce69000618000b6bcb19d91b50), revision persistence (f6ac607b6ef46032abe652117d40fb326ceded2d), native broker test child (c8f9e77238928b21f4ebce8e25b677908aede720) and native exchange (960549f90e906f584d84c8439a1e0b8aeba6138c). All hashes checked in local reconstruction. Unused catalog/diagnostic result structs were stubbed and catalogID delegated to equivalent real revisionID; no full SDK or catalog build. Go 1.23.2 Linux, Node 22.16.0, tsc 5.8.3, local cgroup limit 4 GiB, not fleet-CI.
+
+Actual dispatcher + transfer + persistence compiled with -race; four transfer/dispatch tests PASS, now using actual documentIdentity/commitData with synthetic revision callbacks for the dispatch unit test. Initial actual native pipe test 20 MiB with race build: PASS, 20,971,670 UTF-8 bytes, 8.106 s open-through-save / 15.290 s full save-close-reopen verification; combined sampled RSS 763 MiB. First 141 MiB non-race attempt timed out, after an encrypted revision had been written; no verified reopen result, no OOM event observed in cgroup counters. Removed disposable failed fixture afterward. NOT a pass.
+
+Optimized client decode to preallocated byte array and indexed charCodeAt loop instead of Uint8Array.from over a string iterator; replaced per-codepoint string iterator with indexed UTF-16 scan accounting for surrogate pairs and lone-surrogate replacement semantics. No change to wire protocol or authorization. Exact tested/committed optimized blob f44573c011edd0d473e912a4b42811c78b7feb39. Strict isolated TS compile with structural type declarations PASS; four existing streaming client tests PASS (including >17 MiB Unicode), zero fail/skip.
+
+Actual cross-process results following optimization, using the real private stream adapter and streaming client, real Go dispatcher and durable store, inherited FDs, fixture-only AES-GCM key and synthetic identity/authorization. Open initial JSON, commit a synthetic large asset and Unicode suffix, close, launch a separate read-only broker, verify same revision and SHA-256 digest of exact reopened JSON, direct commit denied in view mode, known synthetic marker absent from workspace files. Digests only in disposable test memory, not persisted as plaintext hashes. No actual renderer/real deck/OpenTDF/identity test.
+
+| Payload | Build | Open through save | Full round trip | Combined sampled RSS | Result |
+|---|---|---:|---:|---:|---|
+| 20 MiB | race (optimized) | 8.125 s | 13.620 s | 743 MiB | PASS |
+| 20 MiB | non-race (optimized) | 2.271 s | 3.033 s | 415 MiB | PASS |
+| 141 MiB | non-race (optimized) | 12.939 s | 17.295 s | 2,032 MiB | PASS |
+| 141 MiB | non-race (optimized, exact committed benchmark script) | 12.856 s | 16.739 s | 2,038 MiB | PASS |
+
+Final repeat: 147,849,366 UTF-8 bytes; Node sampled RSS 1,124 MiB, Go sampled RSS 1,197 MiB. Combined RSS is simultaneous sampled sum, not sum of independent maxima; 25 ms interval, may miss short peaks (especially when Node is blocked), not a guaranteed peak bound. Measured only process RSS, not full system/renderer footprint. No race-instrumented 141 MiB result; no causal claim about initial timeout or controlled speedup magnitude. This demonstrates transport capacity but confirms substantial whole-document memory amplification.
+
+Added exact executed benchmark protected-workspace/test-stream-benchmark.mjs (d72e1f8693347e932b83312f33dc04b8d7b7d349). Full-checkout reproduction on eligible Linux host, using real unused catalog/diagnostic declarations rather than local stubs (full-checkout command NOT RUN locally):
+
+```sh
+tmp=$(mktemp -d)
+(cd protected-workspace/opentdfbridge && GO111MODULE=off go test -c -o "$tmp/broker-fixture" scoped_channel.go stream_channel.go stream_transfer.go revision_persistence.go host_catalog.go inventory.go inventory_snapshot.go native_broker_fixture_test.go)
+BROKER_FIXTURE="$tmp/broker-fixture" node --experimental-strip-types protected-workspace/test-stream-benchmark.mjs 20
+# Only on a memory-qualified host; synthetic, non-race large-size benchmark.
+BROKER_FIXTURE="$tmp/broker-fixture" node --experimental-strip-types protected-workspace/test-stream-benchmark.mjs 141
+rm -rf "$tmp"
+```
+
+Next: encrypted creation/import, host-issued workspace IDs and authorized registry publication only after initial durable encrypted revision; import raw slides JSON under strict profile, never execute imported HTML; handle uncertain commits and orphan cleanup. This turn did not implement creation/import. Live SDK/KAS #920, actual browser, native renderer confinement, whole app build, fleet and real 1,487-slide presentation performance NOT RUN. No production data, merge or preview admission.
