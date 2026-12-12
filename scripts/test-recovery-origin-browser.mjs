@@ -163,7 +163,9 @@ try {
       window.addEventListener('message', listener)
       setTimeout(() => { window.removeEventListener('message', listener); resolve(null) }, 5000)
     })
-    const recovery = await autosave.getRecovery(docId)
+    // Keep the earlier assembled-buffer regression independent of the
+    // negotiated streaming path, which is exercised separately below.
+    const recovery = await globalThis.rig.getJSON(globalThis.rig.docStore(), 'recovery')
     const observedTransfer = await transfer
     return { stored, authorized: summaries.some(v => v.id === key) && version?.docId === docId && recovery?.title === doc.title && JSON.parse(recovery.json).assets.fixture === doc.assets.fixture,
       counts: await counts(), observedTransfer }
@@ -206,6 +208,21 @@ try {
     return result.kind === 'snapshot' && result.snapshot.docId === doc.docId &&
       JSON.parse(result.snapshot.json).assets.fixture === doc.assets.fixture && reads > 1 && statuses === 2
   }), 'actual Chromium streaming orchestration restores exact asset with pinned reads and final status')
+  row(await p.evaluate(async () => {
+    const { autosave } = globalThis.rig, { doc } = globalThis.fixture
+    const ops = []
+    const listener = ev => {
+      if (ev.source === window && ev.data?.__bento_tray__ && ev.data.dir === 'req') ops.push(ev.data.op)
+    }
+    window.addEventListener('message', listener)
+    try {
+      const held = await autosave.getRecovery(doc.docId)
+      return held?.docId === doc.docId && JSON.parse(held.json).assets.fixture === doc.assets.fixture &&
+        ops.filter(op => op === 'store.recovery.readPart').length > 1 &&
+        ops.filter(op => op === 'store.recovery.status').length === 2 &&
+        !ops.includes('store.get')
+    } finally { window.removeEventListener('message', listener) }
+  }), 'actual autosave selects negotiated streaming restore without assembling host value')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
