@@ -81,6 +81,7 @@ func (a *Adapter) check(tdf []byte) (*sdk.Reader, error) {
 // for persistence. The caller must authorize the operation and atomically
 // bind the TDF to the workspace/revision, and must not log plaintext.
 func (a *Adapter) Seal(ctx context.Context, plain []byte) ([]byte, error) {
+    if a == nil || a.active == nil || !a.active() { return nil, errAdmission }
 	if len(plain) == 0 || len(plain) > MaxPayload {
 		return nil, errors.New("invalid workspace size")
 	}
@@ -96,13 +97,15 @@ func (a *Adapter) Seal(ctx context.Context, plain []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return out.buffer.Bytes(), nil
+	if !a.active() { return nil, errAdmission }
+    return out.buffer.Bytes(), nil
 }
 
 // Open checks the pinned policy, invokes real SDK initialization/rewrap and
 // decrypts the full payload before returning any bytes. Partial results are
 // never returned. Do not persist the returned plaintext.
 func (a *Adapter) Open(ctx context.Context, tdf []byte) ([]byte, error) {
+    if a == nil || a.active == nil || !a.active() { return nil, errAdmission }
 	if len(tdf) == 0 || len(tdf) > maxTDF {
 		return nil, errors.New("invalid TDF size")
 	}
@@ -121,7 +124,7 @@ func (a *Adapter) Open(ctx context.Context, tdf []byte) ([]byte, error) {
 		clear(out.buffer.Bytes())
 		return nil, errors.New("OpenTDF decryption failed")
 	}
-	if ctx.Err() != nil || out.buffer.Len() == 0 {
+	if ctx.Err() != nil || out.buffer.Len() == 0 || !a.active() {
 		clear(out.buffer.Bytes())
 		return nil, errors.New("invalid or cancelled workspace")
 	}
