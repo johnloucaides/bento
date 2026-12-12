@@ -1,7 +1,7 @@
 // Separate opt-in entry for a trusted installed graphical host. No auto
 // bootstrap, window-global bridge, endpoint discovery, native APIs or keys.
 // The host must enforce one scope per independently confined renderer.
-import { graphicalScope, type GraphicalExchange } from './protected-graphical-scope'
+import { graphicalScope, graphicalNativeAction, type GraphicalExchange } from './protected-graphical-scope'
 import { libraryChannel, inspectorChannel } from './protected-channel'
 import { streamingWorkspaceChannel } from './protected-stream-channel'
 import { mountProtectedLibrary, type LibraryLabels, type NativeLibraryActions } from './protected-library-view'
@@ -12,7 +12,7 @@ import type { CanvasLabels } from './protected-canvas'
 import type { PresentationLabels } from './protected-presentation'
 
 type Scope =
- | { kind:'catalog'; labels:LibraryLabels; actions?:NativeLibraryActions }
+ | { kind:'catalog'; labels:LibraryLabels; actionLabels?:NativeLibraryActions['labels'] }
  | { kind:'editor'; labels:EditorLabels; canvas?:CanvasLabels; presentation?:PresentationLabels }
  | { kind:'inspector'; labels:InspectorLabels; revision:string }
 
@@ -26,7 +26,8 @@ export async function mountProtectedGraphicalCompartment(root:HTMLElement, scope
  try{
   if(scope.kind==='catalog'){
    const channel=libraryChannel(gate.exchange)
-   return mountProtectedLibrary(root,channel,scope.labels,scope.actions,()=>{void channel.close().catch(()=>gate.close())})
+   const actions:NativeLibraryActions|undefined=scope.actionLabels?{labels:scope.actionLabels,createBlank:()=>graphicalNativeAction(gate.exchange,'native.create'),importJSON:()=>graphicalNativeAction(gate.exchange,'native.import')}:undefined
+   return mountProtectedLibrary(root,channel,scope.labels,actions,()=>{void channel.close().catch(()=>gate.close())})
   }
   if(scope.kind==='inspector'){
    if(!/^[a-f0-9]{32}$/.test(scope.revision))throw Error('invalid revision')
