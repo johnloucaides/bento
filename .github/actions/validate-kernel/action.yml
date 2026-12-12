@@ -737,6 +737,11 @@ runs:
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-read-pair-benchmark.mjs
 
+    - name: Compare assembled and streamed large autosave restoration
+      # Initial qualification; same native direct codec and host coordination.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-stream-benchmark.mjs
+
     - name: Incremental canonical recovery envelope decoder
       shell: bento-step {0}
       run: node scripts/test-recovery-envelope.ts
