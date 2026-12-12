@@ -781,6 +781,10 @@ runs:
       shell: bento-step {0}
       run: BENTO_BENCH_EDITS=30 node scripts/test-slides-save-memory-browser.mjs
 
+    - name: Compare immediate and recovery-drained save scheduling
+      shell: bento-step {0}
+      run: node scripts/test-slides-save-schedule-benchmark.mjs
+
     - name: Matched current upstream and fork large-deck measurement
       shell: bento-step {0}
       run: BENTO_BENCH_EDITS=30 node scripts/test-slides-upstream-benchmark.mjs
