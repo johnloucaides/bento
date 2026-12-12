@@ -1484,3 +1484,59 @@ materially improve the remaining peak, investigate streamed restore
 or alternative host transport with bounded memory and unchanged
 generation/seal semantics. Security lifecycle, full release and
 1000-edit endurance gates remain unresolved.
+
+
+## Phase 9g — qualified paired retrieval comparison
+
+PR #61 merged as 8f6dbf69561fe81d033b733a3fd2126489af389a after
+CI 48926287840: seven fresh passes, zero failures. Test/report-only
+change, behavioral regressions already qualified in #60. Large
+benchmark 22.9s; six release checks outstanding. Move to full tier.
+
+| Metric | Single | Paired |
+| --- | ---: | ---: |
+| Actual chunk requests | 278 | 139 |
+| Retrieval | 3202 ms | 2916 ms |
+| Restore | 3593 ms | 3304 ms |
+| Restore peak | 1931 MiB | 1925 MiB |
+
+Both restored exactly 140996053 bytes. Retain the optional,
+disabled-by-default paired path for its lower round-trip count
+and observed latency benefit. No material RSS reduction or
+repeatability demonstrated. Do not increase the response batch size
+to chase the peak-memory target.
+
+## Phase 9h — pure streaming canonical envelope decoder
+
+Introduce a pure, one-shot incremental decoder for the existing
+canonical planner Snapshot envelope (ordered docId, at, title,
+json). Consume bounded UTF-8 chunks with fatal decoding and handle
+split multibyte sequences, JSON escapes and closing delimiter.
+Bound incoming chunk size, aggregate bytes, chunk count and header.
+Reject unsupported noncanonical headers and malformed bodies;
+never return partial snapshots. Preserve exact Snapshot.json
+content for current restore callers, without full-wire buffer
+assembly or a full outer JSON.parse. The inner JSON string still
+must be joined and later parsed; retained decoded pieces and joined
+string can transiently coexist. No RSS improvement claimed.
+
+Tests compare the canonical planner with ordinary JSON.parse,
+exercise all byte split positions, one-byte fragments, malformed
+envelopes/UTF-8, limits and one-shot behavior. Instrument largest
+JSON.parse input on a multi-megabyte fixture. CI pending. This is
+pure decoding, not production integration or new authorization.
+Next add separately negotiated recovery-only bounded read operations
+whose worker checks sender partition, seal and exact pinned
+generation for every chunk or pair. Require sizes and total bytes
+to match the host manifest, final status/identity checks, and discard
+all partial results on change, timeout, refusal or cancellation.
+Never fall back to shared-origin storage. Any compatibility retry
+for unsupported legacy envelopes must be separately authorized
+against the same host generation; malformed streams must fail
+closed. No page-controlled path or member-key access. Then measure
+matched streaming and assembled restoration in actual Chromium.
+
+Production incremental recovery remains disabled. Latest measured
+paired restore peak 1925 MiB versus target below 1500 MiB; trusted
+export, historical-origin enforcement, full release and 1000-edit
+endurance gates remain outstanding.
