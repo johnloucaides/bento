@@ -19,9 +19,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const mode = process.env.BENTO_CODEC_MODE
 if (!mode) {
   for (const codec of ['fallback', 'native']) {
-    execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
-      stdio: 'inherit', env: { ...process.env, BENTO_CODEC_MODE: codec },
-    })
+    const row = 'actual Chromium ' + codec + ' relay round trip preserves complete recovery'
+    try {
+      execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
+        stdio: 'inherit', env: { ...process.env, BENTO_CODEC_MODE: codec },
+      })
+      console.log('ok    ' + row)
+    } catch (e) {
+      console.log('FAIL  ' + row)
+      throw e
+    }
   }
   process.exit(0)
 }
@@ -49,7 +56,7 @@ try {
   const relay = join(ext, 'src/relay.js')
   const prefix = mode === 'fallback'
     ? "Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: undefined }); Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined });\n"
-    : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable');\n"
+    : "if (typeof Uint8Array.prototype.toBase64 !== 'function' || typeof Uint8Array.fromBase64 !== 'function') throw Error('native relay codec unavailable'); globalThis.btoa = globalThis.atob = () => { throw Error('old codec called in native fixture') };\n"
   writeFileSync(relay, prefix + readFileSync(relay, 'utf8'))
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
     '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,')
