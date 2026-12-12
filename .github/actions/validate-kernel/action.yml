@@ -726,3 +726,8 @@ runs:
       # Initial matched qualification, same native codec and current worker.
       shell: bento-step {0}
       run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-ownership-benchmark.mjs
+
+    - name: Compare allocating and direct decode on large recovery fixture
+      # Initial qualification; same native codec and buffer ownership transfer.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-decode-benchmark.mjs
