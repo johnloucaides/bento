@@ -26,7 +26,7 @@ try {
     writeFileSync(file, src.replace(from, to))
   }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
-    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,\n      experimentalHostWriteCoordination: true,')
+    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,\n      experimentalHostWriteCoordination: true,\n      experimentalReadBatch: true,')
   patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
   // Observe the real isolated-world sender buffer after the browser posts
   // it. This instrumentation neither modifies the transfer list nor mocks
@@ -35,13 +35,15 @@ try {
   const observe = [
     'const fixturePost = window.postMessage.bind(window)',
     'const fixtureDirect = Uint8Array.prototype.setFromBase64',
-    'let fixtureDecoded = 0, fixtureCalls = 0',
+    'let fixtureDecoded = 0, fixtureCalls = 0, fixtureChunkMessages = 0, fixturePairs = 0',
+    'const fixtureSend = chrome.runtime.sendMessage.bind(chrome.runtime)',
+    'chrome.runtime.sendMessage = function(message, ...args) { if (message?.op === "store.chunk") { fixtureChunkMessages++; if (message.payload?.count === 2) fixturePairs++ } return fixtureSend(message, ...args) }',
     'if (typeof fixtureDirect === "function") Uint8Array.prototype.setFromBase64 = function(...args) { const result = fixtureDirect.apply(this, args); fixtureDecoded += result.written; fixtureCalls++; return result }',
     'window.postMessage = function(message, ...args) {',
     '  const bytes = message?.result?.bytes',
     '  const size = bytes instanceof Uint8Array ? bytes.byteLength : 0',
     '  const answer = fixturePost(message, ...args)',
-    '  if (size) fixturePost({ fixtureTransfer: { size, detached: bytes.buffer.byteLength === 0, decoded: fixtureDecoded, calls: fixtureCalls, native: typeof fixtureDirect === "function" } }, "*")',
+    '  if (size) fixturePost({ fixtureTransfer: { size, detached: bytes.buffer.byteLength === 0, decoded: fixtureDecoded, calls: fixtureCalls, chunkMessages: fixtureChunkMessages, pairs: fixturePairs, native: typeof fixtureDirect === "function" } }, "*")',
     '  return answer',
     '}',
   ].join('\n')
@@ -174,6 +176,9 @@ try {
   row(initial.observedTransfer?.native && initial.observedTransfer.calls > 1 &&
     initial.observedTransfer.decoded === initial.observedTransfer.size,
     'actual Chromium native decoder writes every chunk directly into the transferred response buffer')
+  row(initial.observedTransfer?.pairs > 0 &&
+    initial.observedTransfer.chunkMessages === Math.ceil(initial.observedTransfer.calls / 2),
+    'actual Chromium recovery halves worker read messages with bounded pairs and exact restored content')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
