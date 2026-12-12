@@ -13,7 +13,7 @@ def check(raw: str, name: str) -> None:
     if not lines or len(lines[0].split()) < 2:
         raise ValueError("missing Go build header")
     version = re.fullmatch(r"go1\.26\.(\d+)", lines[0].split()[-1])
-    if not version or int(version[1]) < 11:
+    if not version or int(version[1]) != 12:
         raise ValueError("unapproved Go version")
     main = []
     paths = []
