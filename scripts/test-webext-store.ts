@@ -652,7 +652,17 @@ console.log('\n— relay native codec and compatibility fallback')
     }
   }
   const fallback = make(LegacyBytes)
-  const native = make(Uint8Array)
+  // Deterministic feature-present branch even when CI's Node lacks the
+  // browser APIs. The Buffer-backed stand-ins test dispatch, not native
+  // allocation behavior; the installed Chromium benchmark tests real APIs.
+  class FeatureBytes extends Uint8Array {}
+  Object.defineProperty(FeatureBytes.prototype, 'toBase64', {
+    value: function(this: Uint8Array) { return Buffer.from(this).toString('base64') },
+  })
+  Object.defineProperty(FeatureBytes, 'fromBase64', {
+    value: (s: string) => new FeatureBytes(Buffer.from(s, 'base64')),
+  })
+  const native = make(FeatureBytes)
   const bytes = new Uint8Array(st.CHUNK + 7)
   for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 17) & 255
   const sample = bytes.subarray(3, 3 + st.CHUNK)
@@ -663,22 +673,19 @@ console.log('\n— relay native codec and compatibility fallback')
     'older-browser fallback preserves exact standard base64 and nonzero byte offset')
   ok(fallback.counts().encoded === st.CHUNK && fallback.counts().decoded === st.CHUNK,
     'compatibility fallback retains original binary-string conversion')
-  if (typeof Reflect.get(Uint8Array.prototype, 'toBase64') === 'function' &&
-      typeof Reflect.get(Uint8Array, 'fromBase64') === 'function') {
-    const encoded = native.encode(sample), decoded = native.decode(encoded)
+  {
+    const encoded = native.encode(new FeatureBytes(bytes).subarray(3, 3 + st.CHUNK)), decoded = native.decode(encoded)
     ok(encoded === expected && Buffer.from(decoded).equals(Buffer.from(sample)),
       'native codec preserves full chunk wire bytes and nonzero byte offset')
     ok(native.counts().encoded === 0 && native.counts().decoded === 0,
-      'native codec avoids both full-size intermediate JS binary strings for a 3 MiB chunk')
+      'feature-present codec dispatch bypasses both old binary-string conversions for a 3 MiB chunk')
     for (const values of [[], [0], [0, 255], [0, 1, 255], [255, 250, 1, 2]]) {
-      const plain = Uint8Array.from(values), legacy = new LegacyBytes(plain)
+      const plain = FeatureBytes.from(values), legacy = new LegacyBytes(plain)
       ok(native.encode(plain) === fallback.encode(legacy) &&
         Buffer.from(native.decode(native.encode(plain))).equals(Buffer.from(plain)),
         'native codec retains canonical padding for ' + values.length + ' bytes')
     }
     console.log('RELAY CODEC ' + JSON.stringify({ bytes: sample.length, native: native.counts(), fallback: fallback.counts() }))
-  } else {
-    console.log('note  runtime lacks native typed-array base64; compatibility fallback qualified only')
   }
 }
 
