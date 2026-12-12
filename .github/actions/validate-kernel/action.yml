@@ -758,6 +758,10 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-phase-memory.mjs
 
+    - name: Compare legacy and bounded local recovery capture in Chromium
+      shell: bento-step {0}
+      run: node scripts/test-local-recovery-capture-benchmark.mjs
+
     - name: Bounded local recovery JSON candidate parity
       shell: bento-step {0}
       run: node scripts/test-local-recovery-json.ts
