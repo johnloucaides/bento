@@ -1591,3 +1591,51 @@ probe and read. This is not a cryptographic integrity proof of
 storage contents or cross-context atomicity. No production activation,
 new measured RSS improvement, or resolution of historical origin,
 trusted export, full release or endurance gates.
+
+
+## Phase 9i — pinned part read qualification
+
+PR #63 merged as d96e65e97c1007f9f2ec49624d6166d8cae1378e after
+CI 48928464124: 33 fresh checks, zero failures; 11 unit and one
+installed Chromium regression row red on base and green on head.
+No waived or skipped replay. Origin rig 1.9s; 283 release checks
+outstanding in this affected run.
+
+## Phase 9j — one-shot streaming restore orchestration
+
+Connect the separately negotiated reader and canonical decoder in
+restoreRecoveryStream. Acquire positive initial host status; require
+a valid pinned generation and bounded nonempty manifest before
+reading body bytes. Request one part at a time by index and expected
+length. Check caller cancellation (including local seal, capability
+and store identity when integrated) before and after asynchronous
+boundaries. Any part failure, timeout, invalid length or malformed
+envelope refuses the stream; never return partial contents. Obtain
+a final positive host status matching generation and every size
+before joining the inner JSON string, then require matching docId.
+Absent host data returns absent; legacy manifest is unsupported.
+No compatibility or shared-origin retry. The inner document JSON
+is still parsed by the eventual restore caller, as in the existing
+Snapshot API. No active autosave integration in this slice.
+
+Unit tests assert exact snapshot equivalence, one outstanding read,
+pinned request sequence and final status. Exercise cancellation at
+initial/part/final awaits, refusal, malformed UTF-8, incorrect size,
+generation change, absent/legacy/oversize manifest and mismatched
+document identity. Actual Chromium origin rig directly invokes the
+orchestrator with the negotiated transport, checks exact asset and
+two status probes, and refuses unknown external state. CI pending.
+
+Next integrate only under the separate negotiated capability in
+autosave.getRecovery; supply local seal/store/capability and
+invalidation checks, preserve confirmed-seal scoped purge and
+explicitly resolve the policy for legacy manifests without an
+unauthorized fallback. Qualify the complete current-client path
+with external encryption and replacement interleavings. Then
+measure large assembled versus streamed restore in actual Chromium.
+The existing host cannot revoke returned bytes or atomically lock
+the external file for the entire restore; cancellation is cooperative
+and does not interrupt an outstanding request. This is not proof
+of cryptographic storage integrity. No measured RSS reduction,
+production activation, historical-origin enforcement, trusted export,
+full release or endurance closure.

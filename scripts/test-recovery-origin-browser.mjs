@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -53,8 +53,11 @@ try {
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
     'import * as autosave from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
     'import * as stores from ' + JSON.stringify(join(root, 'kernel/src/docstore.ts')),
+    existsSync(join(root, 'kernel/src/recovery-restore.ts'))
+      ? 'import * as restore from ' + JSON.stringify(join(root, 'kernel/src/recovery-restore.ts'))
+      : 'const restore = {}',
     'configureApp({appId:"bento-slides",appName:"bento/slides",manifestUrl:"https://example.invalid/m.json"})',
-    'globalThis.rig = { autosave, ...stores }',
+    'globalThis.rig = { autosave, ...stores, ...restore }',
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + bundle])
   ctx = await pw.chromium.launchPersistentContext(join(work, 'profile'), {
@@ -191,6 +194,18 @@ try {
       ? { generation: status.generation, sizes: status.sizes } : null
   })
   row(pinned?.sizes.length > 1, 'actual Chromium separately negotiated pinned reader returns exact part and rejects wrong size')
+  row(await p.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, restoreRecoveryStream } = globalThis.rig
+    if (!restoreRecoveryStream) return false
+    const ds = docStore(), transport = negotiatedRecoveryTransport(ds), reader = negotiatedRecoveryPartReader(ds)
+    const { doc } = globalThis.fixture
+    let reads = 0, statuses = 0
+    const result = await restoreRecoveryStream(doc.docId, () => { statuses++; return transport.status() }, {
+      readPart: (...args) => { reads++; return reader.readPart(...args) },
+    }, () => docStore() !== ds)
+    return result.kind === 'snapshot' && result.snapshot.docId === doc.docId &&
+      JSON.parse(result.snapshot.json).assets.fixture === doc.assets.fixture && reads > 1 && statuses === 2
+  }), 'actual Chromium streaming orchestration restores exact asset with pinned reads and final status')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
@@ -208,6 +223,13 @@ try {
     const part = await negotiatedRecoveryPartReader(docStore()).readPart(pin.generation, 1, pin.sizes[1])
     return !part.ok && part.reason === 'recovery file state unknown'
   }, pinned), 'actual Chromium pinned reader refuses next part after unknown external file change')
+  row(await p.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, restoreRecoveryStream } = globalThis.rig
+    const ds = docStore()
+    const result = await restoreRecoveryStream(globalThis.fixture.doc.docId,
+      () => negotiatedRecoveryTransport(ds).status(), negotiatedRecoveryPartReader(ds), () => false)
+    return result.kind === 'refused' && result.reason === 'recovery file state unknown'
+  }), 'actual Chromium streaming orchestration refuses unknown external state without snapshot')
   row(unknown.denied && unknown.captures === 0 && JSON.stringify(unknown.counts) === JSON.stringify(initial.counts),
     'actual negotiated client refuses unknown-state version access without capture or origin deletion')
   writeFileSync(file, plain)
