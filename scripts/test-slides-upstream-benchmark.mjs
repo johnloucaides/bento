@@ -19,34 +19,41 @@ assert(Number.isSafeInteger(childTimeoutMs) && childTimeoutMs <= 1565000)
 // The check planner detects this browser provider dependency explicitly.
 const playwrightModule = process.env.PLAYWRIGHT_MODULE || 'playwright'
 const work = mkdtempSync(join(tmpdir(), 'bento-upstream-ab-'))
-const tree = join(work, 'upstream')
 const shellPath = 'slides/dist-single/Bento_Slides.bento.html'
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], {
   encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
 }).trim()
 const results = []
-try {
-  // The fork provider builds the current checkout. Assert that no runtime
-  // source or build input changed relative to the named fork revision.
-  // CI may use a shallow PR merge checkout which no longer contains the
-  // pinned historical fork object. Fetch that exact object, never a moving
-  // branch or an approximate baseline, then retain the runtime diff guard.
-  try { git(root, ['cat-file', '-e', fork + '^{commit}']) }
-  catch {
-    console.log('BENCH fetching missing pinned fork commit ' + fork)
-    git(root, ['fetch', '--no-tags', '--depth=1', 'origin', fork])
-    git(root, ['cat-file', '-e', fork + '^{commit}'])
+const repos = {
+  fork: 'https://github.com/johnloucaides/bento.git',
+  upstream: 'https://github.com/nyblnet/bento.git',
+}
+// Always build exact detached revisions. Never label the working tree's
+// shell with a historical SHA based on an evolving path allowlist.
+function checkout(variant, commit) {
+  const tree = join(work, variant)
+  mkdirSync(tree)
+  git(tree, ['init', '-q'])
+  git(tree, ['-c', 'credential.helper=', '-c', 'http.extraheader=', 'fetch',
+    '--depth=1', '--no-tags', repos[variant], commit])
+  git(tree, ['checkout', '--detach', 'FETCH_HEAD'])
+  assert.equal(git(tree, ['rev-parse', 'HEAD']), commit)
+  return tree
+}
+function build(tree, dependencies) {
+  assert.deepEqual(readFileSync(join(tree, 'slides/package-lock.json')),
+    readFileSync(join(dependencies, 'package-lock.json')))
+  if (dependencies !== join(tree, 'slides')) {
+    cpSync(join(dependencies, 'node_modules'), join(tree, 'slides/node_modules'),
+      { recursive: true, verbatimSymlinks: true })
   }
-  const changed = git(root, ['diff', '--name-only', fork, 'HEAD']).split('\n').filter(Boolean)
-  const allowed = new Set([
-    'scripts/test-slides-large-deck-browser.mjs', 'scripts/test-slides-upstream-benchmark.mjs',
-    'scripts/check.mjs', 'scripts/lib/test-tiers.mjs',
-    '.github/actions/validate-slides/action.yml', 'docs/slides-undo-performance.md',
-    // #71 changed only the independent recovery measurement harness.
-    '.github/actions/validate-kernel/action.yml', 'docs/incremental-recovery.md',
-    'scripts/test-recovery-bounded-ascii-benchmark.mjs', 'scripts/test-recovery-codec-benchmark.mjs',
-  ])
-  assert(changed.every(p => allowed.has(p)), 'fork runtime differs from pinned revision: ' + changed.filter(p => !allowed.has(p)).join(', '))
+  execFileSync('npm', ['run', 'build:single'], {
+    cwd: join(tree, 'slides'), stdio: 'inherit', timeout: 45000,
+    env: { ...process.env, BENTO_TEST_SEAL: '0' },
+  })
+  return join(tree, shellPath)
+}
+try {
   const run = (variant, commit, shell) => {
     const child = spawnSync(process.execPath, [join(root, 'scripts/test-slides-large-deck-browser.mjs')], {
       cwd: root, encoding: 'utf8', timeout: childTimeoutMs, maxBuffer: 8 * 1024 * 1024,
@@ -71,28 +78,51 @@ try {
     console.log('UPSTREAM COMPARISON ' + JSON.stringify(result))
     if (result.status !== 'passed') console.error(variant + ': ' + (child.stderr ?? '').slice(-1500))
   }
-  // Run fork first, so even an upstream checkout/build failure does not
-  // prevent a new pinned fork measurement. Browser subprocesses never overlap.
-  run('fork', fork, join(root, shellPath))
+  // Compare exact source trees and byte-identical dependency locks.
+  // If today's checkout has a different lock, install the historical lock
+  // once in the isolated fork checkout; use that same dependency set for both.
+  let forkTree, upstreamTree, dependencies
   try {
-    mkdirSync(tree)
-    git(tree, ['init', '-q'])
-    git(tree, ['-c', 'credential.helper=', '-c', 'http.extraheader=', 'fetch', '--depth=1', 'https://github.com/nyblnet/bento.git', upstream])
-    git(tree, ['checkout', '--detach', 'FETCH_HEAD'])
-    assert.equal(git(tree, ['rev-parse', 'HEAD']), upstream)
-    // Reuse only byte-identical locked dependency sets, not a different
-    // upstream toolchain. Fail explicitly if the dependency lock changes.
-    assert.deepEqual(readFileSync(join(tree, 'slides/package-lock.json')), readFileSync(join(root, 'slides/package-lock.json')))
-    cpSync(join(root, 'slides/node_modules'), join(tree, 'slides/node_modules'), { recursive: true, verbatimSymlinks: true })
-    execFileSync('npm', ['run', 'build:single'], { cwd: join(tree, 'slides'), stdio: 'inherit', timeout: 45000,
-      env: { ...process.env, BENTO_TEST_SEAL: '0' } })
-    run('upstream', upstream, join(tree, shellPath))
+    forkTree = checkout('fork', fork)
+    upstreamTree = checkout('upstream', upstream)
+    const pinnedLock = readFileSync(join(forkTree, 'slides/package-lock.json'))
+    assert.deepEqual(pinnedLock, readFileSync(join(upstreamTree, 'slides/package-lock.json')),
+      'pinned dependency locks differ')
+    if (pinnedLock.equals(readFileSync(join(root, 'slides/package-lock.json')))) {
+      dependencies = join(root, 'slides')
+    } else {
+      dependencies = join(forkTree, 'slides')
+      console.log('BENCH installing exact pinned dependency lock')
+      execFileSync('npm', ['ci', '--no-audit', '--no-fund'], {
+        cwd: dependencies, stdio: 'inherit', timeout: 120000,
+      })
+    }
   } catch (err) {
-    const result = { variant: 'upstream', commit: upstream, status: 'failed', phase: 'checkout/build', error: String(err.message).slice(0, 300) }
-    results.push(result)
-    console.log('UPSTREAM COMPARISON ' + JSON.stringify(result))
+    for (const [variant, commit] of [['fork', fork], ['upstream', upstream]]) {
+      const result = { variant, commit, status: 'failed', phase: 'checkout/dependencies',
+        error: String(err.message).slice(0, 300) }
+      results.push(result)
+      console.log('UPSTREAM COMPARISON ' + JSON.stringify(result))
+    }
   }
-  if (results.every(r => r.status === 'passed')) {
+  if (forkTree && upstreamTree && dependencies && results.length === 0) {
+    // Build before running either workload to avoid build activity between
+    // browser samples. A build failure still permits the other variant to run.
+    const ready = []
+    for (const [variant, commit, tree] of [['fork', fork, forkTree], ['upstream', upstream, upstreamTree]]) {
+      try {
+        const shell = build(tree, dependencies)
+        ready.push({ variant, commit, shell })
+      } catch (err) {
+        const result = { variant, commit, status: 'failed', phase: 'build',
+          error: String(err.message).slice(0, 300) }
+        results.push(result)
+        console.log('UPSTREAM COMPARISON ' + JSON.stringify(result))
+      }
+    }
+    for (const { variant, commit, shell } of ready) run(variant, commit, shell)
+  }
+  if (results.length === 2 && results.every(r => r.status === 'passed')) {
     assert.equal(results[0].bodyBytes, results[1].bodyBytes)
     assert.equal(results[0].mediaChars, results[1].mediaChars)
     assert.equal(results[0].completedEdits, Number(edits))
