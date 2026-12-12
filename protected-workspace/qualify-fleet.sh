@@ -37,11 +37,12 @@ passed() { grep -Fxq "$(printf '%s\tPASS' "$1")" "$summary"; }
 cd "$bento"
 # No dependency installation or policy changes. The operator supplies locked dependencies.
 if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
+  run receipt-validation 120 bash -c 'set -e; mkdir "$1/receipts"; slides/node_modules/.bin/tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$1/receipts/out" slides/src/protected-qualification-receipts.ts; cp protected-workspace/test-fixtures/chromium/test-qualification-receipts.cjs "$1/receipts/"; cd "$1/receipts"; node --test test-qualification-receipts.cjs' _ "$evidence"
   run model-slides 120 node scripts/test-protected-slides.ts
   run model-canvas 120 node scripts/test-protected-canvas.ts
   run graphical-build 600 node slides/build-protected-qualification.mjs "$evidence/graphical"
 else
-  record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record graphical-build 'NOT RUN'
+  record receipt-validation 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
 run native-build 300 bash -c 'cd protected-workspace/opentdfbridge && go test -c -o "$1" chromium_messaging.go chromium_roles_fixture_test.go graphical_bridge.go published_host.go published_host_test.go workspace_creation.go revision_persistence.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go' _ "$evidence/native-roles"
 run inspector-build 120 env TSC="$bento/slides/node_modules/.bin/tsc" node protected-workspace/test-fixtures/chromium/build-real-inspector.mjs "$evidence/inspector"
@@ -63,7 +64,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in model-slides model-canvas graphical-build native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation model-slides model-canvas graphical-build native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
