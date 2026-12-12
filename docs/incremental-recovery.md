@@ -1280,3 +1280,38 @@ into the preallocated output only if phase measurements warrant it.
 Production incremental recovery stays disabled. Remaining trusted
 export, historical origin enforcement and full lifecycle/endurance
 gates are unchanged.
+
+
+## Phase 9b — qualified ownership transfer
+
+PR #56 merged as dc13dd4683b01cdaeb0ee2c3741ee21767f6a05f after
+CI 48915747386: 17 fresh passes, zero failures; both structuredClone
+and actual Chromium isolated-world detachment regressions red on base
+and green on head, no waivers or skipped replays. Real origin rig
+2.2s; seven release checks outstanding. The logical copy eliminated
+is 140996053 bytes (~134.5 MiB) on the earlier large fixture.
+No corresponding RSS improvement has yet been demonstrated.
+
+### Phase 9c — matched restore ownership A/B
+
+Reuse the qualified large codec benchmark with a separate ownership
+comparison entry point. Both modes use the same real native codecs,
+current host and 141 MB fixture; only the disposable clone variant
+reverts the postMessage transfer list. Run each in a fresh child
+process/browser profile. Require the initial and incremental commits,
+unchanged logical byte accounting and exact restoration. Report
+sampled process-tree RSS peaks and times for initial, incremental and
+restore phases, plus page-side retrieval, UTF-8 decode, outer snapshot
+JSON parse and inner document JSON parse durations. The stage timings
+do not independently measure RSS, and the restore peak includes
+validation. Measurements are sampled and not unique physical memory.
+
+Register the new ownership comparison for an initial large quick-CI
+qualification, then move to full tier after evidence. Retain the
+previous native/fallback comparison in full tier. No application or
+extension production code changes in this slice. Qualification and
+measurements pending. Use the results to decide whether direct
+decode into the output buffer or a larger restore-pipeline redesign
+is warranted; do not assume a 134.5 MiB RSS improvement.
+Production delta activation remains disabled, with the remaining
+security lifecycle and endurance gates unchanged.
