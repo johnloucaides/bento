@@ -3,6 +3,7 @@
 // disposable synthetic encrypted storage, not a real user's workspace.
 import { receiveFixtureBootstrap, type FixturePort } from './protected-fixture-bootstrap'
 import { chromiumPortExchange } from './protected-chromium-port'
+import { qualificationReceipts } from './protected-qualification-receipts'
 import { mountProtectedGraphicalCompartment } from './protected-graphical-entry'
 import type { LibraryLabels } from './protected-library-view'
 import type { InspectorLabels } from './protected-inspector-view'
@@ -24,12 +25,15 @@ async function main(){
  if(!runtime)throw Error('native runtime unavailable')
  const native=runtime.connectNative('org.forge.bento_synthetic')
  const boot=await receiveFixtureBootstrap(native)
- const transport=chromiumPortExchange(native,()=>{root.replaceChildren();status.textContent='Session ended'})
+ let acknowledged=false,ended=false
+ const transport=chromiumPortExchange(native,()=>{ended=true;root.replaceChildren();status.textContent=acknowledged?'CLOSE PASS':'FAIL'})
+ const receipts=qualificationReceipts(transport.exchange,()=>{status.dataset.committed='true'})
+ const exchange:typeof transport.exchange=async q=>{const reply=await receipts.exchange(q);acknowledged=receipts.closed();return reply}
  const scope:Scope=boot.role==='catalog'?{kind:'catalog',labels:library}:boot.role==='inspector'?{kind:'inspector',revision:boot.revision,labels:inspector}:{kind:'editor',labels:editor,canvas,presentation}
  try{
   addEventListener('pagehide',transport.close,{once:true})
-  await mountProtectedGraphicalCompartment(root,scope,transport.exchange,transport.close)
-  status.textContent='Mounted '+boot.role
+  await mountProtectedGraphicalCompartment(root,scope,exchange,transport.close)
+  if(!ended)status.textContent='Mounted '+boot.role
  }catch(e){transport.close();throw e}
 }
 void main().catch(()=>{root.replaceChildren();status.textContent='FAIL'})
