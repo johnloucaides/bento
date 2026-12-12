@@ -23,6 +23,8 @@ const file = join(dir, 'benchmark.bento.html')
 const compare = process.env.BENTO_BENCH_COMPARE === '1'
 const profile = process.env.BENTO_BENCH_PHASE_MEMORY === '1'
 const saveDetail = profile && process.env.BENTO_BENCH_SAVE_DETAIL === '1'
+const scheduleMode = process.env.BENTO_BENCH_SAVE_SCHEDULE ?? ''
+assert(!scheduleMode || (saveDetail && !compare && ['immediate', 'drained'].includes(scheduleMode)))
 const saveMarkers = ['save-picker', 'save-open', 'save-write', 'save-close', 'save-complete']
 const observedSaveMarkers = []
 const shell = readFileSync(compare && process.env.BENTO_BENCH_SHELL
@@ -132,7 +134,7 @@ try {
         const started = tracked ? performance.now() : 0
         const request = original.call(this, value, ...args)
         if (tracked) {
-          const row = { store: this.name, start: started, end: null, outcome: 'pending' }
+          const row = { store: this.name, at: value.at, chars: value.json.length, start: started, end: null, outcome: 'pending' }
           window.benchIdbWindows.push(row)
           this.transaction.addEventListener('complete', () => { row.end = performance.now(); row.outcome = 'complete' }, { once: true })
           this.transaction.addEventListener('abort', () => { row.end = performance.now(); row.outcome = 'abort' }, { once: true })
@@ -170,6 +172,7 @@ try {
           async close() {
             saveMark('save-close')
             await stream.close()
+            if (saveDetail && window.benchFirstCloseAt === undefined) window.benchFirstCloseAt = performance.now()
             saveMark('save-complete')
             window.benchWrites.push({ ...info, elapsedMs: performance.now() - info.start })
           },
@@ -256,10 +259,20 @@ try {
   await page.evaluate(() => window.bento.undo())
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits - 1)
   report.undoMs = performance.now() - undoStart
+  const redoAt = scheduleMode ? await page.evaluate(() => Date.now()) : null
   const redoStart = performance.now()
   await page.evaluate(() => window.bento.redo())
   await page.waitForFunction(x => window.bento.doc.slides[0].elements[0].x === x, initialX + edits)
   report.redoMs = performance.now() - redoStart
+  const scheduleStart = performance.now()
+  if (scheduleMode === 'drained') {
+    mark('pre-save-recovery-drain')
+    // Wait for the real debounced checkpoint triggered by redo. Do not
+    // suppress timers, storage writes, or version history in either arm.
+    await page.waitForFunction(at => window.benchIdbWindows.some(r =>
+      r.store === 'recovery' && r.at >= at && r.outcome === 'complete'), redoAt, { timeout: 45000 })
+  }
+  const preSaveWaitMs = performance.now() - scheduleStart
   benchmarkPhase = 'save'
   mark(saveDetail ? 'save-before-picker' : 'save')
   const browserSaveStart = saveDetail ? await page.evaluate(() => performance.now()) : null
@@ -270,6 +283,20 @@ try {
   report.saveRoundTripMs = performance.now() - saveStart
   if (saveDetail) {
     assert.deepEqual(observedSaveMarkers, saveMarkers, 'native save phase order')
+    benchmarkPhase = 'save-post-ack'
+    if (scheduleMode) {
+      mark('post-save-checkpoint')
+      // The manual save schedules a paired recovery+version checkpoint
+      // after file close. Require both acknowledged with matching capture
+      // timestamp, rather than ending the sample before deferred work.
+      await page.waitForFunction(() => {
+        const close = window.benchFirstCloseAt
+        const rows = window.benchIdbWindows.filter(r => r.start >= close && r.outcome === 'complete' && r.chars > 140_000_000)
+        return rows.some(v => v.store === 'versions' && rows.some(r => r.store === 'recovery' && r.at === v.at))
+      }, undefined, { timeout: 45000 })
+      report.schedule = { mode: scheduleMode, preSaveWaitMs, redoToCheckpointMs: performance.now() - scheduleStart,
+        manualPairAcknowledged: true, saveRoundTripMs: report.saveRoundTripMs }
+    }
     mark('save-diagnostics')
     report.saveRecoveryOverlap = await page.evaluate(start => {
       const end = performance.now()
@@ -288,8 +315,8 @@ try {
   assert(report.recovery.some(row => row.store === 'recovery' && row.chars > 140_000_000), 'full standalone recovery checkpoint acknowledged')
   const phasePeaks = phases?.stop()
   if (profile) {
-    const savePhases = saveDetail ? ['save-before-picker', ...saveMarkers, 'save-diagnostics'] : ['save']
-    assert.deepEqual(phasePeaks.map(r => r.phase), ['boot', 'edit', 'recovery-wait', 'heap-sample', 'undo-redo', ...savePhases])
+    const savePhases = saveDetail ? ['save-before-picker', ...saveMarkers, ...(scheduleMode ? ['post-save-checkpoint'] : []), 'save-diagnostics'] : ['save']
+    assert.deepEqual(phasePeaks.map(r => r.phase), ['boot', 'edit', 'recovery-wait', 'heap-sample', 'undo-redo', ...(scheduleMode === 'drained' ? ['pre-save-recovery-drain'] : []), ...savePhases])
     assert(phasePeaks.every(r => r.samples > 0 && r.peakMiB > 0 && r.durationMs >= 0))
     report.phasePeaks = phasePeaks
   }
@@ -343,6 +370,7 @@ try {
     nativeWriteMs: report.native.elapsedMs, savedBytes: saved.size,
     ...(profile ? { phasePeaks, workloadPeakMiB } : {}),
     ...(saveDetail ? { saveRecoveryOverlap: report.saveRecoveryOverlap } : {}),
+    ...(scheduleMode ? { schedule: report.schedule } : {}),
   }
   if (compare) console.log('UPSTREAM BENCH ' + JSON.stringify({
     ...metrics, status: 'passed', completedEdits: report.editMs.length,
