@@ -26,8 +26,8 @@ try {
     writeFileSync(file, src.replace(from, to))
   }
   patch(join(ext, 'src/background.js'), '      db: docstore.idbAdapter(),',
-    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,\n      experimentalHostWriteCoordination: true,\n      experimentalReadBatch: true,')
-  patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1']")
+    '      db: docstore.idbAdapter(),\n      experimentalRecovery: true,\n      experimentalFileObservation: true,\n      experimentalHostWriteCoordination: true,\n      experimentalReadBatch: true,\n      experimentalStreamRead: true,')
+  patch(join(ext, 'src/page-bridge.js'), "'saveas', 'store']", "'saveas', 'store', 'recovery-delta-v1', 'recovery-stream-read-v1']")
   // Observe the real isolated-world sender buffer after the browser posts
   // it. This instrumentation neither modifies the transfer list nor mocks
   // postMessage. Only the disposable extension copy is changed.
@@ -52,9 +52,9 @@ try {
   writeFileSync(entry, [
     'import { configureApp } from ' + JSON.stringify(join(root, 'kernel/src/app.ts')),
     'import * as autosave from ' + JSON.stringify(join(root, 'kernel/src/autosave.ts')),
-    'import { docStore, negotiatedRecoveryTransport } from ' + JSON.stringify(join(root, 'kernel/src/docstore.ts')),
+    'import * as stores from ' + JSON.stringify(join(root, 'kernel/src/docstore.ts')),
     'configureApp({appId:"bento-slides",appName:"bento/slides",manifestUrl:"https://example.invalid/m.json"})',
-    'globalThis.rig = { autosave, docStore, negotiatedRecoveryTransport }',
+    'globalThis.rig = { autosave, ...stores }',
   ].join('\n'))
   execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--log-level=error', '--outfile=' + bundle])
   ctx = await pw.chromium.launchPersistentContext(join(work, 'profile'), {
@@ -179,6 +179,18 @@ try {
   row(initial.observedTransfer?.pairs > 0 &&
     initial.observedTransfer.chunkMessages === Math.ceil(initial.observedTransfer.calls / 2),
     'actual Chromium recovery halves worker read messages with bounded pairs and exact restored content')
+  const pinned = await p.evaluate(async () => {
+    const { docStore, negotiatedRecoveryTransport, negotiatedRecoveryPartReader } = globalThis.rig
+    if (!negotiatedRecoveryPartReader) return null
+    const ds = docStore(), reader = negotiatedRecoveryPartReader(ds)
+    const status = await negotiatedRecoveryTransport(ds).status()
+    if (!reader || !status.ok || !status.generation || !status.sizes?.length) return null
+    const first = await reader.readPart(status.generation, 0, status.sizes[0])
+    const wrong = await reader.readPart(status.generation, 0, status.sizes[0] + 1)
+    return first.ok && first.bytes.length === status.sizes[0] && !wrong.ok
+      ? { generation: status.generation, sizes: status.sizes } : null
+  })
+  row(pinned?.sizes.length > 1, 'actual Chromium separately negotiated pinned reader returns exact part and rejects wrong size')
   // Unknown file evidence must not expose, capture or erase origin history.
   writeFileSync(file, '<!doctype html><title>Unknown external fixture</title>')
   const unknown = await p.evaluate(async () => {
@@ -191,6 +203,11 @@ try {
     const recovery = await autosave.getRecovery(doc.docId)
     return { captures, denied: !full.length && !summaries.length && selected === null && recovery === null, counts: await counts() }
   })
+  row(await p.evaluate(async pin => {
+    const { docStore, negotiatedRecoveryPartReader } = globalThis.rig
+    const part = await negotiatedRecoveryPartReader(docStore()).readPart(pin.generation, 1, pin.sizes[1])
+    return !part.ok && part.reason === 'recovery file state unknown'
+  }, pinned), 'actual Chromium pinned reader refuses next part after unknown external file change')
   row(unknown.denied && unknown.captures === 0 && JSON.stringify(unknown.counts) === JSON.stringify(initial.counts),
     'actual negotiated client refuses unknown-state version access without capture or origin deletion')
   writeFileSync(file, plain)
@@ -217,6 +234,11 @@ try {
   row(sealed.captures === 0 && sealed.sealed && sealed.denied &&
     JSON.stringify(sealed.afterVersion) === JSON.stringify([[0,0,1,1],[0,0,1,1]]),
     'actual independent version request observes seal and purges scoped current and legacy origin rows')
+  row(await p.evaluate(async pin => {
+    const { docStore, negotiatedRecoveryPartReader } = globalThis.rig
+    const part = await negotiatedRecoveryPartReader(docStore()).readPart(pin.generation, 1, pin.sizes[1])
+    return !part.ok && part.reason === 'sealed'
+  }, pinned), 'actual Chromium sealed generation refuses further streaming reads')
   // The original document is still sealed if its disk content changes back.
   writeFileSync(file, plain)
   row(await p.evaluate(async () => {
