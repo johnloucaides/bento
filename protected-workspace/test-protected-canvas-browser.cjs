@@ -2,6 +2,7 @@ const {readFileSync,writeFileSync,mkdtempSync,rmSync}=require('node:fs');const {
 const dir=mkdtempSync(join(tmpdir(),'bento-canvas-ui-'));
 try{
  const source=readFileSync('out/protected-canvas.js','utf8');
+ const media=readFileSync('out/protected-canvas-media.js','utf8');
  const harness=`
  try {
  const check=v=>{if(!v)throw Error('assertion failed')};
@@ -13,7 +14,7 @@ try{
  writable=false;m.refresh();check([...root.querySelectorAll('input,textarea,button')].every(x=>x.disabled));m.close();check(!root.childNodes.length);document.body.textContent='CANVAS_UI_PASS';
  }catch(e){document.body.textContent='CANVAS_UI_FAIL '+e.message}
  `;
- const file=join(dir,'test.html');writeFileSync(file,'<!doctype html><main></main><script>const exports={};\n'+source+'\n'+harness+'\n</script>');
+ const file=join(dir,'test.html');writeFileSync(file,'<!doctype html><main></main><script>const media=(()=>{const exports={};'+media+';return exports})();const require=()=>media;const exports={};\n'+source+'\n'+harness+'\n</script>');
  const output=execFileSync(process.env.CHROMIUM||'chromium',['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--user-data-dir='+join(dir,'profile'),'--dump-dom','file://'+file],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']});
  assert.match(output,/<body>CANVAS_UI_PASS<\/body>/);console.log('Synthetic canvas UI: PASS');
 }finally{rmSync(dir,{recursive:true,force:true})}
