@@ -1877,3 +1877,23 @@ including non-ASCII/escaped data, and an actual large on-disk file
 rather than only a tiny shell. No production capability activation,
 legacy compatibility, historical-origin/trusted-export closure,
 full release or 1000-edit endurance qualification.
+
+## Phase 9p — matched bounded ASCII write A/B (B2)
+
+Compare the original eager planner with bounded-ascii in the same
+installed Chromium fixture used by #68, in separate child processes
+and profiles. Keep native direct relay decoding, ownership transfer,
+host observation and write coordination, assembled restoration, fixture
+size and metadata edit constant. The initial write exercises all changed
+ASCII assets; the incremental write exercises unchanged asset reuse.
+Record sampled process-tree peak MiB, initial/incremental write times,
+planning and staging times, retained encoded bytes, staged bytes and
+counts, maximum stage bytes, and exact recovery after reopening. Preserve
+the eager/deferred benchmark as a separate full-tier rig.
+
+Run: `BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-bounded-ascii-benchmark.mjs`.
+The new comparison is measurement-only; it does not change production
+capabilities or security policy. PR CI and actual measurements are
+pending. A single matched sample is not proof of repeatability; mixed
+escaped/Unicode media, actual large on-disk files, and 1000-edit endurance
+remain separate qualification steps. Do not merge on unverified results.
