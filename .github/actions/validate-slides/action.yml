@@ -777,6 +777,10 @@ runs:
       shell: bento-step {0}
       run: BENTO_BENCH_EDITS=30 node scripts/test-slides-phase-memory-browser.mjs
 
+    - name: Profile native save memory and recovery overlap
+      shell: bento-step {0}
+      run: BENTO_BENCH_EDITS=30 node scripts/test-slides-save-memory-browser.mjs
+
     - name: Matched current upstream and fork large-deck measurement
       shell: bento-step {0}
       run: BENTO_BENCH_EDITS=30 node scripts/test-slides-upstream-benchmark.mjs
