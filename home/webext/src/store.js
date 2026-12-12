@@ -111,7 +111,7 @@ const b64Len = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ?
 // the page. A null path is not a document: every op refuses it.
 
 export async function get(path, p, deps) {
-  return mutate(deps, d => readHead(path, p, d))
+  return mutate(deps, d => readHead(path, p, { ...d, experimentalReadBatch: deps.experimentalReadBatch === true && typeof deps.db.atomic === 'function' }))
 }
 
 async function readHead(path, p, deps) {
@@ -141,7 +141,7 @@ async function readChunk(path, p, deps) {
   // A batched response is opt-in, recovery-only and bounded to two
   // chunks. All members use one manifest and one atomic seal check.
   if (p.count !== undefined && (p.name !== recoveryName || deps.experimentalRecovery !== true ||
-      deps.experimentalReadBatch !== true || !deps.db || p.count !== 2))
+      deps.experimentalReadBatch !== true || p.count !== 2))
     return { ok: false, reason: 'bad request' }
   if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   const m = await deps.db.get(mKey(path, p.name))
