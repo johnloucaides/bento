@@ -1,0 +1,88 @@
+// Synthetic fixture copied into a disposable package sdk checkout only.
+// Not a production SDK patch or a live KAS test.
+package sdk
+
+import (
+	"bytes"
+	"crypto/rand"
+	"strings"
+	"testing"
+
+	"github.com/opentdf/platform/lib/ocrypto"
+	"github.com/opentdf/platform/protocol/go/kas"
+)
+
+const forgeExpectPinnedFailure = false
+
+func TestForgePQRewrapRegression(t *testing.T) {
+	kp, err := ocrypto.NewKeyPair(ocrypto.MLKEM1024Key)
+	if err != nil {
+		t.Fatal("generate synthetic session key", err)
+	}
+	pub, err := kp.PublicKeyInPemFormat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek := make([]byte, 32)
+	if _, err = rand.Read(dek); err != nil {
+		t.Fatal(err)
+	}
+	defer clear(dek)
+	wrapped, err := ocrypto.WrapDEK(ocrypto.MLKEM1024Key, pub, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newKASClient(nil, nil, nil, kp, nil)
+	response := func(entries ...*kas.KeyAccessRewrapResult) *kas.RewrapResponse {
+		return &kas.RewrapResponse{Responses: []*kas.PolicyRewrapResult{{PolicyId: "synthetic-policy", Results: entries}}}
+	}
+	permit := func(id string, blob []byte) *kas.KeyAccessRewrapResult {
+		return &kas.KeyAccessRewrapResult{KeyAccessObjectId: id, Status: "permit", Result: &kas.KeyAccessRewrapResult_KasWrappedKey{KasWrappedKey: blob}}
+	}
+	if forgeExpectPinnedFailure {
+		out, err := c.handleKeyResponse(response(permit("good", wrapped)))
+		if err == nil || !strings.Contains(err.Error(), "session key is not an RSA private key") || len(out) != 0 {
+			t.Fatal("expected pinned RSA assertion failure was not reproduced", err)
+		}
+		t.Log("FORGE_PINNED_RSA_TYPE_ASSERTION_REPRODUCED")
+		return
+	}
+	wrong, err := ocrypto.NewKeyPair(ocrypto.MLKEM1024Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPub, err := wrong.PublicKeyInPemFormat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongWrap, err := ocrypto.WrapDEK(ocrypto.MLKEM1024Key, wrongPub, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Clone(wrapped)
+	tampered[len(tampered)-1] ^= 1
+	denied := &kas.KeyAccessRewrapResult{KeyAccessObjectId: "denied", Status: "fail", Result: &kas.KeyAccessRewrapResult_Error{Error: "synthetic denial"}}
+	out, err := c.handleKeyResponse(response(permit("good", wrapped), permit("wrong", wrongWrap), permit("tamper", tampered), permit("malformed", []byte{1}), denied))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := out["synthetic-policy"]
+	if len(out) != 1 || len(rows) != 5 {
+		t.Fatal("missing response rows")
+	}
+	for i, id := range []string{"good", "wrong", "tamper", "malformed", "denied"} {
+		row := rows[i]
+		if row.KeyAccessObjectID != id {
+			t.Fatal("mismatched response id")
+		}
+		if i == 0 {
+			if row.Error != nil || !bytes.Equal(row.SymmetricKey, dek) {
+				t.Fatal("permitted rewrap failed")
+			}
+			clear(row.SymmetricKey)
+		} else if row.Error == nil || len(row.SymmetricKey) != 0 {
+			t.Fatal("negative response released a key", id)
+		}
+	}
+	t.Log("FORGE_CANDIDATE_PQ_REWRAP_REGRESSION_PASS")
+}
