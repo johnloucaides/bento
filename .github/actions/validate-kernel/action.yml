@@ -754,6 +754,10 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-phase-memory.mjs
 
+    - name: Bounded local recovery JSON candidate parity
+      shell: bento-step {0}
+      run: node scripts/test-local-recovery-json.ts
+
     - name: Incremental canonical recovery envelope decoder
       shell: bento-step {0}
       run: node scripts/test-recovery-envelope.ts
