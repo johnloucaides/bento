@@ -191,7 +191,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       const item=make('article');item.style.cssText='border-top:1px solid #aaa;padding:8px 0;';
       item.append(make('strong',p.Outcome==='change.accept'?'Accepted':p.Outcome==='change.reject'?'Rejected':p.Stale?'Stale suggestion':'Pending suggestion'),make('small',p.Author+' · '+p.At));
       const block=store.doc.body.find(b=>b.id===p.BlockID);
-      if(!p.Decision&&!p.Stale&&block&&p.To<=block.text.length){
+      if(!store.dirty&&!p.Decision&&!p.Stale&&block&&p.To<=block.text.length){
         const removed=make('del',block.text.slice(p.From,p.To));removed.style.color='#9b2424';
         item.append(make('p','Original text:'),removed);
       }else item.append(make('p','Original range: '+p.BlockID+' ['+p.From+'–'+p.To+'] at '+p.Base.slice(0,8)));
