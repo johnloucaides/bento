@@ -1,6 +1,6 @@
 // Protected word-processing surface. The DOM is a projection, not an input
 // format. No standalone entry, arbitrary HTML, native clipboard API or export.
-import { decodeReviewSnapshot, type Thread } from './protected-review-channel.ts';
+import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import type { TypeDoc } from './model.ts';
 import { paginate, drawPages } from './paginate.ts';
@@ -28,7 +28,7 @@ function paint(node:HTMLElement,b:TextBlock){
   node.replaceChildren(out);
 }
 export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel){
-  const session=await openProtectedType(channel),store=session.store;
+  const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
   status.setAttribute('aria-live','polite');pages.setAttribute('aria-label','Page count');
@@ -42,8 +42,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
-  let reviewBusy=false,reviewThreads:Thread[]=[],reviewRevision='',reviewMessage='';
+  let reviewBusy=false,reviewThreads:Thread[]=[],proposals:ChangeProposal[]=[],reviewRevision='',reviewMessage='';
   let reviewSelection:Position|null=null,reviewSelectionRevision='';
+  let proposalSelection:Position|null=null,proposalSelectionRevision='';
   const locked=()=>closed||reviewBusy||session.reviewBlocked()||store.readOnly||session.status()==='conflict'||session.status()==='denied';
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
@@ -120,7 +121,14 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   retryReview.onclick=()=>{void mutateReview();};
   submitComment.onclick=()=>{if(!canReview()||!reviewSelection||reviewSelectionRevision!==session.revision()||!comment.value.trim())return;
     const p=reviewSelection;void mutateReview({kind:'comment.create',blockId:p.id,from:p.from,to:p.to,text:comment.value});};
-  sidebar.append(make('h2','Comments'),reviewRefresh,capture,comment,submitComment,retryReview,reviewStatus,threadList);
+  const captureProposal=make('button','Suggest change at selection'),submitProposal=make('button','Submit suggestion'),replacement=make('textarea'),proposalList=make('section');
+  captureProposal.type=submitProposal.type='button';captureProposal.onmousedown=e=>e.preventDefault();
+  replacement.maxLength=1024;replacement.rows=3;replacement.setAttribute('aria-label','Suggested replacement (empty means deletion)');
+  function eligibleProposal(p:Position|null){const b=p&&store.doc.body.find(x=>x.id===p.id);return !!b&&!b.marks?.length&&!!p&&p.from>=0&&p.to>=p.from&&p.to<=b.text.length;}
+  captureProposal.onclick=()=>{if(!canReview()||!active||!eligibleProposal(active))return;proposalSelection={...active};proposalSelectionRevision=session.revision();replacement.value='';replacement.focus();refreshReviewControls();};
+  submitProposal.onclick=()=>{const p=proposalSelection;if(!canReview()||!p||proposalSelectionRevision!==session.revision()||!eligibleProposal(p)||(p.from===p.to&&!replacement.value))return;void mutateReview({kind:'change.propose',blockId:p.id,from:p.from,to:p.to,text:replacement.value});};
+  replacement.oninput=refreshReviewControls;
+  sidebar.append(make('h2','Comments'),reviewRefresh,capture,comment,submitComment,retryReview,reviewStatus,threadList,make('h2','Suggested changes'),captureProposal,replacement,submitProposal,proposalList);
   const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell);
   if(channel.listReview&&channel.review)main.append(sidebar);
   root.replaceChildren(bar,main);
@@ -128,6 +136,11 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function refreshReviewControls(){
     const ready=canReview();
     if(reviewSelectionRevision!==session.revision()||store.dirty){reviewSelection=null;reviewSelectionRevision='';}
+    if(proposalSelectionRevision!==session.revision()||store.dirty){proposalSelection=null;proposalSelectionRevision='';}
+    captureProposal.disabled=!ready||!eligibleProposal(active);
+    replacement.disabled=!ready||!proposalSelection;
+    submitProposal.disabled=replacement.disabled||!proposalSelection||(proposalSelection.from===proposalSelection.to&&!replacement.value);
+    for(const e of proposalList.querySelectorAll<HTMLButtonElement>('button'))e.disabled=!ready||reviewRevision!==session.revision()||e.dataset.stale==='true';
     capture.disabled=!ready||!active||active.from===active.to;
     comment.disabled=!ready||!reviewSelection;
     submitComment.disabled=comment.disabled||!comment.value.trim();
@@ -171,12 +184,34 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     }
     refreshReviewControls();
   }
+  function drawProposals(){
+    proposalList.replaceChildren();
+    if(!proposals.length){proposalList.append(make('p','No suggested changes at this revision.'));return;}
+    for(const p of proposals){
+      const item=make('article');item.style.cssText='border-top:1px solid #aaa;padding:8px 0;';
+      item.append(make('strong',p.Outcome==='change.accept'?'Accepted':p.Outcome==='change.reject'?'Rejected':p.Stale?'Stale suggestion':'Pending suggestion'),make('small',p.Author+' · '+p.At));
+      const block=store.doc.body.find(b=>b.id===p.BlockID);
+      if(!p.Decision&&!p.Stale&&block&&p.To<=block.text.length){
+        const removed=make('del',block.text.slice(p.From,p.To));removed.style.color='#9b2424';
+        item.append(make('p','Original text:'),removed);
+      }else item.append(make('p','Original range: '+p.BlockID+' ['+p.From+'–'+p.To+'] at '+p.Base.slice(0,8)));
+      const added=make('ins',p.Replacement||'(delete selection)');added.style.color='#176534';item.append(make('p','Replacement:'),added);
+      if(p.Decision)item.append(make('small','Decision by '+p.Decision.Author+' · '+p.Decision.At));
+      else{
+        const accept=make('button','Accept'),reject=make('button','Reject');accept.type=reject.type='button';accept.dataset.stale=String(p.Stale);
+        accept.onclick=()=>{if(canReview()&&reviewRevision===session.revision()&&!p.Stale)void mutateReview({kind:'change.accept',proposal:p.ID});};
+        reject.onclick=()=>{if(canReview()&&reviewRevision===session.revision())void mutateReview({kind:'change.reject',proposal:p.ID});};
+        item.append(accept,reject);
+      }
+      proposalList.append(item);
+    }
+  }
   async function loadReview(){
     if(!channel.listReview||closed||reviewBusy||saving||session.reviewBlocked())return;
     reviewBusy=true;reviewMessage='Loading comments…';refresh();
     try{const revision=session.revision(),raw=await session.listReview();if(closed)return;
-      reviewThreads=decodeReviewSnapshot(raw,revision);reviewRevision=revision;reviewMessage='';drawReview();
-    }catch{reviewThreads=[];reviewRevision='';threadList.replaceChildren();reviewMessage='Comments unavailable or not authorized.';}
+      reviewThreads=decodeReviewSnapshot(raw,revision);proposals=decodeChangeProposals(raw,revision);reviewRevision=revision;reviewMessage='';drawReview();drawProposals();
+    }catch{reviewThreads=[];proposals=[];reviewRevision='';threadList.replaceChildren();proposalList.replaceChildren();reviewMessage='Comments unavailable or not authorized.';}
     finally{reviewBusy=false;if(!closed)refresh();}
   }
   async function mutateReview(intent?:ReviewIntent){
@@ -187,7 +222,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     catch{outcome='retry';}
     finally{reviewBusy=false;}
     if(closed)return;
-    if(outcome==='saved'){reviewSelection=null;reviewSelectionRevision='';comment.value='';reviewMessage='';refresh();await loadReview();}
+    if(outcome==='saved'){reviewSelection=null;reviewSelectionRevision='';proposalSelection=null;proposalSelectionRevision='';comment.value='';replacement.value='';reviewMessage='';if(store!==session.store){store=session.store;render();}else refresh();await loadReview();}
     else{reviewMessage=outcome==='retry'?'Receipt uncertain. Retry the same action or close and reopen.':outcome==='conflict'?'Revision changed; reopen the workspace.':outcome==='denied'?'Review denied; reopen the workspace.':'Review action refused.';refresh();}
   }
   function schedule(){
