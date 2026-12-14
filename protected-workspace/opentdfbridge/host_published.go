@@ -62,3 +62,13 @@ func(s *PublishedSession) CreateComment(ctx context.Context,workspace string,q C
  if s==nil{return CommentReceipt{},errPermission}
  return s.host.createComment(ctx,workspace,q)
 }
+
+// Trusted host only: never pass this session or workspace selector into a renderer.
+func(s *PublishedSession) ReviewSnapshot(ctx context.Context,workspace,revision string)(ReviewSnapshot,error){
+ if s==nil{return ReviewSnapshot{},errPermission}
+ return s.host.reviewSnapshot(ctx,workspace,revision)
+}
+func(s *PublishedSession) ActOnReview(ctx context.Context,workspace string,q ReviewActionRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.actOnReview(ctx,workspace,q)
+}
