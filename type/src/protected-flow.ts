@@ -3,7 +3,7 @@
 import type { WorkspaceChannel } from '../../slides/src/protected-document.ts';
 import type { TypeDoc } from './model.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -63,12 +63,42 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   });
   const addRow=button('Add table row',()=>{const p=active;if(!p||locked())return;let first='';apply(()=>store.change(d=>{first=appendProtectedTableRow(d,p.id);}));if(first)restore({id:first,from:0,to:0});});
   const addCol=button('Add table column',()=>{const p=active;if(!p||locked())return;let first='';apply(()=>store.change(d=>{first=appendProtectedTableColumn(d,p.id);}));if(first)restore({id:first,from:0,to:0});});
+  // Arm destructive actions explicitly; cancel by changing selection or
+  // clicking Cancel. A second action uses the same selected cell and revision.
+  const confirmDelete=make('div'),confirmLabel=make('span'),yes=make('button','Confirm deletion'),no=make('button','Cancel');
+  yes.type=no.type='button';confirmDelete.hidden=true;confirmDelete.setAttribute('role','group');confirmDelete.setAttribute('aria-label','Confirm table deletion');
+  confirmDelete.append(confirmLabel,yes,no);bar.append(confirmDelete);
+  type Deletion='row'|'column'|'table';
+  let pendingDelete:{kind:Deletion;id:string;revision:number}|null=null;
+  function cancelDelete(){pendingDelete=null;confirmDelete.hidden=true;}
+  function armDelete(kind:Deletion){
+    const p=active;if(!p||locked())return;
+    const b=store.doc.body.find(x=>x.id===p.id);if(b?.kind!=='cell')return;
+    const t=tableRun(store.doc.body,p.id);if(kind==='row'&&t.rows<=1||kind==='column'&&t.cols<=1)return;
+    pendingDelete={kind,id:p.id,revision:store.revision};
+    const count=kind==='row'?t.cols:kind==='column'?t.rows:t.rows*t.cols;
+    confirmLabel.textContent='Delete '+kind+' ('+count+' cells)? Undo is available until this editor closes.';
+    confirmDelete.hidden=false;
+  }
+  no.onclick=cancelDelete;
+  yes.onclick=()=>{
+    const pending=pendingDelete;cancelDelete();
+    if(!pending||locked()||pending.revision!==store.revision||active?.id!==pending.id)return;
+    let target='';
+    const operation=pending.kind==='row'?deleteProtectedTableRow:pending.kind==='column'?deleteProtectedTableColumn:deleteProtectedTable;
+    apply(()=>store.change(d=>{target=operation(d,pending.id);}));
+    if(target)restore({id:target,from:0,to:0});
+  };
+  const delRow=button('Delete table row',()=>armDelete('row'));
+  const delCol=button('Delete table column',()=>armDelete('column'));
+  const delTable=button('Delete table',()=>armDelete('table'));
   function tableControls(){
     const b=store.doc.body.find(x=>x.id===active?.id),cell=b?.kind==='cell';
     styles.disabled=locked()||!!cell;
     tableRows.disabled=tableCols.disabled=insertTable.disabled=locked();
-    addRow.disabled=addCol.disabled=true;
-    if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;}
+    addRow.disabled=addCol.disabled=delRow.disabled=delCol.disabled=delTable.disabled=true;
+    if(pendingDelete&&(locked()||active?.id!==pendingDelete.id||store.revision!==pendingDelete.revision))cancelDelete();
+    if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;}
   }
   for(const [kind,label] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
     button(label,()=>{const p=active;if(!p||p.from===p.to||locked())return;store.breakRun();apply(()=>store.changeBlock(p.id,b=>formatBlock(b,p.from,p.to,kind)),p,p.id);});
