@@ -1,6 +1,7 @@
 // Protected word-processing surface. The DOM is a projection, not an input
 // format. No standalone entry, arbitrary HTML, native clipboard API or export.
-import type { WorkspaceChannel } from '../../slides/src/protected-document.ts';
+import { decodeReviewSnapshot, type Thread } from './protected-review-channel.ts';
+import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import type { TypeDoc } from './model.ts';
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
@@ -41,11 +42,13 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
-  const locked=()=>closed||store.readOnly||session.status()==='conflict'||session.status()==='denied';
+  let reviewBusy=false,reviewThreads:Thread[]=[],reviewRevision='',reviewMessage='';
+  let reviewSelection:Position|null=null,reviewSelectionRevision='';
+  const locked=()=>closed||reviewBusy||session.reviewBlocked()||store.readOnly||session.status()==='conflict'||session.status()==='denied';
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
   bar.append(title);
-  const save=button('Save revision',()=>{if(locked()||saving)return;saving=true;refresh();void session.save().finally(()=>{saving=false;if(!closed)refresh();});});
+  const save=button('Save revision',()=>{if(locked()||saving)return;saving=true;refresh();void session.save().finally(()=>{saving=false;if(!closed){refresh();if(reviewRevision!==session.revision())void loadReview();}});});
   const undo=button('Undo',()=>{if(!locked()&&store.undo())render();});
   const redo=button('Redo',()=>{if(!locked()&&store.redo())render();});
   const styles=make('select');styles.setAttribute('aria-label','Paragraph style');
@@ -103,9 +106,75 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   for(const [kind,label] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
     button(label,()=>{const p=active;if(!p||p.from===p.to||locked())return;store.breakRun();apply(()=>store.changeBlock(p.id,b=>formatBlock(b,p.from,p.to,kind)),p,p.id);});
   }
-  const close=button('Close',()=>{if(closed||saving)return;if(store.dirty&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if(store.dirty&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
-  root.replaceChildren(bar,shell);
+  const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
+  sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
+  reviewStatus.setAttribute('aria-live','polite');
+  const reviewRefresh=make('button','Refresh comments'),capture=make('button','Comment on selection'),retryReview=make('button','Retry review action'),submitComment=make('button','Post comment');
+  for(const b of [reviewRefresh,capture,retryReview,submitComment])b.type='button';
+  const comment=make('textarea');comment.setAttribute('aria-label','New comment');comment.maxLength=1024;comment.rows=3;
+  capture.onmousedown=e=>e.preventDefault();
+  capture.onclick=()=>{if(!canReview()||!active||active.from===active.to)return;reviewSelection={...active};reviewSelectionRevision=session.revision();comment.focus();refreshReviewControls();};
+  reviewRefresh.onclick=()=>{void loadReview();};
+  retryReview.onclick=()=>{void mutateReview();};
+  submitComment.onclick=()=>{if(!canReview()||!reviewSelection||reviewSelectionRevision!==session.revision()||!comment.value.trim())return;
+    const p=reviewSelection;void mutateReview({kind:'comment.create',blockId:p.id,from:p.from,to:p.to,text:comment.value});};
+  sidebar.append(make('h2','Comments'),reviewRefresh,capture,comment,submitComment,retryReview,reviewStatus,threadList);
+  const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell);
+  if(channel.listReview&&channel.review)main.append(sidebar);
+  root.replaceChildren(bar,main);
+  function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
+  function refreshReviewControls(){
+    const ready=canReview();
+    if(reviewSelectionRevision!==session.revision()||store.dirty){reviewSelection=null;reviewSelectionRevision='';}
+    capture.disabled=!ready||!active||active.from===active.to;
+    comment.disabled=!ready||!reviewSelection;
+    submitComment.disabled=comment.disabled||!comment.value.trim();
+    retryReview.hidden=!session.reviewRetry();retryReview.disabled=reviewBusy;
+    reviewRefresh.disabled=closed||saving||reviewBusy||session.reviewBlocked();
+    reviewStatus.textContent=reviewMessage||(store.dirty?'Save document edits before commenting.':reviewSelection?'Selection captured from saved revision.':'Comments refer to saved revisions.');
+    for(const e of threadList.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea'))e.disabled=!ready||reviewRevision!==session.revision();
+  }
+  comment.oninput=refreshReviewControls;
+  function drawReview(){
+    threadList.replaceChildren();
+    if(!reviewThreads.length){threadList.append(make('p','No comments at this revision.'));return;}
+    for(const t of reviewThreads){
+      const section=make('article');section.style.cssText='border-top:1px solid #aaa;padding:8px 0;';
+      section.append(make('strong',t.Resolution?'Resolved':'Open comment'),make('p','Original anchor: '+t.BlockID+' ['+t.From+'–'+t.To+'] at '+t.AnchorRevision.slice(0,8)));
+      for(const m of t.Messages){const message=make('div');message.append(make('small',m.Author+' · '+m.At),make('p',m.Text));section.append(message);}
+      if(t.Resolution)section.append(make('small','Resolved by '+t.Resolution.Author+' · '+t.Resolution.At));
+      else{
+        const reply=make('textarea');reply.maxLength=1024;reply.rows=2;reply.setAttribute('aria-label','Reply to comment');
+        const post=make('button','Reply'),resolve=make('button','Resolve');post.type=resolve.type='button';
+        post.onclick=()=>{if(canReview()&&reviewRevision===session.revision()&&reply.value.trim())void mutateReview({kind:'comment.reply',thread:t.ID,text:reply.value});};
+        resolve.onclick=()=>{if(canReview()&&reviewRevision===session.revision())void mutateReview({kind:'comment.resolve',thread:t.ID,text:''});};
+        section.append(reply,post,resolve);
+      }
+      threadList.append(section);
+    }
+    refreshReviewControls();
+  }
+  async function loadReview(){
+    if(!channel.listReview||closed||reviewBusy||saving||session.reviewBlocked())return;
+    reviewBusy=true;reviewMessage='Loading comments…';refresh();
+    try{const revision=session.revision(),raw=await session.listReview();if(closed)return;
+      reviewThreads=decodeReviewSnapshot(raw,revision);reviewRevision=revision;reviewMessage='';drawReview();
+    }catch{reviewThreads=[];reviewRevision='';threadList.replaceChildren();reviewMessage='Comments unavailable or not authorized.';}
+    finally{reviewBusy=false;if(!closed)refresh();}
+  }
+  async function mutateReview(intent?:ReviewIntent){
+    if(reviewBusy||closed||(!intent&&!session.reviewRetry())||(intent&&!canReview()))return;
+    reviewBusy=true;reviewMessage='Submitting review action…';refresh();
+    let outcome:Awaited<ReturnType<typeof session.review>>;
+    try{outcome=await session.review(intent);}
+    catch{outcome='retry';}
+    finally{reviewBusy=false;}
+    if(closed)return;
+    if(outcome==='saved'){reviewSelection=null;reviewSelectionRevision='';comment.value='';reviewMessage='';refresh();await loadReview();}
+    else{reviewMessage=outcome==='retry'?'Receipt uncertain. Retry the same action or close and reopen.':outcome==='conflict'?'Revision changed; reopen the workspace.':outcome==='denied'?'Review denied; reopen the workspace.':'Review action refused.';refresh();}
+  }
   function schedule(){
     cancelAnimationFrame(raf);
     raf=requestAnimationFrame(()=>{if(closed)return;try{
@@ -123,6 +192,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     save.disabled=lock||saving;undo.disabled=lock||!store.canUndo;redo.disabled=lock||!store.canRedo;add.disabled=lock;close.disabled=closed||saving;
     tableControls();
     for(const node of nodes.values())node.contentEditable=lock?'false':'true';
+    refreshReviewControls();
   }
   function selection(node:HTMLElement):Position|null{
     const s=document.getSelection();if(!s||!s.rangeCount)return null;
@@ -134,9 +204,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function selectionChanged(){
     if(closed)return;const sel=document.getSelection();const anchor=sel?.anchorNode;
     const owner=anchor&&(anchor.nodeType===1?anchor as Element:anchor.parentElement)?.closest<HTMLElement>('[data-id]');
-    if(owner&&paper.contains(owner)){const p=selection(owner);if(p){active=p;styles.value=store.doc.body.find(b=>b.id===p.id)?.kind??'para';tableControls();return;}active=null;}
+    if(owner&&paper.contains(owner)){const p=selection(owner);if(p){active=p;styles.value=store.doc.body.find(b=>b.id===p.id)?.kind??'para';tableControls();refreshReviewControls();return;}active=null;}
     else if(document.activeElement===title)active=null;
-    tableControls();
+    tableControls();refreshReviewControls();
   }
   document.addEventListener('selectionchange',selectionChanged);
   function restore(p:Position){
@@ -227,5 +297,6 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   title.oninput=()=>{if(locked())return;try{store.change(d=>{d.title=title.value;});refresh();}catch{title.value=store.doc.title;status.textContent='Title edit refused';}};
   styles.onchange=()=>{const p=active;if(!p||locked()||store.doc.body.find(b=>b.id===p.id)?.kind==='cell'||!Object.hasOwn(tags,styles.value))return;const kind=styles.value as Style;apply(()=>store.changeBlock(p.id,b=>({...b,kind})),p);};
   render();
+  if(channel.listReview)void loadReview();
   return session;
 }
