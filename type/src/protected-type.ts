@@ -76,6 +76,8 @@ export class TextStore {
     fn(next);
     if (next.docId !== this.doc.docId || next.readonly !== this.doc.readonly) throw new Error('identity or mode changed');
     const valid = decodeText(JSON.stringify(next));
+    const metadata = (d:TextDoc) => { const {title,body,...rest}=d; void title; void body; return JSON.stringify(rest); };
+    if(metadata(valid)!==metadata(this.doc))throw Error('non-editable metadata changed');
     this.#store.commit(d => { d.title = valid.title; d.body = valid.body; });
     return true;
   }
@@ -169,9 +171,9 @@ export async function mountProtectedType(root: HTMLElement, channel: WorkspaceCh
         const tags={b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
         for(let i=0;i<cuts.length-1;i++){
           let node:Node=document.createTextNode(block.text.slice(cuts[i],cuts[i+1]));
-          for(const m of marks.filter(m=>m.from<=cuts[i]&&m.to>=cuts[i+1])){
-            if(!markKinds.includes(m.t as SafeMark))continue;
-            const tag=el(tags[m.t as SafeMark]);tag.append(node);node=tag;
+          for(const kind of markKinds){
+            if(!marks.some(m=>m.t===kind&&m.from<=cuts[i]&&m.to>=cuts[i+1]))continue;
+            const tag=el(tags[kind]);tag.append(node);node=tag;
           }
           preview.append(node);
         }
