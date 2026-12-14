@@ -27,7 +27,7 @@ async function main(){
  const boot=await receiveFixtureBootstrap(native)
  let acknowledged=false,ended=false
  const transport=chromiumPortExchange(native,()=>{ended=true;root.replaceChildren();status.textContent=acknowledged?'CLOSE PASS':'FAIL'})
- const receipts=qualificationReceipts(transport.exchange,()=>{status.dataset.committed='true'})
+ const receipts=qualificationReceipts(transport.exchange,()=>{status.dataset.committed='true';status.dataset.commitCount=String(Number(status.dataset.commitCount??'0')+1)})
  const exchange:typeof transport.exchange=async q=>{const reply=await receipts.exchange(q);acknowledged=receipts.closed();return reply}
  const scope:Scope=boot.role==='catalog'?{kind:'catalog',labels:library}:boot.role==='inspector'?{kind:'inspector',revision:boot.revision,labels:inspector}:boot.format==='bento/type'?{kind:'editor',format:'bento/type'}:{kind:'editor',labels:editor,canvas,presentation}
  try{
