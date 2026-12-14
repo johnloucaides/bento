@@ -62,12 +62,22 @@ func textProfile(data []byte) (string, bool, error) {
 	var blocks []json.RawMessage
 	if json.Unmarshal(m["body"],&blocks)!=nil || len(blocks)==0 || len(blocks)>1000 { return bad() }
 	seen:=map[string]bool{}
+ tables:=map[string]bool{};table:="";cols,count:=0,0;head:=false
+ finish:=func()bool{return table==""||(count%cols==0&&count/cols<=50)}
 	for _,raw:=range blocks {
-		b,ok:=textObject(raw,"id","kind","text","marks"); if !ok { return bad() }
+		b,ok:=textObject(raw,"id","kind","text","marks","cell"); if !ok { return bad() }
 		bid,ok:=textString(b["id"],128); if !ok || !textID.MatchString(bid) || seen[bid] { return bad() };seen[bid]=true
 		k,ok:=textString(b["kind"],8); if !ok { return bad() }
-		switch k { case "para","h1","h2","h3","quote","ul","ol": default:return bad() }
-		text,ok:=textString(b["text"],100_000); if !ok { return bad() }
+		switch k { case "para","h1","h2","h3","quote","ul","ol","cell": default:return bad() }
+		if k=="cell" {
+   c,ok:=textObject(b["cell"],"table","cols","head");if !ok{return bad()}
+   tid,ok:=textString(c["table"],128);if !ok||!textID.MatchString(tid){return bad()}
+   var n int;if json.Unmarshal(c["cols"],&n)!=nil||n<1||n>10{return bad()}
+   h:=false;if raw:=c["head"];raw!=nil{if !bytes.Equal(raw,[]byte("true"))&&!bytes.Equal(raw,[]byte("false")){return bad()};h=bytes.Equal(raw,[]byte("true"))}
+   if tid!=table{if !finish()||tables[tid]{return bad()};tables[tid]=true;table=tid;cols=n;count=0;head=h}
+   if n!=cols||h!=(head&&count<cols){return bad()};count++
+  }else{if b["cell"]!=nil||!finish(){return bad()};table="";cols,count=0,0}
+  text,ok:=textString(b["text"],100_000); if !ok { return bad() }
 		if raw:=b["marks"];raw!=nil {
 			var marks []json.RawMessage
 			if json.Unmarshal(raw,&marks)!=nil||len(marks)==0||len(marks)>256{return bad()}
@@ -81,7 +91,8 @@ func textProfile(data []byte) (string, bool, error) {
 			}
 		}
 	}
-	ro:=false
+	if !finish(){return bad()};for tid:=range tables{if seen[tid]{return bad()}}
+ ro:=false
 	if raw:=m["readonly"]; raw!=nil {
 		if !bytes.Equal(raw,[]byte("true")) && !bytes.Equal(raw,[]byte("false")) { return bad() }
 		ro=bytes.Equal(raw,[]byte("true"))
