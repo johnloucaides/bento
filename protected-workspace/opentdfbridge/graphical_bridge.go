@@ -45,7 +45,7 @@ func graphicalParams(role,method string,p map[string]json.RawMessage)bool{
  switch role{
  case "catalog":switch method{case "list":return graphicalKeys(p,"query","cursor","limit");case "launch":return graphicalKeys(p,"id","revision","mode");case "native.create","native.create-document","native.import":return len(p)==0}
  case "inspector":return method=="list"&&graphicalKeys(p,"revision","cursor","limit")
- case "editor":switch method{case "open.begin","open.finish","commit.finish","transfer.abort":return graphicalKeys(p,"transfer");case "open.chunk":return graphicalKeys(p,"transfer","offset");case "commit.begin":return graphicalKeys(p,"transfer","base","operation","total");case "commit.chunk":return graphicalKeys(p,"transfer","offset","data")}
+ case "editor":switch method{case "review.list":return len(p)==0;case "review.create":return graphicalKeys(p,"base","operation","blockId","from","to","text");case "review.act":return graphicalKeys(p,"base","operation","thread","kind","text");case "open.begin","open.finish","commit.finish","transfer.abort":return graphicalKeys(p,"transfer");case "open.chunk":return graphicalKeys(p,"transfer","offset");case "commit.begin":return graphicalKeys(p,"transfer","base","operation","total");case "commit.chunk":return graphicalKeys(p,"transfer","offset","data")}
  };return false
 }
 func graphicalRead(r io.Reader)([]byte,error){var n uint32;if e:=binary.Read(r,binary.BigEndian,&n);e!=nil{return nil,e};if n==0||n>graphicalReplyLimit{return nil,errChannel};raw:=make([]byte,n);if _,e:=io.ReadFull(r,raw);e!=nil{clear(raw);return nil,e};return raw,nil}
