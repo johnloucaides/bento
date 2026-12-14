@@ -10,6 +10,7 @@ import (
  "encoding/json"
  "reflect"
  "strings"
+ "encoding/base64"
  "testing"
  "unicode/utf16"
 )
@@ -211,4 +212,29 @@ func TestTrackedTextReplacement(t *testing.T){
  {"oversize",fixture,"b",1,3,strings.Repeat("x",1025),"",false},
  {"invalid-utf8",fixture,"b",1,3,string([]byte{255}),"",false},
  }{t.Run(c.name,func(t *testing.T){out,e:=replaceProposalText([]byte(c.doc),c.id,c.from,c.to,c.replacement);if (e==nil)!=c.ok{t.Fatalf("got error %v",e)};if !c.ok{return};var a,b map[string]any;if json.Unmarshal([]byte(c.doc),&a)!=nil||json.Unmarshal(out,&b)!=nil{t.Fatal("bad JSON")};a["body"].([]any)[0].(map[string]any)["text"]=c.want;if !reflect.DeepEqual(a,b){t.Fatalf("unexpected content %s",out)}})}
+}
+
+func TestScopedChangeAcceptanceRequiresReload(t *testing.T){
+ ctx:=context.Background();source:=publishedFixture(t);r:=createPublished(t,source,"blank-type",nil)
+ h:=publishedHost{source,allowPublished,nil};c,closeEditor:=openPublishedPipe(t,func(c net.Conn)error{return h.editor(ctx,r.Workspace,r.Revision,"edit",c)})
+ opened:=rpcPublished(t,c,"open",map[string]any{});if opened.Error!=""{t.Fatal(opened)}
+ raw:=opened.Result.(map[string]any)["json"].(string)
+ changed:=string(bytes.Replace([]byte(raw),[]byte(`"text":""`),[]byte(`"text":"abc"`),1))
+ op,_:=newRevisionID();save:=rpcPublished(t,c,"commit",map[string]any{"base":r.Revision,"operation":op,"json":changed});if save.Error!=""{t.Fatal(save)}
+ base:=save.Result.(map[string]any)["revision"].(string)
+ op,_=newRevisionID();p:=rpcPublished(t,c,"review.propose",map[string]any{"base":base,"operation":op,"blockId":r.DocumentID+"-paragraph","from":1,"to":2,"text":"X"});if p.Error!=""||p.Result.(map[string]any)["kind"]!="committed"{t.Fatal(p)}
+ proposed:=p.Result.(map[string]any)["revision"].(string)
+ op,_=newRevisionID();decision:=map[string]any{"base":proposed,"operation":op,"proposal":proposed,"kind":"change.accept"}
+ a:=rpcPublished(t,c,"review.decide",decision);if a.Error!=""||a.Result.(map[string]any)["kind"]!="committed"{t.Fatal(a)}
+ accepted:=a.Result.(map[string]any)["revision"].(string)
+ retry:=rpcPublished(t,c,"review.decide",decision);if retry.Error!=""||retry.Result.(map[string]any)["revision"]!=accepted{t.Fatal(retry)}
+ saveOp,_:=newRevisionID();transfer,_:=newRevisionID()
+ if v:=rpcPublished(t,c,"commit",map[string]any{"base":accepted,"operation":saveOp,"json":changed});v.Error!=""||v.Result.(map[string]any)["kind"]!="denied"{t.Fatal(v)}
+ if v:=rpcPublished(t,c,"commit.begin",map[string]any{"base":accepted,"operation":saveOp,"transfer":transfer,"total":len(changed)});v.Error!=""||v.Result.(map[string]any)["kind"]!="denied"{t.Fatal(v)}
+ begin:=rpcPublished(t,c,"open.begin",map[string]any{"transfer":transfer});if begin.Error!=""||begin.Result.(map[string]any)["revision"]!=accepted{t.Fatal(begin)}
+ chunk:=rpcPublished(t,c,"open.chunk",map[string]any{"transfer":transfer,"offset":0});if chunk.Error!=""{t.Fatal(chunk)}
+ data,e:=base64.StdEncoding.DecodeString(chunk.Result.(map[string]any)["data"].(string));if e!=nil||!bytes.Contains(data,[]byte(`"text":"aXc"`)){t.Fatal("accepted content not reloaded",e)}
+ if v:=rpcPublished(t,c,"open.finish",map[string]any{"transfer":transfer});v.Error!=""||v.Result!="opened"{t.Fatal(v)}
+ if v:=rpcPublished(t,c,"commit",map[string]any{"base":accepted,"operation":saveOp,"json":string(data)});v.Error!=""||v.Result.(map[string]any)["kind"]!="committed"{t.Fatal(v)}
+ closeEditor()
 }
