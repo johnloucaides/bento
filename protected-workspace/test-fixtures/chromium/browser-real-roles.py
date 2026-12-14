@@ -15,7 +15,7 @@ origin = "chrome-extension://" + "".join(
     chr(97 + int(c, 16)) for c in hashlib.sha256(os.fsencode(extension)).hexdigest()[:32]
 ) + "/"
 with sync_playwright() as p:
-    for role in ("catalog", "editor", "inspector"):
+    for role, fmt in (("catalog", ""), ("editor", ""), ("inspector", ""), ("editor", "bento/type")):
         with tempfile.TemporaryDirectory(prefix="bento-real-role-") as name:
             root = pathlib.Path(name)
             config = root / "config"
@@ -26,6 +26,7 @@ with sync_playwright() as p:
                 "#!/bin/sh\nexport BENTO_CHROMIUM_SYNTHETIC=1\n"
                 "export BENTO_CHROMIUM_FIXTURE_ORIGIN=" + shlex.quote(origin)
                 + "\nexport BENTO_CHROMIUM_FIXTURE_ROLE=" + shlex.quote(role)
+                + "\nexport BENTO_CHROMIUM_FIXTURE_FORMAT=" + shlex.quote(fmt)
                 + "\nexec " + shlex.quote(str(fixture))
                 + ' -test.run=^TestChromiumRoleChild$ -- "$@"\n'
             )
@@ -54,6 +55,45 @@ with sync_playwright() as p:
                 elif role == "inspector":
                     page.wait_for_function("document.querySelectorAll('main tbody tr').length===3")
                     assert "Untitled" not in page.locator("main tbody").inner_text()
+                elif fmt == "bento/type":
+                    page.get_by_label("Document title", exact=True).fill("Synthetic document")
+                    body = page.locator('main [aria-label="Document body"]')
+                    paragraph = body.locator('[data-kind="para"]').first
+                    paragraph.click()
+                    page.keyboard.type("alpha beta")
+                    assert paragraph.inner_text() == "alpha beta"
+                    page.get_by_role("button", name="Save revision", exact=True).click()
+                    page.wait_for_function("document.querySelector('#fixture-status').dataset.committed==='true'")
+                    # Wait for the saved-revision review snapshot; select real DOM text.
+                    def select_text(start, end):
+                        paragraph.evaluate("""(el, bounds) => {
+                          el.focus(); const r=document.createRange(), t=el.firstChild;
+                          r.setStart(t,bounds[0]);r.setEnd(t,bounds[1]);
+                          const s=getSelection();s.removeAllRanges();s.addRange(r);
+                        }""", [start, end])
+                    select_text(6, 10)
+                    page.get_by_role("button", name="Comment on selection", exact=True).click()
+                    page.get_by_label("New comment", exact=True).fill("Synthetic comment")
+                    page.get_by_role("button", name="Post comment", exact=True).click()
+                    page.get_by_text("Synthetic comment", exact=True).wait_for()
+                    page.get_by_label("Reply to comment", exact=True).fill("Synthetic reply")
+                    page.get_by_role("button", name="Reply", exact=True).click()
+                    page.get_by_text("Synthetic reply", exact=True).wait_for()
+                    page.get_by_role("button", name="Resolve", exact=True).click()
+                    page.get_by_text("Resolved", exact=True).wait_for()
+                    select_text(6, 10)
+                    page.get_by_role("button", name="Suggest change at selection", exact=True).click()
+                    page.get_by_label("Suggested replacement (empty means deletion)", exact=True).fill("gamma")
+                    page.get_by_role("button", name="Submit suggestion", exact=True).click()
+                    page.get_by_text("Pending suggestion", exact=True).wait_for()
+                    page.get_by_role("button", name="Accept", exact=True).click()
+                    page.wait_for_function("document.querySelector('main [data-kind=para]').textContent==='alpha gamma'")
+                    page.get_by_text("Accepted", exact=True).wait_for()
+                    page.get_by_role("button", name="Insert table", exact=True).click()
+                    assert body.locator("table td, table th").count() == 9
+                    page.get_by_role("button", name="Save revision", exact=True).click()
+                    page.get_by_role("button", name="Refresh comments", exact=True).wait_for()
+                    page.wait_for_function("Array.from(document.querySelectorAll('main output')).some(x=>x.textContent==='saved')")
                 else:
                     page.get_by_label("Title", exact=True).fill("Synthetic edited title")
                     page.get_by_label("Notes", exact=True).fill("Synthetic notes")
@@ -66,6 +106,6 @@ with sync_playwright() as p:
                 page.get_by_role("button", name="Close", exact=True).click()
                 page.wait_for_function("document.querySelector('#fixture-status').textContent==='CLOSE PASS'")
                 assert page.locator("main").inner_html() == ""
-                print("CHROMIUM_REAL_ROLE_PASS", role)
+                print("CHROMIUM_REAL_ROLE_PASS", role, fmt or "default")
             finally:
                 browser.close()
