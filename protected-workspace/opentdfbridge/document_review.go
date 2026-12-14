@@ -4,6 +4,7 @@ package opentdfbridge
 
 import (
  "context"
+ "bytes"
  "encoding/json"
  "errors"
  "time"
@@ -36,6 +37,8 @@ func validReviewEvent(r *reviewEvent) bool {
  if r==nil{return true}
  _,e:=time.Parse(time.RFC3339Nano,r.At);if e!=nil{return false}
  switch r.Kind{
+ case "change.propose":return r.Thread==""&&textID.MatchString(r.BlockID)&&r.From>=0&&r.To>=r.From&&r.To<=100000&&len(r.Text)<=1024&&utf8.ValidString(r.Text)&&(r.From!=r.To||r.Text!="")
+ case "change.accept","change.reject":return revisionID(r.Thread)&&r.BlockID==""&&r.From==0&&r.To==0&&r.Text==""
  case "comment.create":return r.Thread==""&&textID.MatchString(r.BlockID)&&r.From>=0&&r.To>r.From&&r.To<=100000&&validReviewText(r.Text)
  case "comment.reply":return revisionID(r.Thread)&&r.BlockID==""&&r.From==0&&r.To==0&&validReviewText(r.Text)
  case "comment.resolve":return revisionID(r.Thread)&&r.BlockID==""&&r.From==0&&r.To==0&&r.Text==""
@@ -164,9 +167,17 @@ type ReviewThread struct {
  Resolution *ReviewResolution
  Current ReviewAnchorProjection
 }
+type ChangeProposal struct {
+ ID, Base, BlockID, Author, At, Replacement string
+ From, To int
+ Stale bool
+ Decision *ReviewResolution
+ Outcome string
+}
 type ReviewSnapshot struct {
  Revision string
  Threads []ReviewThread
+ Proposals []ChangeProposal
  scannedBytes int
 }
 type ReviewActionRequest struct {
@@ -189,8 +200,8 @@ func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,
  for i,m:=range x.Revisions{if m.ID==target{end=i;break}}
  if end<0{return empty,errRevision}
  if end+1>maxReviewScan{return empty,errReviewLimit}
- result:=ReviewSnapshot{Revision:target,Threads:[]ReviewThread{}}
- positions:=map[string]int{};total:=0
+ result:=ReviewSnapshot{Revision:target,Threads:[]ReviewThread{},Proposals:[]ChangeProposal{}}
+ positions:=map[string]int{};proposalPositions:=map[string]int{};total:=0
  var previous reviewTextBlocks
  for i:=0;i<=end;i++{
   if !authorized(){return empty,errPermission}
@@ -201,10 +212,20 @@ func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,
   if !authorized(){return empty,errPermission}
   advanceReviewAnchors(result.Threads,previous,blocks)
   prior:=previous;previous=blocks
-  if r.Review==nil{continue}
+  if r.Review==nil{for j:=range result.Proposals{if result.Proposals[j].Decision==nil{result.Proposals[j].Stale=true}};continue}
   event:=r.Review
   message:=ReviewMessage{Revision:m.ID,Operation:m.Operation,Author:r.Subject,At:event.At,Text:event.Text}
   switch event.Kind{
+  case "change.propose":
+   old,ok:=prior[event.BlockID]
+   if !ok||!anchorBoundary(old,event.From)||!anchorBoundary(old,event.To)||event.From>event.To{return empty,errRevision}
+   proposalPositions[m.ID]=len(result.Proposals)
+   result.Proposals=append(result.Proposals,ChangeProposal{ID:m.ID,Base:m.Parent,BlockID:event.BlockID,Author:r.Subject,At:event.At,Replacement:event.Text,From:event.From,To:event.To})
+  case "change.accept","change.reject":
+   pos,ok:=proposalPositions[event.Thread];if !ok{return empty,errRevision}
+   p:=&result.Proposals[pos];if p.Decision!=nil||(event.Kind=="change.accept"&&p.Stale){return empty,errRevision}
+   p.Decision=&ReviewResolution{Revision:m.ID,Operation:m.Operation,Author:r.Subject,At:event.At};p.Outcome=event.Kind
+   if event.Kind=="change.accept"{for j:=range result.Proposals{if result.Proposals[j].Decision==nil{result.Proposals[j].Stale=true}}}
   case "comment.create":
    old,ok:=prior[event.BlockID];next,exists:=blocks[event.BlockID]
    if !ok||!anchorBoundary(old,event.From)||!anchorBoundary(old,event.To)||event.From>=event.To{return empty,errRevision}
@@ -257,6 +278,93 @@ func(s *revisionStore) actOnReview(ctx context.Context,q ReviewActionRequest,per
  if !authorized(){return empty,errPermission}
  event:=&reviewEvent{Kind:q.Kind,Thread:q.Thread,Text:q.Text,At:time.Now().UTC().Format(time.RFC3339Nano)}
  rev,e:=s.publishRevisionLocked(ctx,x,q.Base,q.Operation,r.Data,event,authorized)
+ if e!=nil{return empty,e};if !authorized(){return empty,errPermission}
+ return CommentReceipt{Revision:rev,Operation:q.Operation},nil
+}
+
+// Tracked changes are proposals, not renderer-supplied insertion/deletion
+// marks. Slice 6a accepts only plain-text blocks/cells without formatting.
+// Insertion, deletion and replacement share a bounded UTF-16 range.
+type ChangeRequest struct {
+ Base, Operation, Kind, BlockID, Proposal, Text string
+ From, To int
+}
+func validChange(q ChangeRequest)bool{
+ if !revisionID(q.Base)||!revisionID(q.Operation){return false}
+ switch q.Kind{
+ case "change.propose":return q.Proposal==""&&textID.MatchString(q.BlockID)&&q.From>=0&&q.To>=q.From&&q.To<=100000&&len(q.Text)<=1024&&utf8.ValidString(q.Text)&&(q.From!=q.To||q.Text!="")
+ case "change.accept","change.reject":return revisionID(q.Proposal)&&q.BlockID==""&&q.From==0&&q.To==0&&q.Text==""
+ default:return false
+ }
+}
+// Preserve all fields except the selected block's text. Refuse marks rather
+// than silently changing formatting; formatting-aware edits are a later gate.
+func replaceProposalText(data []byte,blockID string,from,to int,replacement string)([]byte,error){
+ _,ro,e:=textProfile(data);if e!=nil||ro{return nil,errRevision}
+ var doc map[string]json.RawMessage
+ if json.Unmarshal(data,&doc)!=nil{return nil,errRevision}
+ var body []json.RawMessage
+ if json.Unmarshal(doc["body"],&body)!=nil{return nil,errRevision}
+ for i,raw:=range body{
+  var b map[string]json.RawMessage
+  if json.Unmarshal(raw,&b)!=nil{return nil,errRevision}
+  var id,text string
+  if json.Unmarshal(b["id"],&id)!=nil{return nil,errRevision}
+  if id!=blockID{continue}
+  if b["marks"]!=nil||json.Unmarshal(b["text"],&text)!=nil||!utf8.ValidString(replacement)||len(replacement)>1024{return nil,errRevision}
+  units:=utf16.Encode([]rune(text))
+  if !anchorBoundary(units,from)||!anchorBoundary(units,to)||from>to{return nil,errRevision}
+  next:=string(utf16.Decode(units[:from]))+replacement+string(utf16.Decode(units[to:]))
+  if next==text{return nil,errRevision}
+  b["text"],e=json.Marshal(next);if e!=nil{return nil,e}
+  body[i],e=json.Marshal(b);if e!=nil{return nil,e}
+  doc["body"],e=json.Marshal(body);if e!=nil{return nil,e}
+  out,e:=json.Marshal(doc);if e!=nil{return nil,e}
+  if _,_,e=textProfile(out);e!=nil{clear(out);return nil,errRevision}
+  return out,nil
+ }
+ return nil,errRevision
+}
+func sameChange(r *reviewEvent,q ChangeRequest)bool{
+ return r!=nil&&r.Kind==q.Kind&&r.Thread==q.Proposal&&r.BlockID==q.BlockID&&r.From==q.From&&r.To==q.To&&r.Text==q.Text&&validReviewEvent(r)
+}
+func(s *revisionStore) actOnChange(ctx context.Context,q ChangeRequest,permit func()bool)(CommentReceipt,error){
+ var empty CommentReceipt
+ authorized:=func()bool{return permit!=nil&&permit()&&s.allow(false)&&s.allow(true)&&ctx.Err()==nil}
+ if !authorized(){return empty,errPermission}
+ if !validChange(q){return empty,errRevision}
+ unlock,e:=s.lock(ctx);if e!=nil{return empty,e};defer unlock()
+ x,e:=s.index();if e!=nil{return empty,e}
+ for _,m:=range x.Revisions{
+  if m.Operation!=q.Operation{continue}
+  r,e:=s.load(ctx,m);if e!=nil{return empty,e};defer clear(r.Data)
+  if r.Subject!=s.subject||m.Parent!=q.Base||!sameChange(r.Review,q){return empty,errConflict}
+  if !authorized(){return empty,errPermission};if e=syncDirectory(s.dir);e!=nil{return empty,e};if !authorized(){return empty,errPermission}
+  return CommentReceipt{Revision:m.ID,Operation:q.Operation},nil
+ }
+ if x.Head!=q.Base||len(x.Revisions)==0{return empty,errConflict}
+ snapshot,e:=s.reviewSnapshotLocked(ctx,x,q.Base,authorized);if e!=nil{return empty,e}
+ r,e:=s.load(ctx,x.Revisions[len(x.Revisions)-1]);if e!=nil{return empty,e};defer clear(r.Data)
+ if _,ro,e:=textProfile(r.Data);e!=nil||ro{return empty,errRevision}
+ data:=r.Data
+ if q.Kind=="change.propose"{
+  candidate,e:=replaceProposalText(data,q.BlockID,q.From,q.To,q.Text);if e!=nil{return empty,e};clear(candidate)
+ }else{
+  var p *ChangeProposal
+  for i:=range snapshot.Proposals{if snapshot.Proposals[i].ID==q.Proposal{p=&snapshot.Proposals[i];break}}
+  if p==nil{return empty,errRevision}
+  if p.Decision!=nil{return empty,errConflict}
+  if q.Kind=="change.accept"{
+   if p.Stale{return empty,errConflict}
+   data,e=replaceProposalText(r.Data,p.BlockID,p.From,p.To,p.Replacement);if e!=nil{return empty,e};defer clear(data)
+   // A decision is the only change event that may modify the document.
+   if bytes.Equal(data,r.Data){return empty,errRevision}
+  }
+ }
+ if len(x.Revisions)>=maxReviewScan||snapshot.scannedBytes+len(data)>maxReviewBytes{return empty,errReviewLimit}
+ if !authorized(){return empty,errPermission}
+ event:=&reviewEvent{Kind:q.Kind,Thread:q.Proposal,BlockID:q.BlockID,From:q.From,To:q.To,Text:q.Text,At:time.Now().UTC().Format(time.RFC3339Nano)}
+ rev,e:=s.publishRevisionLocked(ctx,x,q.Base,q.Operation,data,event,authorized)
  if e!=nil{return empty,e};if !authorized(){return empty,errPermission}
  return CommentReceipt{Revision:rev,Operation:q.Operation},nil
 }
