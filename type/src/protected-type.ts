@@ -107,6 +107,8 @@ export class TextStore {
     if (i < 0) throw Error('missing block');
     const next = fn(structuredClone(this.doc.body[i]));
     if (next.id !== id) throw Error('identity changed');
+    const prev=this.doc.body[i];
+    if ((prev.kind==='cell')!==(next.kind==='cell')||JSON.stringify(prev.cell)!==JSON.stringify(next.cell)) throw Error('table structure requires document scope');
     const body = this.doc.body.slice(); body[i] = next;
     const valid = decodeText(JSON.stringify({...this.doc,body}));
     const scope: Scope = {block:id};
