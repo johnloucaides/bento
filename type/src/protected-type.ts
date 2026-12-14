@@ -202,3 +202,36 @@ export function appendProtectedTableColumn(doc:TextDoc,cellID:string){
   }
   doc.body.splice(t.start,t.end-t.start,...replacement);return first;
 }
+
+// Deletion is explicit and undoable. Do not collapse a table implicitly:
+// removing the last row or column requires the separate remove-table action.
+export function deleteProtectedTableRow(doc:TextDoc,cellID:string){
+  const t=tableRun(doc.body,cellID);if(t.rows<=1)throw Error('last row');
+  const at=t.start+t.row*t.cols;
+  doc.body.splice(at,t.cols);
+  if(t.head&&t.row===0){
+    for(let i=t.start;i<t.start+t.cols;i++){
+      const b=doc.body[i];doc.body[i]={...b,cell:{...b.cell!,head:true}};
+    }
+  }
+  return doc.body[t.start+Math.min(t.row,t.rows-2)*t.cols+t.col].id;
+}
+export function deleteProtectedTableColumn(doc:TextDoc,cellID:string){
+  const t=tableRun(doc.body,cellID);if(t.cols<=1)throw Error('last column');
+  const replacement:TextBlock[]=[];
+  for(let row=0;row<t.rows;row++){
+    const cells=doc.body.slice(t.start+row*t.cols,t.start+(row+1)*t.cols);
+    for(let col=0;col<t.cols;col++){
+      if(col===t.col)continue;
+      const b=cells[col];replacement.push({...b,cell:{...b.cell!,cols:t.cols-1}});
+    }
+  }
+  doc.body.splice(t.start,t.end-t.start,...replacement);
+  return replacement[t.row*(t.cols-1)+Math.min(t.col,t.cols-2)].id;
+}
+export function deleteProtectedTable(doc:TextDoc,cellID:string){
+  const t=tableRun(doc.body,cellID);
+  doc.body.splice(t.start,t.end-t.start);
+  if(!doc.body.length){const block:TextBlock={id:id(),kind:'para',text:''};doc.body.push(block);return block.id;}
+  return doc.body[Math.min(t.start,doc.body.length-1)].id;
+}
