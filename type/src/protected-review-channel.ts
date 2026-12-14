@@ -14,7 +14,7 @@ export function withProtectedReview(channel:WorkspaceChannel,exchange:GraphicalE
   listReview:()=>call('review.list',{}),
   async review(q:ReviewRequest):Promise<ReviewResult>{
    const {kind,...params}=q;
-   const r=await (kind==='comment.create'?call('review.create',params):call('review.act',{...params,kind}));
+   const r=await (kind==='comment.create'?call('review.create',params):kind==='change.propose'?call('review.propose',params):kind==='change.accept'||kind==='change.reject'?call('review.decide',{...params,kind}):call('review.act',{...params,kind}));
    if(!record(r))throw Error('invalid review receipt');
    if(r.kind==='denied'||r.kind==='conflict'||r.kind==='invalid')return {kind:r.kind};
    if(r.kind!=='committed'||!id(r.revision)||r.operation!==q.operation)throw Error('invalid review receipt');
@@ -23,6 +23,7 @@ export function withProtectedReview(channel:WorkspaceChannel,exchange:GraphicalE
  };
 }
 export type Message={Revision:string;Operation:string;Author:string;At:string;Text:string};
+export type ChangeProposal={ID:string;Base:string;BlockID:string;Author:string;At:string;Replacement:string;From:number;To:number;Stale:boolean;Decision:null|Omit<Message,'Text'>;Outcome:''|'change.accept'|'change.reject'};
 export type AnchorProjection={Status:'mapped'|'changed'|'deleted';BlockID:string;From:number;To:number};
 export type Thread={Current:AnchorProjection;ID:string;AnchorRevision:string;BlockID:string;From:number;To:number;Messages:Message[];Resolution:null|Omit<Message,'Text'>};
 const string=(v:unknown,max:number):v is string=>typeof v==='string'&&v.length<=max;
@@ -45,4 +46,16 @@ export function decodeReviewSnapshot(raw:unknown,revision:string):Thread[]{
   if(t.Resolution!==null&&!receipt(t.Resolution))throw Error('invalid resolution');
  }
  return raw.Threads as Thread[];
+}
+
+export function decodeChangeProposals(raw:unknown,revision:string):ChangeProposal[]{
+ if(!record(raw)||raw.Revision!==revision||!Array.isArray(raw.Proposals)||raw.Proposals.length>512)throw Error('invalid proposals');
+ const seen=new Set<string>();
+ for(const p of raw.Proposals){
+  if(!record(p)||!id(p.ID)||seen.has(p.ID)||!id(p.Base)||!string(p.BlockID,128)||!string(p.Author,512)||!p.Author.length||!string(p.At,64)||!string(p.Replacement,1024)||!Number.isInteger(p.From)||!Number.isInteger(p.To)||Number(p.From)<0||Number(p.To)<Number(p.From)||Number(p.To)>100000||typeof p.Stale!=='boolean')throw Error('invalid proposal');
+  if(p.Decision===null){if(p.Outcome!=='')throw Error('invalid pending proposal');}
+  else if(!receipt(p.Decision)||(p.Outcome!=='change.accept'&&p.Outcome!=='change.reject'))throw Error('invalid decision');
+  seen.add(p.ID);
+ }
+ return raw.Proposals as ChangeProposal[];
 }
