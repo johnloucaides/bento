@@ -325,7 +325,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
         if(cellIndex%c.cols===0){tr=make('tr');table.append(tr);}
         cellIndex++;
       }else{tid='';table=null;tr=null;}
-      const node=make(b.kind==='cell'?(b.cell!.head?'th':'td'):tags[b.kind]);node.dataset.id=b.id;node.dataset.kind=b.kind;if(b.kind!=='cell')node.setAttribute('role','textbox');node.setAttribute('aria-multiline','true');node.setAttribute('aria-label',b.kind+' text');
+      const node:HTMLElement=make(b.kind==='cell'?(b.cell!.head?'th':'td'):tags[b.kind]);node.dataset.id=b.id;node.dataset.kind=b.kind;if(b.kind!=='cell')node.setAttribute('role','textbox');node.setAttribute('aria-multiline','true');node.setAttribute('aria-label',b.kind+' text');
       node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
       if(b.kind==='cell')node.style.cssText='border:1px solid #999;padding:6px;vertical-align:top;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;';
       if(b.kind==='ul'||b.kind==='ol')node.style.display='list-item';
