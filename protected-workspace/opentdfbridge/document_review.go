@@ -5,6 +5,7 @@ package opentdfbridge
 import (
  "context"
  "encoding/json"
+ "errors"
  "time"
  "unicode/utf16"
  "unicode/utf8"
@@ -20,6 +21,7 @@ type CommentRequest struct {
 }
 type reviewEvent struct {
  Kind, BlockID string
+ Thread string `json:"Thread,omitempty"`
  From, To int
  Text, At string
 }
@@ -29,10 +31,16 @@ type CommentReceipt struct {
 func validCommentRequest(q CommentRequest) bool {
  return revisionID(q.Base)&&revisionID(q.Operation)&&textID.MatchString(q.BlockID)&&q.From>=0&&q.To>q.From&&q.To<=100000&&len(q.Text)>0&&len(q.Text)<=1024&&utf8.ValidString(q.Text)
 }
+func validReviewText(text string)bool{return len(text)>0&&len(text)<=1024&&utf8.ValidString(text)}
 func validReviewEvent(r *reviewEvent) bool {
  if r==nil{return true}
- if r.Kind!="comment.create"||!textID.MatchString(r.BlockID)||r.From<0||r.To<=r.From||r.To>100000||len(r.Text)==0||len(r.Text)>1024||!utf8.ValidString(r.Text){return false}
- _,e:=time.Parse(time.RFC3339Nano,r.At);return e==nil
+ _,e:=time.Parse(time.RFC3339Nano,r.At);if e!=nil{return false}
+ switch r.Kind{
+ case "comment.create":return r.Thread==""&&textID.MatchString(r.BlockID)&&r.From>=0&&r.To>r.From&&r.To<=100000&&validReviewText(r.Text)
+ case "comment.reply":return revisionID(r.Thread)&&r.BlockID==""&&r.From==0&&r.To==0&&validReviewText(r.Text)
+ case "comment.resolve":return revisionID(r.Thread)&&r.BlockID==""&&r.From==0&&r.To==0&&r.Text==""
+ default:return false
+ }
 }
 func reviewAnchor(data []byte,q CommentRequest) bool {
  _,ro,e:=textProfile(data);if e!=nil||ro{return false}
@@ -79,3 +87,107 @@ func(s *revisionStore) createComment(ctx context.Context,q CommentRequest,permit
  return CommentReceipt{Revision:rev,Operation:q.Operation},nil
 }
 
+
+// The preview uses a bounded authenticated ancestry scan, not a plaintext
+// comment index. Exceeding either budget returns no partial history.
+const maxReviewScan = 512
+const maxReviewBytes = 64*1024*1024
+var errReviewLimit=errors.New("review history exceeds preview scan budget")
+
+type ReviewMessage struct {
+ Revision, Operation, Author, At, Text string
+}
+type ReviewResolution struct {
+ Revision, Operation, Author, At string
+}
+type ReviewThread struct {
+ ID, AnchorRevision, BlockID string
+ From, To int
+ Messages []ReviewMessage
+ Resolution *ReviewResolution
+}
+type ReviewSnapshot struct {
+ Revision string
+ Threads []ReviewThread
+}
+type ReviewActionRequest struct {
+ Base, Operation, Thread, Kind, Text string
+}
+func validReviewAction(q ReviewActionRequest)bool{
+ return revisionID(q.Base)&&revisionID(q.Operation)&&revisionID(q.Thread)&&
+ ((q.Kind=="comment.reply"&&validReviewText(q.Text))||(q.Kind=="comment.resolve"&&q.Text==""))
+}
+func sameReviewAction(r *reviewEvent,q ReviewActionRequest)bool{
+ return r!=nil&&r.Kind==q.Kind&&r.Thread==q.Thread&&r.Text==q.Text&&validReviewEvent(r)
+}
+// Called only with the workspace revision lock held. Build the thread state
+// at the exact requested historical revision, never from its descendants.
+func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,target string,permit func()bool)(ReviewSnapshot,error){
+ var empty ReviewSnapshot
+ authorized:=func()bool{return ctx.Err()==nil&&permit!=nil&&permit()&&s.allow(false)}
+ if !authorized(){return empty,errPermission}
+ end:=-1
+ for i,m:=range x.Revisions{if m.ID==target{end=i;break}}
+ if end<0{return empty,errRevision}
+ if end+1>maxReviewScan{return empty,errReviewLimit}
+ result:=ReviewSnapshot{Revision:target,Threads:[]ReviewThread{}}
+ positions:=map[string]int{};total:=0
+ for i:=0;i<=end;i++{
+  if !authorized(){return empty,errPermission}
+  m:=x.Revisions[i];r,e:=s.load(ctx,m);if e!=nil{return empty,e}
+  total+=len(r.Data);clear(r.Data)
+  if total>maxReviewBytes{return empty,errReviewLimit}
+  if !authorized(){return empty,errPermission}
+  if r.Review==nil{continue}
+  event:=r.Review
+  message:=ReviewMessage{Revision:m.ID,Operation:m.Operation,Author:r.Subject,At:event.At,Text:event.Text}
+  switch event.Kind{
+  case "comment.create":
+   positions[m.ID]=len(result.Threads)
+   result.Threads=append(result.Threads,ReviewThread{ID:m.ID,AnchorRevision:m.Parent,BlockID:event.BlockID,From:event.From,To:event.To,Messages:[]ReviewMessage{message}})
+  case "comment.reply","comment.resolve":
+   pos,ok:=positions[event.Thread];if !ok{return empty,errRevision}
+   t:=&result.Threads[pos];if t.Resolution!=nil{return empty,errRevision}
+   if event.Kind=="comment.reply"{t.Messages=append(t.Messages,message)}else{t.Resolution=&ReviewResolution{Revision:m.ID,Operation:m.Operation,Author:r.Subject,At:event.At}}
+  default:return empty,errRevision
+  }
+ }
+ if !authorized(){return empty,errPermission}
+ return result,nil
+}
+func(s *revisionStore) reviewSnapshot(ctx context.Context,target string,permit func()bool)(ReviewSnapshot,error){
+ if !revisionID(target){return ReviewSnapshot{},errRevision}
+ if permit==nil||!permit()||!s.allow(false){return ReviewSnapshot{},errPermission}
+ unlock,e:=s.lock(ctx);if e!=nil{return ReviewSnapshot{},e};defer unlock()
+ x,e:=s.index();if e!=nil{return ReviewSnapshot{},e}
+ return s.reviewSnapshotLocked(ctx,x,target,permit)
+}
+// Reply and resolution append an event; they cannot replace the original
+// anchor or author. The broker checks target state under the revision lock.
+func(s *revisionStore) actOnReview(ctx context.Context,q ReviewActionRequest,permit func()bool)(CommentReceipt,error){
+ var empty CommentReceipt
+ authorized:=func()bool{return permit!=nil&&permit()&&s.allow(false)&&s.allow(true)&&ctx.Err()==nil}
+ if !authorized(){return empty,errPermission}
+ if !validReviewAction(q){return empty,errRevision}
+ unlock,e:=s.lock(ctx);if e!=nil{return empty,e};defer unlock()
+ x,e:=s.index();if e!=nil{return empty,e}
+ for _,m:=range x.Revisions{
+  if m.Operation!=q.Operation{continue}
+  r,e:=s.load(ctx,m);if e!=nil{return empty,e};defer clear(r.Data)
+  if r.Subject!=s.subject||m.Parent!=q.Base||!sameReviewAction(r.Review,q){return empty,errConflict}
+  if !authorized(){return empty,errPermission};if e=syncDirectory(s.dir);e!=nil{return empty,e};if !authorized(){return empty,errPermission}
+  return CommentReceipt{Revision:m.ID,Operation:q.Operation},nil
+ }
+ if x.Head!=q.Base||len(x.Revisions)==0{return empty,errConflict}
+ snapshot,e:=s.reviewSnapshotLocked(ctx,x,q.Base,authorized);if e!=nil{return empty,e}
+ found:=false
+ for _,t:=range snapshot.Threads{if t.ID==q.Thread{if t.Resolution!=nil{return empty,errConflict};found=true;break}}
+ if !found{return empty,errRevision}
+ r,e:=s.load(ctx,x.Revisions[len(x.Revisions)-1]);if e!=nil{return empty,e};defer clear(r.Data)
+ if _,ro,e:=textProfile(r.Data);e!=nil||ro{return empty,errRevision}
+ if !authorized(){return empty,errPermission}
+ event:=&reviewEvent{Kind:q.Kind,Thread:q.Thread,Text:q.Text,At:time.Now().UTC().Format(time.RFC3339Nano)}
+ rev,e:=s.publishRevisionLocked(ctx,x,q.Base,q.Operation,r.Data,event,authorized)
+ if e!=nil{return empty,e};if !authorized(){return empty,errPermission}
+ return CommentReceipt{Revision:rev,Operation:q.Operation},nil
+}
