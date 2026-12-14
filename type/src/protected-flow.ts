@@ -134,15 +134,30 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     retryReview.hidden=!session.reviewRetry();retryReview.disabled=reviewBusy;
     reviewRefresh.disabled=closed||saving||reviewBusy||session.reviewBlocked();
     reviewStatus.textContent=reviewMessage||(store.dirty?'Save document edits before commenting.':reviewSelection?'Selection captured from saved revision.':'Comments refer to saved revisions.');
-    for(const e of threadList.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea'))e.disabled=!ready||reviewRevision!==session.revision();
+    for(const e of threadList.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea'))e.disabled=e.dataset.reviewJump==='true'?!canJumpReview():!ready||reviewRevision!==session.revision();
   }
   comment.oninput=refreshReviewControls;
+  function canJumpReview(){
+    return !closed&&!reviewBusy&&!saving&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved'&&reviewRevision===session.revision();
+  }
+  function jumpReview(t:Thread){
+    if(!canJumpReview()||t.Current.Status!=='mapped')return;
+    const a=t.Current,b=store.doc.body.find(x=>x.id===a.BlockID),node=nodes.get(a.BlockID);
+    if(!b||!node||a.To>b.text.length||node.textContent!==b.text)return;
+    node.scrollIntoView({block:'center'});
+    // Selection is permitted in a view-only editor too; no edit or focus
+    // permission is granted by a jump. Never select in unsaved content.
+    selectRange(node,{id:a.BlockID,from:a.From,to:a.To});
+  }
   function drawReview(){
     threadList.replaceChildren();
     if(!reviewThreads.length){threadList.append(make('p','No comments at this revision.'));return;}
     for(const t of reviewThreads){
       const section=make('article');section.style.cssText='border-top:1px solid #aaa;padding:8px 0;';
       section.append(make('strong',t.Resolution?'Resolved':'Open comment'),make('p','Original anchor: '+t.BlockID+' ['+t.From+'–'+t.To+'] at '+t.AnchorRevision.slice(0,8)));
+      if(t.Current.Status==='mapped'){
+        const jump=make('button','Go to current passage');jump.type='button';jump.dataset.reviewJump='true';jump.onclick=()=>jumpReview(t);section.append(jump);
+      }else section.append(make('p',t.Current.Status==='deleted'?'Original block removed. Historical anchor retained.':'Passage changed or mapping ambiguous. Historical anchor retained.'));
       for(const m of t.Messages){const message=make('div');message.append(make('small',m.Author+' · '+m.At),make('p',m.Text));section.append(message);}
       if(t.Resolution)section.append(make('small','Resolved by '+t.Resolution.Author+' · '+t.Resolution.At));
       else{
@@ -210,7 +225,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   document.addEventListener('selectionchange',selectionChanged);
   function restore(p:Position){
-    const node=nodes.get(p.id);if(!node||locked())return;node.focus();
+    const node=nodes.get(p.id);if(!node||locked())return;node.focus();selectRange(node,p);
+  }
+  function selectRange(node:HTMLElement,p:Position){
     const locate=(offset:number):[Node,number]=>{
       const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);let n:Node|null;
       while((n=walker.nextNode())){const len=n.textContent?.length??0;if(offset<=len)return [n,offset];offset-=len;}
