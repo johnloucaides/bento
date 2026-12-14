@@ -2,7 +2,7 @@
 // If the installed Node requires extension resolution, use the project's TS runner.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blankText, decodeText, openProtectedType, editBlockText, formatBlock } from '../type/src/protected-type.ts';
+import { blankText, decodeText, openProtectedType, editBlockText, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange } from '../type/src/protected-type.ts';
 import type { WorkspaceChannel } from '../slides/src/protected-document.ts';
 const head = '1'.repeat(32), next = '2'.repeat(32);
 function fixture(mode: 'view' | 'edit' = 'edit') {
@@ -74,4 +74,25 @@ test('coalesced typing, read-only undo and refusal of unsafe formatting',async()
   assert.throws(()=>s.store.changeBlock(id,b=>({...b,marks:[{t:'link',href:'https://example.org',from:0,to:1}]})));
   assert.equal(s.store.revision,before);
   s.store.readOnly=true;assert.equal(s.store.undo(),false);assert.equal(s.store.redo(),false);
+});
+
+test('split and join preserve model identities and formatting ranges',async()=>{
+ const f=fixture(),s=await openProtectedType(f.channel),first=s.store.doc.body[0].id;
+ s.store.changeBlock(first,b=>formatBlock(editBlockText(b,'alpha beta'),0,10,'b'));
+ s.store.change(d=>{d.body.splice(0,1,...splitProtectedBlock(d.body[0],5,6,'tail'));});
+ assert.deepEqual(s.store.doc.body.map(b=>[b.id,b.text,b.marks]),[[first,'alpha',[{t:'b',from:0,to:5}]],['tail','beta',[{t:'b',from:0,to:4}]]]);
+ s.store.change(d=>{d.body.splice(0,2,joinProtectedBlocks(d.body[0],d.body[1]));});
+ assert.equal(s.store.doc.body[0].id,first);assert.equal(s.store.doc.body[0].text,'alphabeta');
+ assert.deepEqual(s.store.doc.body[0].marks,[{t:'b',from:0,to:5},{t:'b',from:5,to:9}]);
+ assert.equal(s.store.undo(),true);assert.equal(s.store.doc.body.length,2);
+ assert.equal(await s.save(),'saved');
+ const reopened=await openProtectedType(f.channel);assert.deepEqual(reopened.store.doc.body,s.store.doc.body);
+});
+test('range edit validates offsets and read-only structural mutations',async()=>{
+ const f=fixture(),s=await openProtectedType(f.channel),id=s.store.doc.body[0].id;
+ s.store.changeBlock(id,b=>editBlockText(b,'A🧪B'));
+ assert.throws(()=>replaceProtectedRange(s.store.doc.body[0],0,8,'x'));
+ s.store.changeBlock(id,b=>replaceProtectedRange(b,1,3,'X'));
+ assert.equal(s.store.doc.body[0].text,'AXB');
+ s.store.readOnly=true;assert.equal(s.store.change(d=>{d.body.push({id:'new',kind:'para',text:''});}),false);
 });
