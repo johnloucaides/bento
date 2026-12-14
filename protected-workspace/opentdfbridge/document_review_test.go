@@ -6,6 +6,7 @@ import (
  "bytes"
  "context"
  "errors"
+ "net"
  "testing"
 )
 
@@ -92,4 +93,32 @@ func TestReviewSnapshotBudgetAndRevocation(t *testing.T){
  if v,e:=s.reviewSnapshotLocked(ctx,x,r.Revision,func()bool{return true});!errors.Is(e,errReviewLimit)||len(v.Threads)!=0{t.Fatal(v,e)}
  checks:=0
  if v,e:=s.reviewSnapshot(ctx,r.Revision,func()bool{checks++;return checks<4});!errors.Is(e,errPermission)||len(v.Threads)!=0{t.Fatal(v,e)}
+}
+
+func TestScopedReviewWorkflow(t *testing.T){
+ ctx:=context.Background();source:=publishedFixture(t);r:=createPublished(t,source,"blank-type",nil)
+ h:=publishedHost{source,allowPublished,nil}
+ c,closeEditor:=openPublishedPipe(t,func(c net.Conn)error{return h.editor(ctx,r.Workspace,r.Revision,"edit",c)})
+ if v:=rpcPublished(t,c,"review.list",map[string]any{});v.Error!="denied"{t.Fatal(v)}
+ opened:=rpcPublished(t,c,"open",map[string]any{});if opened.Error!=""{t.Fatal(opened)}
+ raw:=opened.Result.(map[string]any)["json"].(string)
+ changed:=string(bytes.Replace([]byte(raw),[]byte(`"text":""`),[]byte(`"text":"abc"`),1))
+ op,_:=newRevisionID();save:=rpcPublished(t,c,"commit",map[string]any{"base":r.Revision,"operation":op,"json":changed});if save.Error!=""{t.Fatal(save)}
+ base:=save.Result.(map[string]any)["revision"].(string)
+ op,_=newRevisionID();p:=map[string]any{"base":base,"operation":op,"blockId":r.DocumentID+"-paragraph","from":0,"to":1,"text":"comment"}
+ p["author"]="forged";if v:=rpcPublished(t,c,"review.create",p);v.Error!="invalid"{t.Fatal(v)};delete(p,"author")
+ v:=rpcPublished(t,c,"review.create",p);if v.Error!=""||v.Result.(map[string]any)["kind"]!="committed"{t.Fatal(v)}
+ rev:=v.Result.(map[string]any)["revision"].(string)
+ retry:=rpcPublished(t,c,"review.create",p);if retry.Error!=""||retry.Result.(map[string]any)["revision"]!=rev{t.Fatal(retry)}
+ listed:=rpcPublished(t,c,"review.list",map[string]any{});if listed.Error!=""||listed.Result.(map[string]any)["Revision"]!=rev{t.Fatal(listed)}
+ if v:=rpcPublished(t,c,"review.list",map[string]any{"revision":base});v.Error!="invalid"{t.Fatal(v)}
+ op,_=newRevisionID();saved:=rpcPublished(t,c,"commit",map[string]any{"base":rev,"operation":op,"json":changed});if saved.Error!=""||saved.Result.(map[string]any)["kind"]!="committed"{t.Fatal(saved)}
+ closeEditor()
+ head:=saved.Result.(map[string]any)["revision"].(string)
+ view,closeView:=openPublishedPipe(t,func(c net.Conn)error{return h.editor(ctx,r.Workspace,head,"view",c)})
+ if v:=rpcPublished(t,view,"open",map[string]any{});v.Error!=""{t.Fatal(v)}
+ if v:=rpcPublished(t,view,"review.list",map[string]any{});v.Error!=""{t.Fatal(v)}
+ p["base"]=head;p["operation"],_=newRevisionID()
+ if v:=rpcPublished(t,view,"review.create",p);v.Error!=""||v.Result.(map[string]any)["kind"]!="denied"{t.Fatal(v)}
+ closeView()
 }
