@@ -8,6 +8,7 @@ import (
  "errors"
  "net"
  "testing"
+ "unicode/utf16"
 )
 
 func TestCommentAtomicRevisionAndReplay(t *testing.T){
@@ -121,4 +122,40 @@ func TestScopedReviewWorkflow(t *testing.T){
  p["base"]=head;p["operation"],_=newRevisionID()
  if v:=rpcPublished(t,view,"review.create",p);v.Error!=""||v.Result.(map[string]any)["kind"]!="denied"{t.Fatal(v)}
  closeView()
+}
+
+func TestReviewAnchorProjection(t *testing.T){
+ for _,c:=range []struct{name,old,next string;from,to int;exists bool;status string;wantFrom,wantTo int}{
+ {"unchanged","alpha beta","alpha beta",6,10,true,"mapped",6,10},
+ {"insert-before","alpha beta","new alpha beta",6,10,true,"mapped",10,14},
+ {"delete-before","alpha beta","beta",6,10,true,"mapped",0,4},
+ {"append","alpha beta","alpha beta!",6,10,true,"mapped",6,10},
+ {"replace-inside","alpha beta","alpha best",6,10,true,"changed",0,0},
+ {"repeated-text","aaaa","aaa",1,2,true,"changed",0,0},
+ {"deleted-cell","cell","",0,4,false,"deleted",0,0},
+ {"unicode","A🧪B","XYA🧪B",1,3,true,"mapped",3,5},
+ {"invalid-surrogate","A🧪B","A🧪B",2,3,true,"changed",0,0},
+ {"split-retained-prefix","alpha beta","alpha",0,4,true,"mapped",0,4},
+ {"split-ambiguous-edge","alpha beta","alpha",0,5,true,"changed",0,0},
+ {"split-tail","alpha beta","alpha",6,10,true,"changed",0,0},
+ }{t.Run(c.name,func(t *testing.T){o,n:=utf16.Encode([]rune(c.old)),utf16.Encode([]rune(c.next));got:=projectAnchor(ReviewAnchorProjection{"mapped","b",c.from,c.to},o,n,c.exists,unchangedAnchorEdges(o,n));if got.Status!=c.status||got.From!=c.wantFrom||got.To!=c.wantTo{t.Fatalf("got %+v",got)};if got.Status!="mapped"&&got.BlockID!=""{t.Fatal("stale ID")};if got.Status=="mapped"&&got.BlockID!="b"{t.Fatal("wrong ID")}})}
+ t.Run("no-reattach",func(t *testing.T){a:=ReviewAnchorProjection{Status:"deleted"};n:=utf16.Encode([]rune("new"));if got:=projectAnchor(a,nil,n,true,unchangedAnchorEdges(nil,n));got!=a{t.Fatal(got)}})
+}
+func TestReviewAnchorHistory(t *testing.T){
+ ctx:=context.Background();source:=publishedFixture(t);r:=createPublished(t,source,"blank-type",nil)
+ h:=publishedHost{source,allowPublished,nil};s,e:=h.store(r);if e!=nil{t.Fatal(e)}
+ data,e:=s.read(ctx,r.Revision);if e!=nil{t.Fatal(e)}
+ data=bytes.Replace(data,[]byte(`"text":""`),[]byte(`"text":"alpha beta"`),1)
+ op,_:=newRevisionID();base,e:=s.commit(ctx,r.Revision,op,data);if e!=nil{t.Fatal(e)}
+ op,_=newRevisionID();block:=r.DocumentID+"-paragraph"
+ created,e:=h.createComment(ctx,r.Workspace,CommentRequest{Base:base,Operation:op,BlockID:block,From:6,To:10,Text:"comment"});if e!=nil{t.Fatal(e)}
+ data2:=bytes.Replace(data,[]byte("alpha beta"),[]byte("new alpha beta"),1)
+ op,_=newRevisionID();shifted,e:=s.commit(ctx,created.Revision,op,data2);if e!=nil{t.Fatal(e)}
+ data3:=bytes.Replace(data2,[]byte("new alpha beta"),[]byte("new alpha best"),1)
+ op,_=newRevisionID();changed,e:=s.commit(ctx,shifted,op,data3);if e!=nil{t.Fatal(e)}
+ op,_=newRevisionID();restored,e:=s.commit(ctx,changed,op,data2);if e!=nil{t.Fatal(e)}
+ for _,c:=range []struct{rev,status string;from,to int}{{created.Revision,"mapped",6,10},{shifted,"mapped",10,14},{changed,"changed",0,0},{restored,"changed",0,0}}{
+  v,e:=h.reviewSnapshot(ctx,r.Workspace,c.rev);if e!=nil||len(v.Threads)!=1{t.Fatal(v,e)}
+  th:=v.Threads[0];if th.AnchorRevision!=base||th.BlockID!=block||th.From!=6||th.To!=10||th.Current.Status!=c.status||th.Current.From!=c.from||th.Current.To!=c.to{t.Fatal(th)}
+ }
 }
