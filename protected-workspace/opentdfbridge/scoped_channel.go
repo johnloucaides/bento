@@ -356,6 +356,7 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
    v,e:=s.review.list(ctx,s.revision)
    if errors.Is(e,errPermission)||!s.allow(false){return nil,"denied"}
    if e!=nil||v.Revision!=s.revision{return nil,"unavailable"}
+   encoded,e:=json.Marshal(v);if e!=nil||len(encoded)>512*1024{clear(encoded);return nil,"unavailable"};clear(encoded)
    return v,""
   }
   if s.mode!="edit"||!s.allow(true){return map[string]string{"kind":"denied"},""}
