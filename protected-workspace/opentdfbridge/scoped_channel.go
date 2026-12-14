@@ -38,6 +38,11 @@ type revisionAPI interface {
 	Read(context.Context, string) ([]byte, error)
 	Commit(context.Context, string, string, []byte) (string, error)
 }
+type scopedReview struct {
+ list func(context.Context,string)(ReviewSnapshot,error)
+ create func(context.Context,CommentRequest)(CommentReceipt,error)
+ act func(context.Context,ReviewActionRequest)(CommentReceipt,error)
+}
 type editorChannel struct {
 	revisions                  revisionAPI
 	revision, documentID, mode string
@@ -46,6 +51,7 @@ type editorChannel struct {
 	lastBase, lastOperation    string
 	format                     string
 	transfer                   documentTransfer
+ review *scopedReview
 }
 
 func exactJSON(raw []byte, dst any) error {
@@ -268,6 +274,8 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 		return nil, "denied"
 	}
 	switch q.Method {
+ case "review.list","review.create","review.act":
+  return s.dispatchReview(ctx,q)
 	case "open":
 		var p struct{}
 		if exactJSON(q.Params, &p) != nil || s.opened {
@@ -338,3 +346,41 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
 	}
 	return map[string]string{"kind": "committed", "revision": rev, "operation": operation}, ""
 }
+
+ // The peer cannot select a workspace, actor, timestamp, or historical
+ // revision. A review mutation advances the same scoped head as a save.
+ func(s *editorChannel) dispatchReview(ctx context.Context,q channelRequest)(any,string){
+  if !s.opened||s.format!="bento/type"||s.review==nil||!s.allow(false){return nil,"denied"}
+  if q.Method=="review.list"{
+   if _,ok:=textObject(q.Params);!ok{return nil,"invalid"}
+   v,e:=s.review.list(ctx,s.revision)
+   if errors.Is(e,errPermission)||!s.allow(false){return nil,"denied"}
+   if e!=nil||v.Revision!=s.revision{return nil,"unavailable"}
+   return v,""
+  }
+  if s.mode!="edit"||!s.allow(true){return map[string]string{"kind":"denied"},""}
+  var base,op string;var run func()(CommentReceipt,error)
+  switch q.Method{
+  case "review.create":
+   m,ok:=textObject(q.Params,"base","operation","blockId","from","to","text")
+   if !ok||len(m)!=6{return nil,"invalid"}
+   var p CommentRequest
+   if json.Unmarshal(m["base"],&p.Base)!=nil||json.Unmarshal(m["operation"],&p.Operation)!=nil||json.Unmarshal(m["blockId"],&p.BlockID)!=nil||json.Unmarshal(m["text"],&p.Text)!=nil||bytes.Equal(m["from"],[]byte("null"))||bytes.Equal(m["to"],[]byte("null"))||json.Unmarshal(m["from"],&p.From)!=nil||json.Unmarshal(m["to"],&p.To)!=nil||!validCommentRequest(p){return nil,"invalid"}
+   base,op=p.Base,p.Operation;run=func()(CommentReceipt,error){return s.review.create(ctx,p)}
+  case "review.act":
+   m,ok:=textObject(q.Params,"base","operation","thread","kind","text")
+   if !ok||len(m)!=5{return nil,"invalid"}
+   var p ReviewActionRequest
+   if json.Unmarshal(m["base"],&p.Base)!=nil||json.Unmarshal(m["operation"],&p.Operation)!=nil||json.Unmarshal(m["thread"],&p.Thread)!=nil||json.Unmarshal(m["kind"],&p.Kind)!=nil||json.Unmarshal(m["text"],&p.Text)!=nil||bytes.Equal(m["text"],[]byte("null"))||!validReviewAction(p){return nil,"invalid"}
+   base,op=p.Base,p.Operation;run=func()(CommentReceipt,error){return s.review.act(ctx,p)}
+  default:return nil,"denied"
+  }
+  if base!=s.revision&&(base!=s.lastBase||op!=s.lastOperation){return map[string]string{"kind":"conflict"},""}
+  r,e:=run()
+  if errors.Is(e,errConflict){return map[string]string{"kind":"conflict"},""}
+  if errors.Is(e,errPermission)||!s.allow(false)||!s.allow(true){return map[string]string{"kind":"denied"},""}
+  if errors.Is(e,errRevision)||errors.Is(e,errReviewLimit){return map[string]string{"kind":"invalid"},""}
+  if e!=nil||r.Operation!=op||!revisionID(r.Revision)||r.Revision==base{return nil,"unavailable"}
+  s.lastBase,s.lastOperation,s.revision=base,op,r.Revision
+  return map[string]string{"kind":"committed","revision":r.Revision,"operation":op},""
+ }
