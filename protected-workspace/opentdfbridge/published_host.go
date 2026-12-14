@@ -65,10 +65,27 @@ func(h publishedHost) inventory(ctx context.Context,id,rev string)(*InventorySna
 // selection is host-owned; the registry remains owner-only in this preview.
 func(h publishedHost) createComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
  var empty CommentReceipt
- permit:=func()bool{return h.allowed(workspace,"review")&&h.allowed(workspace,"write")}
+ permit:=func()bool{return h.allowed(workspace,"review.read")&&h.allowed(workspace,"review")&&h.allowed(workspace,"write")}
  if !permit(){return empty,errPermission}
  r,e:=h.lookup(ctx,workspace);if e!=nil{return empty,e}
  s,e:=h.store(r);if e!=nil{return empty,e}
  if _,e=boundHead(ctx,s,r);e!=nil{return empty,e}
  return s.createComment(ctx,q,permit)
+}
+
+func(h publishedHost) reviewSnapshot(ctx context.Context,workspace,revision string)(ReviewSnapshot,error){
+ permit:=func()bool{return h.allowed(workspace,"review.read")}
+ if !permit(){return ReviewSnapshot{},errPermission}
+ r,e:=h.lookup(ctx,workspace);if e!=nil{return ReviewSnapshot{},e}
+ s,e:=h.store(r);if e!=nil{return ReviewSnapshot{},e}
+ if _,e=boundHead(ctx,s,r);e!=nil{return ReviewSnapshot{},e}
+ return s.reviewSnapshot(ctx,revision,permit)
+}
+func(h publishedHost) actOnReview(ctx context.Context,workspace string,q ReviewActionRequest)(CommentReceipt,error){
+ permit:=func()bool{return h.allowed(workspace,"review.read")&&h.allowed(workspace,"review")&&h.allowed(workspace,"write")&&(q.Kind!="comment.resolve"||h.allowed(workspace,"review.resolve"))}
+ if !permit(){return CommentReceipt{},errPermission}
+ r,e:=h.lookup(ctx,workspace);if e!=nil{return CommentReceipt{},e}
+ s,e:=h.store(r);if e!=nil{return CommentReceipt{},e}
+ if _,e=boundHead(ctx,s,r);e!=nil{return CommentReceipt{},e}
+ return s.actOnReview(ctx,q,permit)
 }
