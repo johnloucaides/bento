@@ -6,11 +6,12 @@ import { Store, type Scope } from './store.ts';
 import { spliceText, type TypeDoc } from './model.ts';
 import { toggleMark, type Mark } from './inline.ts';
 
-const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol'] as const;
+const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol', 'cell'] as const;
+export const TABLE_LIMITS = {columns: 10, rows: 50} as const;
 type Kind = typeof kinds[number];
 const markKinds = ['b','i','u','s','code'] as const;
 type SafeMark = typeof markKinds[number];
-export type TextBlock = { id: string; kind: Kind; text: string; marks?: Mark[] };
+export type TextBlock = { id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
 export type TextDoc = {
   format: 'bento/type'; version: 1; docId: string; title: string;
   page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
@@ -37,7 +38,7 @@ export function decodeText(json: string): TextDoc {
       !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
   const seen = new Set<string>();
   for (const b of d.body) {
-    if (!object(b) || !keys(b, ['id','kind','text','marks']) || !validID(b.id) || seen.has(b.id) ||
+    if (!object(b) || !keys(b, ['id','kind','text','marks','cell']) || !validID(b.id) || seen.has(b.id) ||
         !kinds.includes(b.kind as Kind) || !validText(b.text, 100_000)) throw new Error('unsupported text block');
     if (b.marks !== undefined) {
       if (!Array.isArray(b.marks) || !b.marks.length || b.marks.length > 256) throw Error('unsupported marks');
@@ -47,9 +48,28 @@ export function decodeText(json: string): TextDoc {
             m.from < 0 || m.from >= m.to || m.to > b.text.length) throw Error('unsupported mark');
       }
     }
+    if (b.kind==='cell') {
+      const c=b.cell;
+      if(!object(c)||!keys(c,['table','cols','head'])||!validID(c.table)||typeof c.cols!=='number'||!Number.isInteger(c.cols)||c.cols<1||c.cols>TABLE_LIMITS.columns||(c.head!==undefined&&typeof c.head!=='boolean'))throw Error('invalid cell');
+    } else if(b.cell!==undefined)throw Error('cell metadata on non-cell');
     seen.add(b.id);
   }
-  return d as unknown as TextDoc;
+  const doc=d as unknown as TextDoc;
+  const tables=new Set<string>();
+  for(let i=0;i<doc.body.length;){
+    const b=doc.body[i];if(b.kind!=='cell'){i++;continue;}
+    const c=b.cell!;
+    if(tables.has(c.table)||seen.has(c.table))throw Error('table identity collision');
+    tables.add(c.table);
+    let n=0;const head=c.head===true;
+    while(i<doc.body.length&&doc.body[i].cell?.table===c.table){
+      const p=doc.body[i].cell!;
+      if(p.cols!==c.cols||(p.head===true)!==(head&&n<c.cols))throw Error('inconsistent table');
+      n++;i++;
+    }
+    if(n%c.cols||n/c.cols>TABLE_LIMITS.rows)throw Error('incomplete or oversized table');
+  }
+  return doc;
 }
 export function blankText(docId: string): TextDoc {
   return decodeText(JSON.stringify({format:'bento/type', version:1, docId, title:'Untitled', page,
@@ -116,7 +136,7 @@ export function formatBlock(block:TextBlock, from:number, to:number, kind:SafeMa
 // Structural edits in model coordinates, never by splitting DOM nodes.
 // The caller supplies a fresh ID; validation of the full draft is atomic.
 export function splitProtectedBlock(block:TextBlock, from:number, to:number, newID:string):[TextBlock,TextBlock] {
-  if(!validID(newID)||newID===block.id||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<from||to>block.text.length)throw Error('invalid split');
+  if(block.kind==='cell'||!validID(newID)||newID===block.id||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<from||to>block.text.length)throw Error('invalid split');
   const portion=(a:number,z:number,id:string,kind:Kind):TextBlock=>{
     const part:TextBlock={id,kind,text:block.text.slice(a,z)};
     const marks=(block.marks??[]).filter(m=>m.from<z&&m.to>a).map(m=>({t:m.t,from:Math.max(m.from,a)-a,to:Math.min(m.to,z)-a}));
@@ -126,6 +146,7 @@ export function splitProtectedBlock(block:TextBlock, from:number, to:number, new
   return [portion(0,from,block.id,block.kind),portion(to,block.text.length,newID,block.kind==='ul'||block.kind==='ol'?block.kind:'para')];
 }
 export function joinProtectedBlocks(left:TextBlock,right:TextBlock):TextBlock {
+  if(left.kind==='cell'||right.kind==='cell')throw Error('cannot join table cell');
   const joined:TextBlock={id:left.id,kind:left.kind,text:left.text+right.text};
   const marks=[...(left.marks??[]),...(right.marks??[]).map(m=>({t:m.t,from:m.from+left.text.length,to:m.to+left.text.length}))];
   if(marks.length)joined.marks=marks;
@@ -143,88 +164,39 @@ export function openProtectedType(channel: WorkspaceChannel) {
   });
 }
 
-// A deliberately limited flowing block editor: no standalone boot, embedded
-// markup, URL loads, file picker, clipboard API, print, sync, or recovery API.
-// Host/browser isolation is still required, including clipboard and shortcuts.
-export async function mountProtectedType(root: HTMLElement, channel: WorkspaceChannel) {
-  const session = await openProtectedType(channel);
-  const store = session.store;
-  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '') => {
-    const node = document.createElement(tag); node.textContent = text; return node;
-  };
-  const title = el('input'); title.setAttribute('aria-label', 'Document title'); title.maxLength = 256;
-  const status = el('output'); status.setAttribute('aria-live', 'polite');
-  const save = el('button','Save revision'); const add = el('button','Add paragraph');
-  const close = el('button','Close'); const body = el('section');
-  const undo=el('button','Undo'), redo=el('button','Redo');
-  const controls = el('header'); controls.append(title, save, add, undo, redo, close, status);
-  root.replaceChildren(controls, body);
-  let closed = false;
-  const refresh = () => {
-    const state = session.status();
-    status.textContent = state;
-    const locked = closed || store.readOnly || state === 'denied' || state === 'conflict';
-    title.disabled = add.disabled = save.disabled = locked;
-    undo.disabled=locked||!store.canUndo;redo.disabled=locked||!store.canRedo;
-    body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>('input,textarea,select,button').forEach(n => n.disabled = locked);
-  };
-  const mutate = (fn: (d: TextDoc) => void) => {
-    if (closed || store.readOnly || session.status() === 'conflict') return;
-    try { store.change(fn); refresh(); } catch { render(); status.textContent = 'Edit refused: document limit or profile'; }
-  };
-  const changeBlock=(id:string,fn:(b:TextBlock)=>TextBlock,run?:string)=>{
-    if(closed||store.readOnly||session.status()==='conflict')return false;
-    try{const ok=store.changeBlock(id,fn,run);refresh();return ok;}catch{render();status.textContent='Edit refused: document limit or profile';return false;}
-  };
-  const render = () => {
-    title.value = store.doc.title; body.replaceChildren();
-    for (const b of store.doc.body) {
-      const row = el('article'); const label = el('select'); label.setAttribute('aria-label', 'Block style');
-      for (const kind of kinds) { const opt = el('option', kind); opt.value = kind; label.append(opt); }
-      label.value = b.kind;
-      label.onchange = () => { changeBlock(b.id,x=>({...x,kind:label.value as Kind})); };
-      const text = el('textarea'); text.setAttribute('aria-label','Block text'); text.value = b.text; text.maxLength = 100_000; text.rows = 4;
-      const preview=el('div');preview.setAttribute('aria-label','Formatted preview');preview.style.whiteSpace='pre-wrap';
-      const draw=()=>{
-        const block=store.doc.body.find(x=>x.id===b.id);if(!block)return;
-        preview.replaceChildren();
-        const marks=block.marks??[];
-        const cuts=[...new Set([0,block.text.length,...marks.flatMap(m=>[m.from,m.to])])].sort((a,z)=>a-z);
-        const tags={b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
-        for(let i=0;i<cuts.length-1;i++){
-          let node:Node=document.createTextNode(block.text.slice(cuts[i],cuts[i+1]));
-          for(const kind of markKinds){
-            if(!marks.some(m=>m.t===kind&&m.from<=cuts[i]&&m.to>=cuts[i+1]))continue;
-            const tag=el(tags[kind]);tag.append(node);node=tag;
-          }
-          preview.append(node);
-        }
-      };
-      text.oninput = () => {if(changeBlock(b.id,x=>editBlockText(x,text.value),'type:'+b.id))draw();};
-      text.onblur=()=>store.breakRun();
-      const toolbar=el('div');
-      for(const [kind,name] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
-        const button=el('button',name);button.type='button';
-        button.onmousedown=e=>e.preventDefault();
-        button.onclick=()=>{const a=text.selectionStart,z=text.selectionEnd;store.breakRun();if(changeBlock(b.id,x=>formatBlock(x,a,z,kind)))draw();text.focus();text.setSelectionRange(a,z);};
-        toolbar.append(button);
-      }
-      draw();
-      const remove = el('button','Remove block'); remove.onclick = () => { mutate(d => { if(d.body.length > 1) d.body = d.body.filter(x => x.id !== b.id); else { d.body[0].text = ''; delete d.body[0].marks; } }); render(); };
-      row.append(label,toolbar,text,preview,remove); body.append(row);
-    }
-    refresh();
-  };
-  title.oninput = () => mutate(d => { d.title = title.value; });
-  add.onclick = () => { mutate(d => { d.body.push({id:id(),kind:'para',text:''}); }); render(); };
-  undo.onclick=()=>{if(session.status()!=='conflict'&&store.undo())render();};
-  redo.onclick=()=>{if(session.status()!=='conflict'&&store.redo())render();};
-  save.onclick = async () => { save.disabled = true; await session.save(); refresh(); };
-  close.onclick = async () => {
-    if (closed) return;
-    if (session.status() !== 'saved' && !store.readOnly) { status.textContent = 'Unsaved changes: save or ask host to discard'; return; }
-    closed = true; root.replaceChildren(el('p','Closed')); await session.close();
-  };
-  render();
-  return session;
+// Flat cell runs use the same shape as upstream Bento Type. Structural table
+// operations are single document commits; ordinary cell edits use block scope.
+export function tableRun(body:TextBlock[],cellID:string){
+  const index=body.findIndex(b=>b.id===cellID&&b.kind==='cell');
+  if(index<0)throw Error('select a table cell');
+  const c=body[index].cell!;let start=index,end=index+1;
+  while(start>0&&body[start-1].cell?.table===c.table)start--;
+  while(end<body.length&&body[end].cell?.table===c.table)end++;
+  return {start,end,cols:c.cols,rows:(end-start)/c.cols,table:c.table,head:body[start].cell!.head===true,row:Math.floor((index-start)/c.cols),col:(index-start)%c.cols};
+}
+function newCell(table:string,cols:number,head:boolean):TextBlock{
+  return {id:id(),kind:'cell',text:'',cell:{table,cols,...(head?{head:true}:{})}};
+}
+export function insertProtectedTable(doc:TextDoc,after:string|null,rows:number,cols:number){
+  if(!Number.isInteger(rows)||rows<1||rows>TABLE_LIMITS.rows||!Number.isInteger(cols)||cols<1||cols>TABLE_LIMITS.columns)throw Error('table size');
+  let at=doc.body.length;
+  if(after!==null){
+    const index=doc.body.findIndex(b=>b.id===after);if(index<0)throw Error('missing block');
+    at=doc.body[index].kind==='cell'?tableRun(doc.body,after).end:index+1;
+  }
+  const table=id(),cells=Array.from({length:rows*cols},(_,i)=>newCell(table,cols,i<cols));
+  doc.body.splice(at,0,...cells);return cells[0].id;
+}
+export function appendProtectedTableRow(doc:TextDoc,cellID:string){
+  const t=tableRun(doc.body,cellID);if(t.rows>=TABLE_LIMITS.rows)throw Error('row limit');
+  const cells=Array.from({length:t.cols},()=>newCell(t.table,t.cols,false));doc.body.splice(t.end,0,...cells);return cells[0].id;
+}
+export function appendProtectedTableColumn(doc:TextDoc,cellID:string){
+  const t=tableRun(doc.body,cellID);if(t.cols>=TABLE_LIMITS.columns)throw Error('column limit');
+  const replacement:TextBlock[]=[];let first='';
+  for(let row=0;row<t.rows;row++){
+    for(const b of doc.body.slice(t.start+row*t.cols,t.start+(row+1)*t.cols))replacement.push({...b,cell:{...b.cell!,cols:t.cols+1}});
+    const c=newCell(t.table,t.cols+1,t.head&&row===0);if(!first)first=c.id;replacement.push(c);
+  }
+  doc.body.splice(t.start,t.end-t.start,...replacement);return first;
 }
