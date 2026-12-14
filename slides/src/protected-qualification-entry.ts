@@ -29,7 +29,7 @@ async function main(){
  const transport=chromiumPortExchange(native,()=>{ended=true;root.replaceChildren();status.textContent=acknowledged?'CLOSE PASS':'FAIL'})
  const receipts=qualificationReceipts(transport.exchange,()=>{status.dataset.committed='true'})
  const exchange:typeof transport.exchange=async q=>{const reply=await receipts.exchange(q);acknowledged=receipts.closed();return reply}
- const scope:Scope=boot.role==='catalog'?{kind:'catalog',labels:library}:boot.role==='inspector'?{kind:'inspector',revision:boot.revision,labels:inspector}:{kind:'editor',labels:editor,canvas,presentation}
+ const scope:Scope=boot.role==='catalog'?{kind:'catalog',labels:library}:boot.role==='inspector'?{kind:'inspector',revision:boot.revision,labels:inspector}:boot.format==='bento/type'?{kind:'editor',format:'bento/type'}:{kind:'editor',labels:editor,canvas,presentation}
  try{
   addEventListener('pagehide',transport.close,{once:true})
   await mountProtectedGraphicalCompartment(root,scope,exchange,transport.close)
