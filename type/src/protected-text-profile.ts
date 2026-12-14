@@ -1,0 +1,85 @@
+// Restricted text profile shared by the protected editor and model tests.
+import type { Mark } from './inline.ts';
+
+const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol', 'cell'] as const;
+export const TABLE_LIMITS = {columns: 10, rows: 50} as const;
+export type Kind = typeof kinds[number];
+export const markKinds = ['b','i','u','s','code'] as const;
+export type SafeMark = typeof markKinds[number];
+export type TextBlock = { id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
+export type TextDoc = {
+  format: 'bento/type'; version: 1; docId: string; title: string;
+  page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
+  body: TextBlock[]; footnotes: Record<string, never>; revisions: never[];
+  signatures: Record<string, never>; readonly?: boolean;
+};
+const page = { width: 816, height: 1056, marginX: 104, marginTop: 104, marginBottom: 104 };
+export const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+const keys = (x: Record<string, unknown>, allowed: string[]) => Object.keys(x).every(k => allowed.includes(k));
+export const validID = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(x);
+const empty = (x: unknown) => object(x) && !Object.keys(x).length;
+// UTF-16 offsets are used throughout the editor and broker. Never allow a
+// malformed scalar value or a mark boundary inside a surrogate pair.
+export function scalarText(s:string):boolean {
+  for(let i=0;i<s.length;i++){
+    const c=s.charCodeAt(i);
+    if(c>=0xd800&&c<=0xdbff){const next=s.charCodeAt(++i);if(!(next>=0xdc00&&next<=0xdfff))return false;}
+    else if(c>=0xdc00&&c<=0xdfff)return false;
+  }
+  return true;
+}
+export function textBoundary(s:string,n:number):boolean {
+  return Number.isInteger(n)&&n>=0&&n<=s.length&&(n===0||n===s.length||!(s.charCodeAt(n)>=0xdc00&&s.charCodeAt(n)<=0xdfff));
+}
+const validText = (x: unknown, max: number): x is string => typeof x === 'string' && x.length <= max && scalarText(x);
+
+export function decodeText(json: string): TextDoc {
+  if (json.length > 2_000_000) throw new Error('document too large');
+  const d: unknown = JSON.parse(json);
+  if (!object(d) || !keys(d, ['format','version','docId','title','page','body','footnotes','revisions','signatures','readonly']) ||
+      d.format !== 'bento/type' || d.version !== 1 || !validID(d.docId) || !validText(d.title, 256) ||
+      (d.readonly !== undefined && typeof d.readonly !== 'boolean') ||
+      !object(d.page) || !keys(d.page, Object.keys(page)) ||
+      !Object.entries(page).every(([k,v]) => (d.page as Record<string, unknown>)[k] === v) ||
+      !empty(d.footnotes) || !empty(d.signatures) || !Array.isArray(d.revisions) || d.revisions.length ||
+      !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
+  const seen = new Set<string>();
+  for (const b of d.body) {
+    if (!object(b) || !keys(b, ['id','kind','text','marks','cell']) || !validID(b.id) || seen.has(b.id) ||
+        !kinds.includes(b.kind as Kind) || !validText(b.text, 100_000)) throw new Error('unsupported text block');
+    if (b.marks !== undefined) {
+      if (!Array.isArray(b.marks) || !b.marks.length || b.marks.length > 256) throw Error('unsupported marks');
+      for (const m of b.marks) {
+        if (!object(m) || !keys(m,['t','from','to']) || !markKinds.includes(m.t as SafeMark) ||
+            typeof m.from !== 'number' || typeof m.to !== 'number' || !Number.isInteger(m.from) || !Number.isInteger(m.to) ||
+            m.from >= m.to || !textBoundary(b.text,m.from) || !textBoundary(b.text,m.to)) throw Error('unsupported mark');
+      }
+    }
+    if (b.kind==='cell') {
+      const c=b.cell;
+      if(!object(c)||!keys(c,['table','cols','head'])||!validID(c.table)||typeof c.cols!=='number'||!Number.isInteger(c.cols)||c.cols<1||c.cols>TABLE_LIMITS.columns||(c.head!==undefined&&typeof c.head!=='boolean'))throw Error('invalid cell');
+    } else if(b.cell!==undefined)throw Error('cell metadata on non-cell');
+    seen.add(b.id);
+  }
+  const doc=d as unknown as TextDoc;
+  const tables=new Set<string>();
+  for(let i=0;i<doc.body.length;){
+    const b=doc.body[i];if(b.kind!=='cell'){i++;continue;}
+    const c=b.cell!;
+    if(tables.has(c.table)||seen.has(c.table))throw Error('table identity collision');
+    tables.add(c.table);
+    let n=0;const head=c.head===true;
+    while(i<doc.body.length&&doc.body[i].cell?.table===c.table){
+      const p=doc.body[i].cell!;
+      if(p.cols!==c.cols||(p.head===true)!==(head&&n<c.cols))throw Error('inconsistent table');
+      n++;i++;
+    }
+    if(n%c.cols||n/c.cols>TABLE_LIMITS.rows)throw Error('incomplete or oversized table');
+  }
+  return doc;
+}
+export function blankText(docId: string): TextDoc {
+  return decodeText(JSON.stringify({format:'bento/type', version:1, docId, title:'Untitled', page,
+    body:[{id:id(),kind:'para',text:''}],footnotes:{},revisions:[],signatures:{}}));
+}
