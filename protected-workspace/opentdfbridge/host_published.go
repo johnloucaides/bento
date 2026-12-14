@@ -72,3 +72,10 @@ func(s *PublishedSession) ActOnReview(ctx context.Context,workspace string,q Rev
  if s==nil{return CommentReceipt{},errPermission}
  return s.host.actOnReview(ctx,workspace,q)
 }
+
+ // Trusted supervisor only. Accepting a proposal changes document bytes;
+ // graphical clients must reload the acknowledged revision, not just its ID.
+func(s *PublishedSession) ActOnChange(ctx context.Context,workspace string,q ChangeRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.actOnChange(ctx,workspace,q)
+}
