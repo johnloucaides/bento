@@ -85,7 +85,7 @@ func encodeRevision(r revisionEnvelope)([]byte,error){data:=r.Data;r.Data=nil;he
 func decodeRevision(b []byte)(revisionEnvelope,error){var r revisionEnvelope;i:=bytes.IndexByte(b,'\n');if i<0||i>16384||json.Unmarshal(b[:i],&r)!=nil||r.Data!=nil||len(b)-i-1>revisionLimit||len(b)==i+1{return r,errRevision};r.Data=b[i+1:];return r,nil}
 func (s *revisionStore) load(ctx context.Context,m revisionMeta)(revisionEnvelope,error){
  b,e:=readBounded(filepath.Join(s.dir,m.ID+".tdf"),ciphertextLimit);if e!=nil{return revisionEnvelope{},errRevision};plain,e:=s.cipher.Open(ctx,b);if e!=nil{return revisionEnvelope{},errRevision};defer clear(plain)
- r,e:=decodeRevision(plain);if e!=nil||r.Version!=1||r.Workspace!=s.workspace||r.ID!=m.ID||r.Parent!=m.Parent||r.Operation!=m.Operation||r.Subject==""{return revisionEnvelope{},errRevision};r.Data=bytes.Clone(r.Data);return r,nil
+ r,e:=decodeRevision(plain);if e!=nil||r.Version!=1||r.Workspace!=s.workspace||r.ID!=m.ID||r.Parent!=m.Parent||r.Operation!=m.Operation||r.Subject==""||!validReviewEvent(r.Review)||(r.Review!=nil&&r.Parent==""){return revisionEnvelope{},errRevision};r.Data=bytes.Clone(r.Data);return r,nil
 }
 func (s *revisionStore) read(ctx context.Context,id string)([]byte,error){
  if e:=s.authorized(ctx,false);e!=nil{return nil,e};if !revisionID(id){return nil,errRevision};unlock,e:=s.lock(ctx);if e!=nil{return nil,e};defer unlock();x,e:=s.index();if e!=nil{return nil,e}
