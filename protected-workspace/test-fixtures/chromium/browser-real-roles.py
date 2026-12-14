@@ -5,7 +5,7 @@ import os
 import pathlib
 import shlex
 import tempfile
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 extension = pathlib.Path(os.environ["BENTO_GRAPHICAL_BUILD"]).resolve(strict=True)
 fixture = pathlib.Path(os.environ["BENTO_CHROMIUM_ROLES"]).resolve(strict=True)
@@ -59,11 +59,13 @@ with sync_playwright() as p:
                     page.get_by_label("Document title", exact=True).fill("Synthetic document")
                     body = page.locator('main [aria-label="Document body"]')
                     paragraph = body.locator('[data-kind="para"]').first
+                    expect(paragraph).to_have_attribute("contenteditable", "true")
                     paragraph.click()
                     page.keyboard.type("alpha beta")
                     assert paragraph.inner_text() == "alpha beta"
                     page.get_by_role("button", name="Save revision", exact=True).click()
                     page.wait_for_function("document.querySelector('#fixture-status').dataset.committed==='true'")
+                    expect(page.get_by_role("button", name="Refresh comments", exact=True)).to_be_enabled()
                     # Wait for the saved-revision review snapshot; select real DOM text.
                     def select_text(start, end):
                         paragraph.evaluate("""(el, bounds) => {
@@ -81,6 +83,7 @@ with sync_playwright() as p:
                     page.get_by_text("Synthetic reply", exact=True).wait_for()
                     page.get_by_role("button", name="Resolve", exact=True).click()
                     page.get_by_text("Resolved", exact=True).wait_for()
+                    expect(paragraph).to_have_attribute("contenteditable", "true")
                     select_text(6, 10)
                     page.get_by_role("button", name="Suggest change at selection", exact=True).click()
                     page.get_by_label("Suggested replacement (empty means deletion)", exact=True).fill("gamma")
@@ -92,7 +95,8 @@ with sync_playwright() as p:
                     page.get_by_role("button", name="Insert table", exact=True).click()
                     assert body.locator("table td, table th").count() == 9
                     page.get_by_role("button", name="Save revision", exact=True).click()
-                    page.get_by_role("button", name="Refresh comments", exact=True).wait_for()
+                    page.wait_for_function("Number(document.querySelector('#fixture-status').dataset.commitCount)===2")
+                    expect(page.get_by_role("button", name="Refresh comments", exact=True)).to_be_enabled()
                     page.wait_for_function("Array.from(document.querySelectorAll('main output')).some(x=>x.textContent==='saved')")
                 else:
                     page.get_by_label("Title", exact=True).fill("Synthetic edited title")
