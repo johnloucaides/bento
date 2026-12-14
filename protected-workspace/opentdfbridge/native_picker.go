@@ -37,7 +37,7 @@ func runNativePicker(ctx context.Context,exe string,env []string,admitted func()
  if _,ok:=ctx.Deadline();!ok{return nil,errPicker}
  // Environment is provided exclusively by the trusted desktop supervisor;
  // never inherit the renderer environment or pass broker credentials.
- cmd:=exec.CommandContext(ctx,exe,"--file-selection","--title=Import Bento slides JSON","--file-filter=Slides JSON | *.json")
+ cmd:=exec.CommandContext(ctx,exe,"--file-selection","--title=Import Bento document JSON","--file-filter=Bento JSON | *.json")
  clean,e:=pickerEnvironment(env);if e!=nil{return nil,e};cmd.Env=clean;cmd.Dir="/";cmd.WaitDelay=2*time.Second;out:=&pickerOutput{};cmd.Stdout=out;defer func(){clear(out.buffer.Bytes())}()
  if e:=cmd.Run();e!=nil{if ctx.Err()!=nil{return nil,ctx.Err()};var exit *exec.ExitError;if errors.As(e,&exit)&&exit.ExitCode()==1{return nil,errActionCancelled};return nil,errPicker}
  if !admitted()||ctx.Err()!=nil{return nil,errPermission};return openSelection(out.buffer.Bytes())
