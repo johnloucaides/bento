@@ -78,7 +78,9 @@ func textProfile(data []byte) (string, bool, error) {
 }
 
 func documentFormat(data []byte) string {
-	var d struct { Format string }
+	var d map[string]json.RawMessage
 	if json.Unmarshal(data,&d)!=nil { return "" }
-	return d.Format
+	var format string
+	if json.Unmarshal(d["format"],&format)!=nil { return "" }
+	return format
 }
