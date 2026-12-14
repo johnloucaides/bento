@@ -81,6 +81,8 @@ func(s *revisionStore) createComment(ctx context.Context,q CommentRequest,permit
  r,e:=s.load(ctx,x.Revisions[len(x.Revisions)-1]);if e!=nil{return empty,e};defer clear(r.Data)
  if !authorized(){return empty,errPermission}
  if !reviewAnchor(r.Data,q){return empty,errRevision}
+ snapshot,e:=s.reviewSnapshotLocked(ctx,x,q.Base,authorized);if e!=nil{return empty,e}
+ if len(x.Revisions)>=maxReviewScan||snapshot.scannedBytes+len(r.Data)>maxReviewBytes{return empty,errReviewLimit}
  event:=&reviewEvent{Kind:"comment.create",BlockID:q.BlockID,From:q.From,To:q.To,Text:q.Text,At:time.Now().UTC().Format(time.RFC3339Nano)}
  rev,e:=s.publishRevisionLocked(ctx,x,q.Base,q.Operation,r.Data,event,authorized)
  if e!=nil{return empty,e};if !authorized(){return empty,errPermission}
@@ -109,6 +111,7 @@ type ReviewThread struct {
 type ReviewSnapshot struct {
  Revision string
  Threads []ReviewThread
+ scannedBytes int
 }
 type ReviewActionRequest struct {
  Base, Operation, Thread, Kind, Text string
@@ -135,7 +138,9 @@ func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,
  for i:=0;i<=end;i++{
   if !authorized(){return empty,errPermission}
   m:=x.Revisions[i];r,e:=s.load(ctx,m);if e!=nil{return empty,e}
-  total+=len(r.Data);clear(r.Data)
+  total+=len(r.Data)
+  if i==end{if _,_,e:=textProfile(r.Data);e!=nil{clear(r.Data);return empty,errRevision}}
+  clear(r.Data)
   if total>maxReviewBytes{return empty,errReviewLimit}
   if !authorized(){return empty,errPermission}
   if r.Review==nil{continue}
@@ -153,6 +158,7 @@ func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,
   }
  }
  if !authorized(){return empty,errPermission}
+ result.scannedBytes=total
  return result,nil
 }
 func(s *revisionStore) reviewSnapshot(ctx context.Context,target string,permit func()bool)(ReviewSnapshot,error){
@@ -185,6 +191,7 @@ func(s *revisionStore) actOnReview(ctx context.Context,q ReviewActionRequest,per
  if !found{return empty,errRevision}
  r,e:=s.load(ctx,x.Revisions[len(x.Revisions)-1]);if e!=nil{return empty,e};defer clear(r.Data)
  if _,ro,e:=textProfile(r.Data);e!=nil||ro{return empty,errRevision}
+ if len(x.Revisions)>=maxReviewScan||snapshot.scannedBytes+len(r.Data)>maxReviewBytes{return empty,errReviewLimit}
  if !authorized(){return empty,errPermission}
  event:=&reviewEvent{Kind:q.Kind,Thread:q.Thread,Text:q.Text,At:time.Now().UTC().Format(time.RFC3339Nano)}
  rev,e:=s.publishRevisionLocked(ctx,x,q.Base,q.Operation,r.Data,event,authorized)
