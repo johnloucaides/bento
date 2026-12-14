@@ -71,3 +71,27 @@ func TestTextRichMarks(t *testing.T){
  strings.Replace(raw,`"t":"b"`,`"t":"ins"`,1),
  }{if _,_,e:=textProfile([]byte(bad));e==nil{t.Fatal("accepted invalid mark")}}
 }
+
+func TestTextTableProfileAndInventory(t *testing.T){
+ base:=string(blankCreation(creationRecord{Kind:"blank-type",Workspace:"doc-1"}))
+ var d map[string]any;if e:=json.Unmarshal([]byte(base),&d);e!=nil{t.Fatal(e)}
+ cells:=[]any{}
+ for i,id:=range []string{"a","b","c","d"}{
+  c:=map[string]any{"table":"table-1","cols":2};if i<2{c["head"]=true}
+  cells=append(cells,map[string]any{"id":id,"kind":"cell","text":"SYNTHETIC CELL","cell":c})
+ }
+ d["body"]=cells;raw,_:=json.Marshal(d)
+ if _,_,e:=textProfile(raw);e!=nil{t.Fatal(e)}
+ objects,e:=projectTextInventory(raw);if e!=nil{t.Fatal(e)}
+ kinds:=map[string]int{};for _,o:=range objects{kinds[o.Type]++}
+ if kinds["table"]!=1||kinds["table-cell"]!=4{t.Fatal(kinds)}
+ encoded,_:=json.Marshal(objects);if bytes.Contains(encoded,[]byte("SYNTHETIC CELL")){t.Fatal("cell contents exposed")}
+ for _,bad:=range []string{
+ strings.Replace(string(raw),`"cols":2`,`"cols":3`,1),
+ strings.Replace(string(raw),`"head":true`,`"head":null`,1),
+ strings.Replace(string(raw),`"table":"table-1"`,`"table":"a"`,1),
+ strings.Replace(string(raw),`"kind":"cell"`,`"kind":"para"`,1),
+ strings.Replace(string(raw),`"cols":2`,`"cols":2,"cols":2`,1),
+ }{if _,_,e:=textProfile([]byte(bad));e==nil{t.Fatal("accepted invalid cell")}}
+ d["body"]=cells[:3];bad,_:=json.Marshal(d);if _,_,e:=textProfile(bad);e==nil{t.Fatal("accepted partial row")}
+}
