@@ -2,10 +2,15 @@
 // First narrow bento/type workspace client; never boot the standalone editor.
 // The host must independently validate the same profile and scope every request.
 import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/protected-document.ts';
+import { Store, type Scope } from './store.ts';
+import { spliceText, type TypeDoc } from './model.ts';
+import { toggleMark, type Mark } from './inline.ts';
 
 const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol'] as const;
 type Kind = typeof kinds[number];
-export type TextBlock = { id: string; kind: Kind; text: string };
+const markKinds = ['b','i','u','s','code'] as const;
+type SafeMark = typeof markKinds[number];
+export type TextBlock = { id: string; kind: Kind; text: string; marks?: Mark[] };
 export type TextDoc = {
   format: 'bento/type'; version: 1; docId: string; title: string;
   page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
@@ -32,8 +37,16 @@ export function decodeText(json: string): TextDoc {
       !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
   const seen = new Set<string>();
   for (const b of d.body) {
-    if (!object(b) || !keys(b, ['id','kind','text']) || !validID(b.id) || seen.has(b.id) ||
+    if (!object(b) || !keys(b, ['id','kind','text','marks']) || !validID(b.id) || seen.has(b.id) ||
         !kinds.includes(b.kind as Kind) || !validText(b.text, 100_000)) throw new Error('unsupported text block');
+    if (b.marks !== undefined) {
+      if (!Array.isArray(b.marks) || !b.marks.length || b.marks.length > 256) throw Error('unsupported marks');
+      for (const m of b.marks) {
+        if (!object(m) || !keys(m,['t','from','to']) || !markKinds.includes(m.t as SafeMark) ||
+            typeof m.from !== 'number' || typeof m.to !== 'number' || !Number.isInteger(m.from) || !Number.isInteger(m.to) ||
+            m.from < 0 || m.from >= m.to || m.to > b.text.length) throw Error('unsupported mark');
+      }
+    }
     seen.add(b.id);
   }
   return d as unknown as TextDoc;
@@ -42,23 +55,62 @@ export function blankText(docId: string): TextDoc {
   return decodeText(JSON.stringify({format:'bento/type', version:1, docId, title:'Untitled', page,
     body:[{id:id(),kind:'para',text:''}],footnotes:{},revisions:[],signatures:{}}));
 }
+// Adapter over the existing Bento Type undo store. All proposed changes
+// are validated before they enter the live store or its undo history.
 export class TextStore {
   revision = 0;
   dirty = false;
   readOnly = false;
-  constructor(public doc: TextDoc) {}
+  #store: Store;
+  constructor(doc: TextDoc) {
+    this.#store = new Store(doc as TypeDoc);
+    this.#store.on(() => { this.revision++; this.dirty = true; });
+  }
+  get doc(): TextDoc { return this.#store.doc as TextDoc; }
+  get canUndo() { return !this.readOnly && this.#store.canUndo; }
+  get canRedo() { return !this.readOnly && this.#store.canRedo; }
   setDirty(dirty: boolean) { this.dirty = dirty; }
   change(fn: (d: TextDoc) => void) {
     if (this.readOnly) return false;
     const next = structuredClone(this.doc);
     fn(next);
     if (next.docId !== this.doc.docId || next.readonly !== this.doc.readonly) throw new Error('identity or mode changed');
-    this.doc = decodeText(JSON.stringify(next));
-    this.revision++;
-    this.dirty = true;
+    const valid = decodeText(JSON.stringify(next));
+    this.#store.commit(d => { d.title = valid.title; d.body = valid.body; });
     return true;
   }
+  changeBlock(id: string, fn: (b: TextBlock) => TextBlock, run?: string) {
+    if (this.readOnly) return false;
+    const i = this.doc.body.findIndex(b => b.id === id);
+    if (i < 0) throw Error('missing block');
+    const next = fn(structuredClone(this.doc.body[i]));
+    if (next.id !== id) throw Error('identity changed');
+    const body = this.doc.body.slice(); body[i] = next;
+    const valid = decodeText(JSON.stringify({...this.doc,body}));
+    const scope: Scope = {block:id};
+    this.#store.commit(d => { d.body[i] = valid.body[i]; }, {scope,run});
+    return true;
+  }
+  breakRun() { this.#store.breakRun(); }
+  undo() { return this.canUndo && this.#store.undo(); }
+  redo() { return this.canRedo && this.#store.redo(); }
 }
+
+// Reuse the actual Type model's range-shifting logic. The minimal changed
+// span preserves formatting outside an ordinary insertion/deletion.
+export function editBlockText(block: TextBlock, text: string): TextBlock {
+  let a=0, z=0;
+  while(a<block.text.length && a<text.length && block.text[a]===text[a]) a++;
+  while(z<block.text.length-a && z<text.length-a && block.text[block.text.length-1-z]===text[text.length-1-z]) z++;
+  return spliceText(block,a,block.text.length-a-z,text.slice(a,text.length-z)) as TextBlock;
+}
+export function formatBlock(block:TextBlock, from:number, to:number, kind:SafeMark):TextBlock {
+  if (!markKinds.includes(kind) || !Number.isInteger(from) || !Number.isInteger(to) || from<0 || to>block.text.length || from>=to) return block;
+  const marks=toggleMark(block.marks??[],block.text.length,from,to,kind);
+  const next={...block};if(marks.length)next.marks=marks;else delete next.marks;
+  return next;
+}
+
 export function openProtectedType(channel: WorkspaceChannel) {
   return openProtectedDocument(channel, decodeText, d => new TextStore(d), id, d => {
     const json = JSON.stringify(d);
@@ -80,7 +132,8 @@ export async function mountProtectedType(root: HTMLElement, channel: WorkspaceCh
   const status = el('output'); status.setAttribute('aria-live', 'polite');
   const save = el('button','Save revision'); const add = el('button','Add paragraph');
   const close = el('button','Close'); const body = el('section');
-  const controls = el('header'); controls.append(title, save, add, close, status);
+  const undo=el('button','Undo'), redo=el('button','Redo');
+  const controls = el('header'); controls.append(title, save, add, undo, redo, close, status);
   root.replaceChildren(controls, body);
   let closed = false;
   const refresh = () => {
@@ -88,11 +141,16 @@ export async function mountProtectedType(root: HTMLElement, channel: WorkspaceCh
     status.textContent = state;
     const locked = closed || store.readOnly || state === 'denied' || state === 'conflict';
     title.disabled = add.disabled = save.disabled = locked;
+    undo.disabled=locked||!store.canUndo;redo.disabled=locked||!store.canRedo;
     body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>('input,textarea,select,button').forEach(n => n.disabled = locked);
   };
   const mutate = (fn: (d: TextDoc) => void) => {
     if (closed || store.readOnly || session.status() === 'conflict') return;
     try { store.change(fn); refresh(); } catch { render(); status.textContent = 'Edit refused: document limit or profile'; }
+  };
+  const changeBlock=(id:string,fn:(b:TextBlock)=>TextBlock,run?:string)=>{
+    if(closed||store.readOnly||session.status()==='conflict')return false;
+    try{const ok=store.changeBlock(id,fn,run);refresh();return ok;}catch{render();status.textContent='Edit refused: document limit or profile';return false;}
   };
   const render = () => {
     title.value = store.doc.title; body.replaceChildren();
@@ -100,16 +158,43 @@ export async function mountProtectedType(root: HTMLElement, channel: WorkspaceCh
       const row = el('article'); const label = el('select'); label.setAttribute('aria-label', 'Block style');
       for (const kind of kinds) { const opt = el('option', kind); opt.value = kind; label.append(opt); }
       label.value = b.kind;
-      label.onchange = () => { mutate(d => { d.body.find(x => x.id === b.id)!.kind = label.value as Kind; }); };
+      label.onchange = () => { changeBlock(b.id,x=>({...x,kind:label.value as Kind})); };
       const text = el('textarea'); text.setAttribute('aria-label','Block text'); text.value = b.text; text.maxLength = 100_000; text.rows = 4;
-      text.oninput = () => mutate(d => { d.body.find(x => x.id === b.id)!.text = text.value; });
-      const remove = el('button','Remove block'); remove.onclick = () => { mutate(d => { if(d.body.length > 1) d.body = d.body.filter(x => x.id !== b.id); else d.body[0].text = ''; }); render(); };
-      row.append(label,text,remove); body.append(row);
+      const preview=el('div');preview.setAttribute('aria-label','Formatted preview');preview.style.whiteSpace='pre-wrap';
+      const draw=()=>{
+        const block=store.doc.body.find(x=>x.id===b.id);if(!block)return;
+        preview.replaceChildren();
+        const marks=block.marks??[];
+        const cuts=[...new Set([0,block.text.length,...marks.flatMap(m=>[m.from,m.to])])].sort((a,z)=>a-z);
+        const tags={b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
+        for(let i=0;i<cuts.length-1;i++){
+          let node:Node=document.createTextNode(block.text.slice(cuts[i],cuts[i+1]));
+          for(const m of marks.filter(m=>m.from<=cuts[i]&&m.to>=cuts[i+1])){
+            if(!markKinds.includes(m.t as SafeMark))continue;
+            const tag=el(tags[m.t as SafeMark]);tag.append(node);node=tag;
+          }
+          preview.append(node);
+        }
+      };
+      text.oninput = () => {if(changeBlock(b.id,x=>editBlockText(x,text.value),'type:'+b.id))draw();};
+      text.onblur=()=>store.breakRun();
+      const toolbar=el('div');
+      for(const [kind,name] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
+        const button=el('button',name);button.type='button';
+        button.onmousedown=e=>e.preventDefault();
+        button.onclick=()=>{const a=text.selectionStart,z=text.selectionEnd;store.breakRun();if(changeBlock(b.id,x=>formatBlock(x,a,z,kind)))draw();text.focus();text.setSelectionRange(a,z);};
+        toolbar.append(button);
+      }
+      draw();
+      const remove = el('button','Remove block'); remove.onclick = () => { mutate(d => { if(d.body.length > 1) d.body = d.body.filter(x => x.id !== b.id); else { d.body[0].text = ''; delete d.body[0].marks; } }); render(); };
+      row.append(label,toolbar,text,preview,remove); body.append(row);
     }
     refresh();
   };
   title.oninput = () => mutate(d => { d.title = title.value; });
   add.onclick = () => { mutate(d => { d.body.push({id:id(),kind:'para',text:''}); }); render(); };
+  undo.onclick=()=>{if(session.status()!=='conflict'&&store.undo())render();};
+  redo.onclick=()=>{if(session.status()!=='conflict'&&store.redo())render();};
   save.onclick = async () => { save.disabled = true; await session.save(); refresh(); };
   close.onclick = async () => {
     if (closed) return;
