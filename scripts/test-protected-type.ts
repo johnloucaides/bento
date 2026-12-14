@@ -2,7 +2,7 @@
 // If the installed Node requires extension resolution, use the project's TS runner.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blankText, decodeText, openProtectedType, editBlockText, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn } from '../type/src/protected-type.ts';
+import { blankText, decodeText, openProtectedType, editBlockText, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable } from '../type/src/protected-type.ts';
 import type { WorkspaceChannel } from '../slides/src/protected-document.ts';
 const head = '1'.repeat(32), next = '2'.repeat(32);
 function fixture(mode: 'view' | 'edit' = 'edit') {
@@ -125,4 +125,32 @@ test('malformed cell runs refuse without silent repair',()=>{
  for(const bad of variants)assert.throws(()=>decodeText(JSON.stringify(bad)));
  assert.throws(()=>splitProtectedBlock(d.body[1],0,0,'new'));
  assert.throws(()=>joinProtectedBlocks(d.body[0],d.body[1]));
+});
+
+test('table deletion retains survivors and is undoable across all structural actions',async()=>{
+ const f=fixture(),s=await openProtectedType(f.channel);let first='';
+ s.store.change(d=>{first=insertProtectedTable(d,null,3,3);});
+ const original=structuredClone(s.store.doc.body),ids=original.slice(1).map(b=>b.id);
+ s.store.change(d=>{assert.equal(deleteProtectedTableRow(d,first),ids[3]);});
+ assert.deepEqual(s.store.doc.body.slice(1).map(b=>b.id),ids.slice(3));
+ assert.equal(s.store.doc.body.filter(b=>b.cell?.head).length,3);
+ s.store.change(d=>{assert.equal(deleteProtectedTableColumn(d,ids[4]),ids[5]);});
+ assert.deepEqual(s.store.doc.body.slice(1).map(b=>b.id),[ids[3],ids[5],ids[6],ids[8]]);
+ s.store.change(d=>{deleteProtectedTable(d,ids[3]);});
+ assert.equal(s.store.doc.body.length,1);
+ assert.equal(s.store.undo(),true);assert.equal(s.store.doc.body.length,5);
+ assert.equal(s.store.undo(),true);assert.equal(s.store.doc.body.length,7);
+ assert.equal(s.store.undo(),true);assert.deepEqual(s.store.doc.body,original);
+ assert.equal(s.store.redo(),true);assert.equal(s.store.redo(),true);
+ assert.equal(await s.save(),'saved');
+ const reopened=await openProtectedType(f.channel);assert.deepEqual(reopened.store.doc.body,s.store.doc.body);
+});
+test('last row or column deletion is refused atomically',async()=>{
+ const f=fixture(),s=await openProtectedType(f.channel);let first='';
+ s.store.change(d=>{first=insertProtectedTable(d,null,1,1);});
+ const before=structuredClone(s.store.doc),rev=s.store.revision;
+ assert.throws(()=>s.store.change(d=>{deleteProtectedTableRow(d,first);}));
+ assert.throws(()=>s.store.change(d=>{deleteProtectedTableColumn(d,first);}));
+ assert.deepEqual(s.store.doc,before);assert.equal(s.store.revision,rev);
+ s.store.readOnly=true;assert.equal(s.store.change(d=>{deleteProtectedTable(d,first);}),false);
 });
