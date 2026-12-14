@@ -57,8 +57,9 @@ if passed native-build && passed inspector-build; then
   run native-roles 180 env BENTO_INSPECTOR_BUILD="$evidence/inspector" BENTO_CHROMIUM_ROLES="$evidence/native-roles" node --test protected-workspace/test-fixtures/chromium/test-real-roles.mjs
 else record native-roles 'NOT RUN'; fi
 if passed native-build && passed transport-build; then
+  run node-native-transport 90 node protected-workspace/test-fixtures/chromium/node-document-transport.mjs "$evidence/transport" "$evidence/native-roles"
   run browser-transport 120 env BENTO_TRANSPORT_BUILD="$evidence/transport" BENTO_CHROMIUM_ROLES="$evidence/native-roles" python3 protected-workspace/test-fixtures/chromium/browser-document-transport.py
-else record browser-transport 'NOT RUN'; fi
+else record node-native-transport 'NOT RUN'; record browser-transport 'NOT RUN'; fi
 if passed native-build && passed graphical-build; then
   run browser-roles 180 env BENTO_GRAPHICAL_BUILD="$evidence/graphical" BENTO_CHROMIUM_ROLES="$evidence/native-roles" python3 protected-workspace/test-fixtures/chromium/browser-real-roles.py
 else record browser-roles 'NOT RUN'; fi
@@ -74,7 +75,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation fixture-bootstrap model-slides model-canvas model-type review-controller native-documents transport-build browser-transport graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation fixture-bootstrap model-slides model-canvas model-type review-controller native-documents transport-build node-native-transport browser-transport graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
