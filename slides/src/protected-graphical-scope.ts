@@ -4,7 +4,7 @@ export type GraphicalScope = 'catalog'|'editor'|'inspector'
 export type GraphicalExchange = (q:{id:string;method:string;params:object})=>Promise<unknown>
 const methods:Record<GraphicalScope,ReadonlySet<string>>={
  catalog:new Set(['list','launch','native.create','native.create-document','native.import','close']),
- editor:new Set(['open.begin','open.chunk','open.finish','commit.begin','commit.chunk','commit.finish','transfer.abort','close']),
+ editor:new Set(['open.begin','open.chunk','open.finish','commit.begin','commit.chunk','commit.finish','transfer.abort','review.list','review.create','review.act','close']),
  inspector:new Set(['list','close'])
 }
 export function graphicalScope(scope:GraphicalScope,exchange:GraphicalExchange,destroy:()=>void){
