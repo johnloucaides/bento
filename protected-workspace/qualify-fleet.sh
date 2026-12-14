@@ -47,9 +47,10 @@ if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
   run model-type 120 node --experimental-strip-types scripts/test-protected-type.ts
   run review-controller 120 node --experimental-strip-types scripts/test-protected-review-controller.ts
   run transport-build 120 node protected-workspace/test-fixtures/chromium/build-document-transport.mjs "$evidence/transport"
+  run document-graph 120 slides/node_modules/.bin/tsc --strict --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch --isolatedModules --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --allowImportingTsExtensions --noEmit type/src/protected-flow.ts
   run graphical-build 600 node slides/build-protected-qualification.mjs "$evidence/graphical"
 else
-  record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record page-breaks 'NOT RUN'; record text-profile 'NOT RUN'; record model-store 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record transport-build 'NOT RUN'; record graphical-build 'NOT RUN'
+  record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record page-breaks 'NOT RUN'; record text-profile 'NOT RUN'; record model-store 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record transport-build 'NOT RUN'; record document-graph 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
 run classical-boundary 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v classical_boundary_test.go'
 run pq-wrap-shape 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v pq_wrap_shape.go pq_wrap_shape_test.go'
@@ -78,7 +79,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation fixture-bootstrap model-slides model-canvas page-breaks text-profile model-store model-type review-controller native-documents transport-build node-native-transport browser-transport graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation fixture-bootstrap model-slides model-canvas page-breaks text-profile model-store model-type review-controller native-documents transport-build node-native-transport browser-transport document-graph graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
