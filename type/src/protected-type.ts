@@ -12,7 +12,7 @@ export type TextDoc = {
   body: TextBlock[]; footnotes: Record<string, never>; revisions: never[];
   signatures: Record<string, never>; readonly?: boolean;
 };
-const page = { width: 816, height: 1056, marginX: 96, marginTop: 96, marginBottom: 96 };
+const page = { width: 816, height: 1056, marginX: 104, marginTop: 104, marginBottom: 104 };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const keys = (x: Record<string, unknown>, allowed: string[]) => Object.keys(x).every(k => allowed.includes(k));
