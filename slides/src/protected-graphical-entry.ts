@@ -6,7 +6,7 @@ import { libraryChannel, inspectorChannel } from './protected-channel'
 import { streamingWorkspaceChannel } from './protected-stream-channel'
 import { mountProtectedLibrary, type LibraryLabels, type NativeLibraryActions } from './protected-library-view'
 import { mountObjectInspector, type InspectorLabels } from './protected-inspector-view'
-import { mountProtectedType } from '../../type/src/protected-type.ts'
+import { mountProtectedFlow } from '../../type/src/protected-flow.ts'
 import { openProtectedEditor } from './protected-entry'
 import type { EditorLabels } from './protected-editor'
 import type { CanvasLabels } from './protected-canvas'
@@ -36,7 +36,7 @@ export async function mountProtectedGraphicalCompartment(root:HTMLElement, scope
    const channel=inspectorChannel(gate.exchange)
    return mountObjectInspector(root,channel,()=>scope.revision,scope.labels,()=>{void channel.close().catch(()=>gate.close())})
   }
-  if(scope.format==='bento/type')return await mountProtectedType(root,streamingWorkspaceChannel(gate.exchange))
+  if(scope.format==='bento/type')return await mountProtectedFlow(root,streamingWorkspaceChannel(gate.exchange))
   if(scope.format!==undefined&&scope.format!=='bento/slides')throw Error('unsupported editor format')
   return await openProtectedEditor(root,streamingWorkspaceChannel(gate.exchange),scope.labels,scope.canvas,scope.presentation)
  }catch{
