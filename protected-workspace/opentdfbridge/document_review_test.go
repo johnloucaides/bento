@@ -7,6 +7,9 @@ import (
  "context"
  "errors"
  "net"
+ "encoding/json"
+ "reflect"
+ "strings"
  "testing"
  "unicode/utf16"
 )
@@ -187,4 +190,25 @@ func TestTrackedChangeTransactions(t *testing.T){
  if _,e=h.actOnChange(ctx,r.Workspace,decision);!errors.Is(e,errConflict){t.Fatal(e)}
  decision.Kind="change.reject";rejected,e:=h.actOnChange(ctx,r.Workspace,decision);if e!=nil{t.Fatal(e)}
  final,e:=s.read(ctx,rejected.Revision);if e!=nil||!bytes.Equal(final,got){t.Fatal("reject modified text",e)}
+}
+
+func TestTrackedTextReplacement(t *testing.T){
+ const fixture=`{"format":"bento/type","version":1,"docId":"doc","title":"Untitled","page":{"width":816,"height":1056,"marginX":104,"marginTop":104,"marginBottom":104},"body":[{"id":"b","kind":"para","text":"A🧪B"},{"id":"other","kind":"h1","text":"Heading"}],"footnotes":{},"revisions":[],"signatures":{}}`
+ for _,c:=range []struct{name,doc,id string;from,to int;replacement,want string;ok bool}{
+ {"replace-unicode",fixture,"b",1,3,"X","AXB",true},
+ {"insert",fixture,"b",1,1,"X","AX🧪B",true},
+ {"delete",fixture,"b",1,3,"","AB",true},
+ {"replace-all",fixture,"b",0,4,"","",true},
+ {"surrogate-start",fixture,"b",2,3,"X","",false},
+ {"surrogate-end",fixture,"b",1,2,"X","",false},
+ {"negative",fixture,"b",-1,1,"X","",false},
+ {"too-long-range",fixture,"b",0,5,"X","",false},
+ {"inverted",fixture,"b",3,1,"X","",false},
+ {"no-op",fixture,"b",1,3,"🧪","",false},
+ {"missing",fixture,"missing",0,1,"X","",false},
+ {"formatted",strings.Replace(fixture,`"text":"A🧪B"`,`"text":"A🧪B","marks":[{"t":"b","from":0,"to":1}]`,1),"b",1,3,"X","",false},
+ {"readonly",strings.Replace(fixture,`"title":`,`"readonly":true,"title":`,1),"b",1,3,"X","",false},
+ {"oversize",fixture,"b",1,3,strings.Repeat("x",1025),"",false},
+ {"invalid-utf8",fixture,"b",1,3,string([]byte{255}),"",false},
+ }{t.Run(c.name,func(t *testing.T){out,e:=replaceProposalText([]byte(c.doc),c.id,c.from,c.to,c.replacement);if (e==nil)!=c.ok{t.Fatalf("got error %v",e)};if !c.ok{return};var a,b map[string]any;if json.Unmarshal([]byte(c.doc),&a)!=nil||json.Unmarshal(out,&b)!=nil{t.Fatal("bad JSON")};a["body"].([]any)[0].(map[string]any)["text"]=c.want;if !reflect.DeepEqual(a,b){t.Fatalf("unexpected content %s",out)}})}
 }
