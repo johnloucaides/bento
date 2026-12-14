@@ -42,6 +42,7 @@ type scopedReview struct {
  list func(context.Context,string)(ReviewSnapshot,error)
  create func(context.Context,CommentRequest)(CommentReceipt,error)
  act func(context.Context,ReviewActionRequest)(CommentReceipt,error)
+ change func(context.Context,ChangeRequest)(CommentReceipt,error)
 }
 type editorChannel struct {
 	revisions                  revisionAPI
@@ -52,6 +53,7 @@ type editorChannel struct {
 	format                     string
 	transfer                   documentTransfer
  review *scopedReview
+ needsReload bool
 }
 
 func exactJSON(raw []byte, dst any) error {
@@ -274,7 +276,7 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 		return nil, "denied"
 	}
 	switch q.Method {
- case "review.list","review.create","review.act":
+ case "review.list","review.create","review.act","review.propose","review.decide":
   return s.dispatchReview(ctx,q)
 	case "open":
 		var p struct{}
@@ -321,7 +323,7 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 
 // Shared finalization: no chunk publishes a revision before this check.
 func (s *editorChannel) commitData(ctx context.Context, base, operation string, data []byte) (any,string) {
-	if !s.opened || s.mode != "edit" || !s.allow(false) || !s.allow(true) { return map[string]string{"kind":"denied"},"" }
+	if !s.opened || s.needsReload || s.mode != "edit" || !s.allow(false) || !s.allow(true) { return map[string]string{"kind":"denied"},"" }
 	if base != s.revision && (base != s.lastBase || operation != s.lastOperation) { return map[string]string{"kind":"conflict"},"" }
 	id, ro, e := documentIdentity(data)
 	if e != nil || ro || id != s.documentID || documentFormat(data) != s.format {
@@ -351,6 +353,7 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
  // revision. A review mutation advances the same scoped head as a save.
  func(s *editorChannel) dispatchReview(ctx context.Context,q channelRequest)(any,string){
   if !s.opened||s.format!="bento/type"||s.review==nil||!s.allow(false){return nil,"denied"}
+  if s.needsReload&&q.Method!="review.decide"{return nil,"denied"}
   if q.Method=="review.list"{
    if _,ok:=textObject(q.Params);!ok{return nil,"invalid"}
    v,e:=s.review.list(ctx,s.revision)
@@ -360,7 +363,7 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
    return v,""
   }
   if s.mode!="edit"||!s.allow(true){return map[string]string{"kind":"denied"},""}
-  var base,op string;var run func()(CommentReceipt,error)
+  var base,op string;var run func()(CommentReceipt,error);accept:=false
   switch q.Method{
   case "review.create":
    m,ok:=textObject(q.Params,"base","operation","blockId","from","to","text")
@@ -374,8 +377,26 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
    var p ReviewActionRequest
    if json.Unmarshal(m["base"],&p.Base)!=nil||json.Unmarshal(m["operation"],&p.Operation)!=nil||json.Unmarshal(m["thread"],&p.Thread)!=nil||json.Unmarshal(m["kind"],&p.Kind)!=nil||json.Unmarshal(m["text"],&p.Text)!=nil||bytes.Equal(m["text"],[]byte("null"))||!validReviewAction(p){return nil,"invalid"}
    base,op=p.Base,p.Operation;run=func()(CommentReceipt,error){return s.review.act(ctx,p)}
+  case "review.propose","review.decide":
+   if s.review.change==nil{return nil,"denied"}
+   var p ChangeRequest
+   if q.Method=="review.propose"{
+    m,ok:=textObject(q.Params,"base","operation","blockId","from","to","text")
+    if !ok||len(m)!=6{return nil,"invalid"}
+    for _,k:=range []string{"from","to","text"}{if bytes.Equal(m[k],[]byte("null")){return nil,"invalid"}}
+    if json.Unmarshal(m["base"],&p.Base)!=nil||json.Unmarshal(m["operation"],&p.Operation)!=nil||json.Unmarshal(m["blockId"],&p.BlockID)!=nil||json.Unmarshal(m["from"],&p.From)!=nil||json.Unmarshal(m["to"],&p.To)!=nil||json.Unmarshal(m["text"],&p.Text)!=nil{return nil,"invalid"}
+    p.Kind="change.propose"
+   }else{
+    m,ok:=textObject(q.Params,"base","operation","proposal","kind")
+    if !ok||len(m)!=4{return nil,"invalid"}
+    if json.Unmarshal(m["base"],&p.Base)!=nil||json.Unmarshal(m["operation"],&p.Operation)!=nil||json.Unmarshal(m["proposal"],&p.Proposal)!=nil||json.Unmarshal(m["kind"],&p.Kind)!=nil||(p.Kind!="change.accept"&&p.Kind!="change.reject"){return nil,"invalid"}
+   }
+   if !validChange(p){return nil,"invalid"}
+   base,op=p.Base,p.Operation;accept=p.Kind=="change.accept"
+   run=func()(CommentReceipt,error){return s.review.change(ctx,p)}
   default:return nil,"denied"
   }
+  if s.needsReload&&(!accept||base!=s.lastBase||op!=s.lastOperation){return nil,"denied"}
   if base!=s.revision&&(base!=s.lastBase||op!=s.lastOperation){return map[string]string{"kind":"conflict"},""}
   r,e:=run()
   if errors.Is(e,errConflict){return map[string]string{"kind":"conflict"},""}
@@ -383,5 +404,6 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
   if errors.Is(e,errRevision)||errors.Is(e,errReviewLimit){return map[string]string{"kind":"invalid"},""}
   if e!=nil||r.Operation!=op||!revisionID(r.Revision)||r.Revision==base{return nil,"unavailable"}
   s.lastBase,s.lastOperation,s.revision=base,op,r.Revision
+  if accept{s.needsReload=true}
   return map[string]string{"kind":"committed","revision":r.Revision,"operation":op},""
  }
