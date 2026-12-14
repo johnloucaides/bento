@@ -38,3 +38,12 @@ func(s *NativeActionSession) Retry(ctx context.Context)(CreationReceipt,error){
  if s==nil||s.actions==nil{return CreationReceipt{},errPermission};if _,ok:=ctx.Deadline();!ok{return CreationReceipt{},errActionPending};return s.actions.retry(ctx)
 }
 func(s *NativeActionSession) Close()string{if s==nil||s.actions==nil{return ""};return s.actions.close()}
+
+ // The separate trusted consent callback must explicitly name a text document.
+ func(s *CreationSession) OpenNativeActionsWithDocuments(pickerExecutable string,desktopEnvironment []string,confirmBlank,confirmDocument func(context.Context)(bool,error))(*NativeActionSession,error){
+  if confirmDocument==nil{return nil,errPermission}
+  actions,e:=s.OpenNativeActions(pickerExecutable,desktopEnvironment,confirmBlank);if e!=nil{return nil,e};actions.actions.consentDocument=confirmDocument;return actions,nil
+ }
+ func(s *NativeActionSession) CreateDocument(ctx context.Context)string{
+  if s==nil||s.actions==nil{return "denied"};if _,ok:=ctx.Deadline();!ok{return "unavailable"};_,e:=s.actions.start(ctx,"blank-type");return actionStatus(e)
+ }
