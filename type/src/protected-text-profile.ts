@@ -1,5 +1,5 @@
 // Restricted text profile shared by the protected editor and model tests.
-import type { Mark } from './inline.ts';
+import type { Mark } from './mark-types.ts';
 
 const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol', 'cell'] as const;
 export const TABLE_LIMITS = {columns: 10, rows: 50} as const;
