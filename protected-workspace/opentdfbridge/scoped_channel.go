@@ -44,6 +44,7 @@ type editorChannel struct {
 	allow                      func(write bool) bool
 	opened                     bool
 	lastBase, lastOperation    string
+	format                     string
 	transfer                   documentTransfer
 }
 
@@ -113,9 +114,10 @@ func documentIdentity(b []byte) (string, bool, error) {
 	}
 	var format, id string
 	var ro bool
-	if json.Unmarshal(m["format"], &format) != nil || format != "bento/slides" || json.Unmarshal(m["docId"], &id) != nil || id == "" || len(id) > 512 {
+	if json.Unmarshal(m["format"], &format) != nil || (format != "bento/slides" && format != "bento/type") || json.Unmarshal(m["docId"], &id) != nil || id == "" || len(id) > 512 {
 		return "", false, errChannel
 	}
+	if format == "bento/type" { return textProfile(b) }
 	if raw := m["readonly"]; raw != nil && json.Unmarshal(raw, &ro) != nil {
 		return "", false, errChannel
 	}
@@ -286,6 +288,7 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 		if ro || !s.allow(true) {
 			s.mode = "view"
 		}
+		s.format = documentFormat(b)
 		s.opened = true
 		return map[string]string{"revision": s.revision, "documentId": id, "json": string(b), "mode": s.mode}, ""
 	case "commit":
@@ -313,7 +316,7 @@ func (s *editorChannel) commitData(ctx context.Context, base, operation string, 
 	if !s.opened || s.mode != "edit" || !s.allow(false) || !s.allow(true) { return map[string]string{"kind":"denied"},"" }
 	if base != s.revision && (base != s.lastBase || operation != s.lastOperation) { return map[string]string{"kind":"conflict"},"" }
 	id, ro, e := documentIdentity(data)
-	if e != nil || ro || id != s.documentID {
+	if e != nil || ro || id != s.documentID || documentFormat(data) != s.format {
 		return nil, "invalid"
 	}
 	if !s.allow(false) || !s.allow(true) {
