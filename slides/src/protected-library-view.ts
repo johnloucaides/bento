@@ -5,6 +5,7 @@ export interface LibraryLabels {
   heading: string; search: string; refresh: string; more: string; view: string; edit: string; close: string; empty: string
   states: Record<LibraryState, string>
   availability: Record<WorkspaceEntry['availability'], string>
+  formats?: Record<'bento/slides'|'bento/type'|'unknown',string>
 }
 
 // Native host actions take no document bytes, paths or workspace IDs from the
@@ -13,8 +14,9 @@ export interface LibraryLabels {
 export type NativeCreationResult = 'published' | 'cancelled' | 'denied' | 'unavailable'
 export interface NativeLibraryActions {
   createBlank(): Promise<NativeCreationResult>
+  createDocument?(): Promise<NativeCreationResult>
   importJSON(): Promise<NativeCreationResult>
-  labels: { create:string; importJSON:string; busy:string; results:Record<NativeCreationResult,string> }
+  labels: { create:string; createDocument?:string; importJSON:string; busy:string; results:Record<NativeCreationResult,string> }
 }
 // A metadata-only view; launching and creation are independent host actions.
 export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvider, labels: LibraryLabels, actions?: NativeLibraryActions, onClose:()=>void=()=>{}) {
@@ -37,14 +39,16 @@ export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvid
   let closed=false, creating=false
   const actionStatus=make('p');actionStatus.setAttribute('role','status')
   const create=button(actions?.labels.create??'',()=>{void perform('createBlank')})
+  const createDocument=button(actions?.labels.createDocument??'',()=>{void perform('createDocument')})
   const importJSON=button(actions?.labels.importJSON??'',()=>{void perform('importJSON')})
   const controller = createProtectedLibrary(provider, render)
   const busyState=()=>{const state=controller.view().state;return closed||creating||state==='loading'||state==='launching'}
-  async function perform(kind:'createBlank'|'importJSON'){
+  async function perform(kind:'createBlank'|'createDocument'|'importJSON'){
     if(!actions||busyState())return
+    const action=actions[kind];if(!action)return
     creating=true;actionStatus.textContent=actions.labels.busy;render()
     let result:NativeCreationResult='unavailable'
-    try{const value=await actions[kind]();if(['published','cancelled','denied','unavailable'].includes(value))result=value}catch{/* no raw host error */}
+    try{const value=await action.call(actions);if(['published','cancelled','denied','unavailable'].includes(value))result=value}catch{/* no raw host error */}
     if(closed)return
     actionStatus.textContent=actions.labels.results[result]
     if(result==='published'){field.value='';await controller.search('')}
@@ -55,12 +59,12 @@ export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvid
     const v = controller.view(), busy = busyState()
     status.textContent = v.state === 'ready' && !v.entries.length ? labels.empty : labels.states[v.state]
     field.disabled = submit.disabled = refresh.disabled = busy
-    create.disabled=importJSON.disabled=busy
+    create.disabled=createDocument.disabled=importJSON.disabled=busy
     more.disabled = busy || !v.more; more.hidden = !v.more
     list.replaceChildren()
     for (const row of v.entries) {
       const item = make('li'), title = make('strong'), info = make('span')
-      title.textContent = row.title; info.textContent = labels.availability[row.availability]
+      title.textContent = row.title; info.textContent = [labels.formats?.[row.format??'unknown'],labels.availability[row.availability]].filter(Boolean).join(' · ')
       const view = button(labels.view, () => { void controller.launch(row.id, 'view') })
       const edit = button(labels.edit, () => { void controller.launch(row.id, 'edit') })
       view.disabled = busy || row.availability === 'remote'; edit.disabled = view.disabled || !row.canEdit
@@ -68,7 +72,7 @@ export function mountProtectedLibrary(root: HTMLElement, provider: LibraryProvid
     }
   }
   form.addEventListener('submit', e => { e.preventDefault(); if(!busyState())void controller.search(field.value) })
-  root.replaceChildren(heading, form, refresh, ...(actions?[create,importJSON,actionStatus]:[]), status, list, more, close)
+  root.replaceChildren(heading, form, refresh, ...(actions?[create,...(actions.createDocument&&actions.labels.createDocument?[createDocument]:[]),importJSON,actionStatus]:[]), status, list, more, close)
   void controller.search('')
   return { close:shutdown }
 }
