@@ -53,7 +53,15 @@ func(r publishedRevisions)Read(ctx context.Context,id string)([]byte,error){retu
 func(r publishedRevisions)Commit(ctx context.Context,base,op string,b []byte)(string,error){return r.s.commit(ctx,base,op,b)}
 func(h publishedHost) editor(ctx context.Context,id,rev,mode string,conn io.ReadWriteCloser)error{
  s,request,e:=h.selectWorkspace(ctx,id,rev,mode);if e!=nil{_ = conn.Close();return e}
- return serveScoped(ctx,conn,nil,&editorChannel{revisions:publishedRevisions{s},revision:rev,documentID:request.DocumentID,mode:mode,format:request.Format,allow:s.allow},nil)
+ editor:=&editorChannel{revisions:publishedRevisions{s},revision:rev,documentID:request.DocumentID,mode:mode,format:request.Format,allow:s.allow}
+ if request.Format=="bento/type"{
+  editor.review=&scopedReview{
+   list:func(ctx context.Context,rev string)(ReviewSnapshot,error){return h.reviewSnapshot(ctx,id,rev)},
+   create:func(ctx context.Context,q CommentRequest)(CommentReceipt,error){return h.createComment(ctx,id,q)},
+   act:func(ctx context.Context,q ReviewActionRequest)(CommentReceipt,error){return h.actOnReview(ctx,id,q)},
+  }
+ }
+ return serveScoped(ctx,conn,nil,editor,nil)
 }
 func(h publishedHost) inventory(ctx context.Context,id,rev string)(*InventorySnapshot,error){
  if !h.allowed(id,"inspect"){return nil,errPermission};s,request,e:=h.selectWorkspace(ctx,id,rev,"view");if e!=nil{return nil,e}
