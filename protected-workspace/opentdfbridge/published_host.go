@@ -97,3 +97,16 @@ func(h publishedHost) actOnReview(ctx context.Context,workspace string,q ReviewA
  if _,e=boundHead(ctx,s,r);e!=nil{return CommentReceipt{},e}
  return s.actOnReview(ctx,q,permit)
 }
+
+func(h publishedHost) actOnChange(ctx context.Context,workspace string,q ChangeRequest)(CommentReceipt,error){
+ if !validChange(q){return CommentReceipt{},errRevision}
+ permit:=func()bool{
+  action:="review.propose";if q.Kind!="change.propose"{action="review.decide"}
+  return h.allowed(workspace,"review.read")&&h.allowed(workspace,"write")&&h.allowed(workspace,action)
+ }
+ if !permit(){return CommentReceipt{},errPermission}
+ r,e:=h.lookup(ctx,workspace);if e!=nil{return CommentReceipt{},e}
+ s,e:=h.store(r);if e!=nil{return CommentReceipt{},e}
+ if _,e=boundHead(ctx,s,r);e!=nil{return CommentReceipt{},e}
+ return s.actOnChange(ctx,q,permit)
+}
