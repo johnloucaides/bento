@@ -23,7 +23,8 @@ export function withProtectedReview(channel:WorkspaceChannel,exchange:GraphicalE
  };
 }
 export type Message={Revision:string;Operation:string;Author:string;At:string;Text:string};
-export type Thread={ID:string;AnchorRevision:string;BlockID:string;From:number;To:number;Messages:Message[];Resolution:null|Omit<Message,'Text'>};
+export type AnchorProjection={Status:'mapped'|'changed'|'deleted';BlockID:string;From:number;To:number};
+export type Thread={Current:AnchorProjection;ID:string;AnchorRevision:string;BlockID:string;From:number;To:number;Messages:Message[];Resolution:null|Omit<Message,'Text'>};
 const string=(v:unknown,max:number):v is string=>typeof v==='string'&&v.length<=max;
 function receipt(v:unknown):v is Omit<Message,'Text'>{
  return record(v)&&id(v.Revision)&&id(v.Operation)&&string(v.Author,512)&&v.Author.length>0&&string(v.At,64);
@@ -33,6 +34,11 @@ export function decodeReviewSnapshot(raw:unknown,revision:string):Thread[]{
  const seen=new Set<string>();let count=0;
  for(const t of raw.Threads){
   if(!record(t)||!id(t.ID)||seen.has(t.ID)||!id(t.AnchorRevision)||!string(t.BlockID,128)||!Number.isInteger(t.From)||!Number.isInteger(t.To)||Number(t.From)<0||Number(t.To)<=Number(t.From)||Number(t.To)>100000||!Array.isArray(t.Messages)||!t.Messages.length)throw Error('invalid review thread');
+  const a=t.Current;
+  if(!record(a)||!['mapped','changed','deleted'].includes(String(a.Status))||!string(a.BlockID,128)||!Number.isInteger(a.From)||!Number.isInteger(a.To))throw Error('invalid anchor projection');
+  if(a.Status==='mapped'){
+   if(a.BlockID!==t.BlockID||Number(a.From)<0||Number(a.To)<=Number(a.From)||Number(a.To)>100000)throw Error('invalid mapped anchor');
+  }else if(a.BlockID!==''||a.From!==0||a.To!==0)throw Error('unmapped anchor carries coordinates');
   seen.add(t.ID);count+=t.Messages.length;
   if(count>512||t.Messages[0]?.Revision!==t.ID)throw Error('invalid review history');
   for(const m of t.Messages){if(!receipt(m)||!string((m as unknown as Record<string,unknown>).Text,1024))throw Error('invalid review message');}
