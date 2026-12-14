@@ -2,7 +2,6 @@
 // format. No standalone entry, arbitrary HTML, native clipboard API or export.
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
-import type { TypeDoc } from './model.ts';
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
@@ -228,7 +227,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function schedule(){
     cancelAnimationFrame(raf);
     raf=requestAnimationFrame(()=>{if(closed)return;try{
-      const doc=store.doc as TypeDoc,metrics=paginate(doc,paper);drawPages(doc,paper,overlay,metrics);
+      const doc=store.doc,metrics=paginate(doc,paper);drawPages(doc,paper,overlay,metrics);
       for(const line of overlay.querySelectorAll<HTMLElement>('.rule'))line.style.cssText+=';position:absolute;left:0;right:0;border-top:1px dashed #aaa;';
       for(const e of overlay.querySelectorAll<HTMLElement>('.tick,.num'))e.style.position='absolute';
       pages.textContent=metrics.pages.length>=2000?'2000+ pages (layout limit)':metrics.pages.length+' pages';
