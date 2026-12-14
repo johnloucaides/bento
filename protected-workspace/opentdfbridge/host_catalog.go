@@ -17,6 +17,7 @@ type CatalogEntry struct {
 	Title        string `json:"title"`
 	CanEdit      bool   `json:"canEdit"`
 	Availability string `json:"availability"`
+	Format string `json:"format,omitempty"`
 }
 type CatalogPage struct {
 	Entries []CatalogEntry `json:"entries"`
@@ -92,7 +93,7 @@ func (c hostCatalog) list(ctx context.Context, query string, cursor *string, lim
 			out.Next = &next
 			break
 		}
-		out.Entries = append(out.Entries, CatalogEntry{r.ID, h, r.Title, c.allow(r.ID, true), "local"})
+		out.Entries = append(out.Entries, CatalogEntry{ID:r.ID, Revision:h, Title:r.Title, CanEdit:c.allow(r.ID,true), Availability:"local"})
 	}
 	// Do not return accumulated metadata if authorization changed during listing.
 	for _, r := range out.Entries {
