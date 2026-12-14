@@ -25,7 +25,7 @@ func(s *PublishedSession) OpenCatalogBridge(ctx context.Context,actions *NativeA
   source:=actions.actions.service;current:=s.host.registry
   a,ok:=source.cipher.(*Adapter);b,ok2:=current.cipher.(*Adapter)
   if !ok||!ok2||a!=b||source.subject!=current.subject||source.root!=current.root||source.registry!=current.registry{return nil,errPermission}
-  action=func(ctx context.Context,method string)string{if method=="native.create"{return actions.CreateBlank(ctx)};if method=="native.import"{return actions.ImportJSON(ctx)};return "denied"}
+  action=func(ctx context.Context,method string)string{if method=="native.create"{return actions.CreateBlank(ctx)};if method=="native.create-document"{return actions.CreateDocument(ctx)};if method=="native.import"{return actions.ImportJSON(ctx)};return "denied"}
  }
  return openPublishedGraphicalBridge(ctx,"catalog",func()bool{return admitted()&&s.host.registry.valid()},action,func(ctx context.Context,c net.Conn)error{return s.ServeCatalog(ctx,c)})
 }
