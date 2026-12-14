@@ -51,6 +51,7 @@ func (s creationService) reserve(ctx context.Context,kind string)(string,error){
 func (s creationService) record(op string)(creationRecord,error){
  var r creationRecord;if !revisionID(op){return r,errCreation};dir:=filepath.Join(s.registry,op);if !privateDirectory(dir){return r,errCreation}
  b,e:=readBounded(filepath.Join(dir,"creation.json"),8192);if e!=nil||json.Unmarshal(b,&r)!=nil||r.Version!=1||r.Operation!=op||!revisionID(r.Workspace)||r.Subject==""||len(r.Subject)>512||(r.Kind!="blank"&&r.Kind!="blank-type"&&r.Kind!="import")||(r.Revision!=""&&(!revisionID(r.Revision)||r.DocumentID==""))||(r.Revision==""&&r.DocumentID!=""){return creationRecord{},errCreation}
+ if r.Format!=""&&(r.Revision==""||(r.Format!="bento/type"&&r.Format!="bento/slides")||(r.Kind=="blank"&&r.Format!="bento/slides")||(r.Kind=="blank-type"&&r.Format!="bento/type")){return creationRecord{},errCreation}
  if _,e=time.Parse(time.RFC3339Nano,r.Created);e!=nil{return creationRecord{},errCreation};return r,nil
 }
 func blankCreation(r creationRecord)[]byte{
