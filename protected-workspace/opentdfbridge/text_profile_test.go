@@ -57,3 +57,17 @@ func TestPublishedTextWorkflow(t *testing.T) {
  kinds:=map[string]bool{};for _,row:=range rows.Objects{kinds[row.Type]=true}
  if !kinds["document"]||!kinds["page-spec"]||!kinds["text-block"]{t.Fatal(kinds)}
 }
+
+func TestTextRichMarks(t *testing.T){
+ raw:=string(blankCreation(creationRecord{Kind:"blank-type",Workspace:"doc-1"}))
+ raw=strings.Replace(raw,`"text":""`,`"text":"A🧪B","marks":[{"t":"b","from":1,"to":3}]`,1)
+ if _,_,e:=textProfile([]byte(raw));e!=nil{t.Fatal(e)}
+ for _,bad:=range []string{
+ strings.Replace(raw,`"to":3`,`"to":5`,1),
+ strings.Replace(raw,`"from":1`,`"from":null`,1),
+ strings.Replace(raw,`"from":1`,`"from":1.5`,1),
+ strings.Replace(raw,`"t":"b"`,`"t":"link","href":"https://example.org"`,1),
+ strings.Replace(raw,`"t":"b"`,`"t":"b","t":"i"`,1),
+ strings.Replace(raw,`"t":"b"`,`"t":"ins"`,1),
+ }{if _,_,e:=textProfile([]byte(bad));e==nil{t.Fatal("accepted invalid mark")}}
+}
