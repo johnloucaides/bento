@@ -59,6 +59,7 @@ func(h publishedHost) editor(ctx context.Context,id,rev,mode string,conn io.Read
    list:func(ctx context.Context,rev string)(ReviewSnapshot,error){return h.reviewSnapshot(ctx,id,rev)},
    create:func(ctx context.Context,q CommentRequest)(CommentReceipt,error){return h.createComment(ctx,id,q)},
    act:func(ctx context.Context,q ReviewActionRequest)(CommentReceipt,error){return h.actOnReview(ctx,id,q)},
+   change:func(ctx context.Context,q ChangeRequest)(CommentReceipt,error){return h.actOnChange(ctx,id,q)},
   }
  }
  return serveScoped(ctx,conn,nil,editor,nil)
