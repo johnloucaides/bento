@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openProtectedDocument,type WorkspaceChannel,type ReviewRequest} from '../slides/src/protected-document.ts';
-import {decodeReviewSnapshot} from '../type/src/protected-review-channel.ts';
+import {decodeReviewSnapshot,decodeChangeProposals} from '../type/src/protected-review-channel.ts';
 const id=(n:string)=>n.repeat(32),base=id('a'),next=id('b'),saved=id('c'),op=id('d');
 type Doc={docId:string;text:string};
 function fixture(mode:'edit'|'view'='edit'){
@@ -45,4 +45,36 @@ test('mapped anchors require the original block and unmapped anchors carry no co
   assert.throws(()=>decodeReviewSnapshot({Revision:next,Threads:[{...thread,Current}]},next));
  }
  assert.equal(decodeReviewSnapshot({Revision:next,Threads:[{...thread,Current:{Status:'deleted',BlockID:'',From:0,To:0}}]},next)[0].Current.Status,'deleted');
+});
+
+test('acceptance reloads authoritative bytes, clears old store and advances save base',async()=>{
+ let opens=0;const requests:ReviewRequest[]=[];let commitBase='';
+ const channel:WorkspaceChannel={
+  async open(){opens++;return {revision:opens===1?base:next,documentId:'doc',json:opens===1?'{"docId":"doc","text":"abc"}':'{"docId":"doc","text":"accepted"}',mode:'edit'};},
+  async review(q){requests.push(q);return {kind:'committed',revision:next,operation:q.operation};},
+  async commit(q){commitBase=q.base;return {kind:'committed',revision:saved,operation:q.operation};},async close(){}
+ };
+ const s=await openProtectedDocument<Doc,{doc:Doc;revision:number;dirty:boolean;readOnly:boolean;setDirty(d:boolean):void}>(channel,JSON.parse,doc=>({doc,revision:0,dirty:false,readOnly:false,setDirty(d){this.dirty=d;}}),()=>op,JSON.stringify);
+ const old=s.store;
+ assert.equal(await s.review({kind:'change.accept',proposal:id('e')}),'saved');assert.equal(opens,2);
+ assert.equal(s.revision(),next);assert.equal(s.store.doc.text,'accepted');assert.notEqual(s.store,old);assert.equal(old.readOnly,true);assert.equal(s.store.dirty,false);
+ s.store.doc.text='later';s.store.revision++;s.store.setDirty(true);
+ assert.equal(await s.save(),'saved');assert.equal(commitBase,next);
+});
+test('invalid acceptance reload retains old base and blocks saves until exact retry',async()=>{
+ let opens=0;const requests:ReviewRequest[]=[];
+ const channel:WorkspaceChannel={
+  async open(){opens++;return {revision:opens===2?base:opens===1?base:next,documentId:'doc',json:opens===1?'{"docId":"doc","text":"abc"}':'{"docId":"doc","text":"accepted"}',mode:'edit'};},
+  async review(q){requests.push(q);return {kind:'committed',revision:next,operation:q.operation};},
+  async commit(){throw Error('unexpected save');},async close(){}
+ };
+ const s=await openProtectedDocument<Doc,{doc:Doc;revision:number;dirty:boolean;readOnly:boolean;setDirty(d:boolean):void}>(channel,JSON.parse,doc=>({doc,revision:0,dirty:false,readOnly:false,setDirty(d){this.dirty=d;}}),()=>op,JSON.stringify);
+ assert.equal(await s.review({kind:'change.accept',proposal:id('e')}),'retry');
+ assert.equal(s.revision(),base);assert.equal(s.store.doc.text,'abc');assert.equal(s.reviewBlocked(),true);assert.equal(await s.save(),'retry');
+ assert.equal(await s.review(),'saved');assert.deepEqual(requests[0],requests[1]);assert.equal(s.store.doc.text,'accepted');assert.equal(s.revision(),next);
+});
+test('proposal snapshot rejects inconsistent decisions and invalid ranges',()=>{
+ const p={ID:id('e'),Base:base,BlockID:'block',Author:'alice',At:'2026-12-14T00:00:00Z',Replacement:'x',From:0,To:1,Stale:false,Decision:null,Outcome:''};
+ assert.deepEqual(decodeChangeProposals({Revision:next,Proposals:[p]},next),[p]);
+ for(const bad of [{...p,Outcome:'change.accept'},{...p,From:2},{...p,Stale:'false'}])assert.throws(()=>decodeChangeProposals({Revision:next,Proposals:[bad]},next));
 });
