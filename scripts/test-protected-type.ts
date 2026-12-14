@@ -1,0 +1,50 @@
+// Run: node --experimental-strip-types scripts/test-protected-type.ts
+// If the installed Node requires extension resolution, use the project's TS runner.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { blankText, decodeText, openProtectedType } from '../type/src/protected-type.ts';
+import type { WorkspaceChannel } from '../slides/src/protected-document.ts';
+const head = '1'.repeat(32), next = '2'.repeat(32);
+function fixture(mode: 'view' | 'edit' = 'edit') {
+  let doc = blankText('doc-1'), revision = head, count = 0, closed = false;
+  const channel: WorkspaceChannel = {
+    async open() { return { revision, documentId: doc.docId, json: JSON.stringify(doc), mode }; },
+    async commit(r) {
+      count++;
+      if (mode === 'view') return { kind:'denied' };
+      if (r.base !== revision) return {kind:'conflict'};
+      doc = decodeText(r.json); revision = next;
+      return {kind:'committed',operation:r.operation,revision};
+    },
+    async close() { closed = true; }
+  };
+  return {channel, doc: () => doc, count: () => count, closed: () => closed};
+}
+test('blank, edit flowing text, save and reopen via shared controller', async () => {
+  const f = fixture(), s = await openProtectedType(f.channel);
+  s.store.change(d => { d.title = 'Policy'; d.body[0].kind = 'h1'; d.body[0].text = 'Résumé 🧪'; });
+  assert.equal(s.status(), 'dirty');
+  assert.equal(await s.save(), 'saved');
+  assert.equal(f.count(), 1); assert.equal(f.doc().body[0].text, 'Résumé 🧪');
+  const r = await openProtectedType(f.channel);
+  assert.equal(r.store.doc.title,'Policy'); assert.equal(r.revision(),next);
+  await s.close(); assert.equal(f.closed(),true);
+});
+test('view rejects changes and never sends commit', async () => {
+  const f = fixture('view'), s = await openProtectedType(f.channel);
+  assert.equal(s.store.change(d => { d.title = 'bad'; }), false);
+  assert.equal(await s.save(), 'denied'); assert.equal(f.count(),0);
+});
+test('reject active, unknown, duplicate and unsupported content instead of stripping it', () => {
+  const d = blankText('doc-1');
+  for (const bad of [{...d,format:'bento/slides'}, {...d,collab:{}}, {...d,body:[...d.body,...d.body]},
+    {...d,body:[{...d.body[0],kind:'image',image:{src:'https://example.com'}}]},
+    {...d,body:[{...d.body[0],marks:[{t:'b',from:0,to:1}]}]}]) {
+    assert.throws(() => decodeText(JSON.stringify(bad)));
+  }
+});
+test('identity change refuses atomically', async () => {
+  const f = fixture(), s = await openProtectedType(f.channel);
+  assert.throws(() => s.store.change(d => { d.docId = 'other'; }));
+  assert.equal(s.store.doc.docId,'doc-1'); assert.equal(s.status(),'saved');
+});
