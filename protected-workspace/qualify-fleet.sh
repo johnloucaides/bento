@@ -38,13 +38,14 @@ cd "$bento"
 # No dependency installation or policy changes. The operator supplies locked dependencies.
 if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
   run receipt-validation 120 bash -c 'set -e; mkdir "$1/receipts"; slides/node_modules/.bin/tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$1/receipts/out" slides/src/protected-qualification-receipts.ts; cp protected-workspace/test-fixtures/chromium/test-qualification-receipts.cjs "$1/receipts/"; cd "$1/receipts"; node --test test-qualification-receipts.cjs' _ "$evidence"
+  run fixture-bootstrap 120 bash -c 'set -e; mkdir "$1/bootstrap"; slides/node_modules/.bin/tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$1/bootstrap/out" slides/src/protected-fixture-bootstrap.ts slides/src/protected-chromium-port.ts slides/src/protected-graphical-scope.ts; cp protected-workspace/test-fixtures/chromium/test-fixture-bootstrap.cjs "$1/bootstrap/"; cd "$1/bootstrap"; node --test test-fixture-bootstrap.cjs' _ "$evidence"
   run model-slides 120 node scripts/test-protected-slides.ts
   run model-canvas 120 node scripts/test-protected-canvas.ts
   run model-type 120 node --experimental-strip-types scripts/test-protected-type.ts
   run review-controller 120 node --experimental-strip-types scripts/test-protected-review-controller.ts
   run graphical-build 600 node slides/build-protected-qualification.mjs "$evidence/graphical"
 else
-  record receipt-validation 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record graphical-build 'NOT RUN'
+  record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
 run classical-boundary 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v classical_boundary_test.go'
 run pq-wrap-shape 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v pq_wrap_shape.go pq_wrap_shape_test.go'
@@ -69,7 +70,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation model-slides model-canvas model-type review-controller native-documents graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation fixture-bootstrap model-slides model-canvas model-type review-controller native-documents graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
