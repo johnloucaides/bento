@@ -102,11 +102,67 @@ type ReviewMessage struct {
 type ReviewResolution struct {
  Revision, Operation, Author, At string
 }
+// A projection is derived from authenticated snapshots, never persisted as a
+// replacement of the original anchor. Once ambiguous or deleted, do not
+// silently reattach to a later matching phrase or reused block ID.
+type ReviewAnchorProjection struct {
+ Status, BlockID string
+ From, To int
+}
+type reviewTextBlocks map[string][]uint16
+func readReviewBlocks(data []byte)(reviewTextBlocks,error){
+ if _,_,e:=textProfile(data);e!=nil{return nil,errRevision}
+ var doc struct{Body []struct{ID,Text string}}
+ if json.Unmarshal(data,&doc)!=nil{return nil,errRevision}
+ out:=make(reviewTextBlocks,len(doc.Body))
+ for _,b:=range doc.Body{out[b.ID]=utf16.Encode([]rune(b.Text))}
+ return out,nil
+}
+func anchorBoundary(text []uint16,n int)bool{
+ return n>=0&&n<=len(text)&&(n==0||n==len(text)||text[n]<0xDC00||text[n]>0xDFFF)
+}
+// Compute the definitely unchanged edges across all minimal single-span
+// replacements. Overlapping prefix/suffix matches indicate repeated-text
+// ambiguity; exclude the overlap rather than choosing an arbitrary alignment.
+// This is conservative snapshot inference, not a proof of editing intent.
+type anchorEdges struct{prefix,suffix,delta int;identical bool}
+func unchangedAnchorEdges(old,next []uint16)anchorEdges{
+ limit:=min(len(old),len(next));p,z:=0,0
+ for p<limit&&old[p]==next[p]{p++}
+ if p==len(old)&&p==len(next){return anchorEdges{identical:true}}
+ for z<limit&&old[len(old)-1-z]==next[len(next)-1-z]{z++}
+ return anchorEdges{prefix:min(p,limit-z),suffix:min(z,limit-p),delta:len(next)-len(old)}
+}
+func projectAnchor(a ReviewAnchorProjection,old,next []uint16,exists bool,e anchorEdges)ReviewAnchorProjection{
+ if a.Status!="mapped"{return a}
+ if !exists{return ReviewAnchorProjection{Status:"deleted"}}
+ if !anchorBoundary(old,a.From)||!anchorBoundary(old,a.To)||a.From>=a.To{return ReviewAnchorProjection{Status:"changed"}}
+ if e.identical{return a}
+ if a.To<=e.prefix{
+  // The prefix is unchanged and the offset is unchanged.
+ }else if a.From>=len(old)-e.suffix{
+  a.From+=e.delta;a.To+=e.delta
+ }else{return ReviewAnchorProjection{Status:"changed"}}
+ if !anchorBoundary(next,a.From)||!anchorBoundary(next,a.To)||a.From>=a.To{return ReviewAnchorProjection{Status:"changed"}}
+ return a
+}
+func advanceReviewAnchors(threads []ReviewThread,old,next reviewTextBlocks){
+ edges:=map[string]anchorEdges{}
+ for i:=range threads{
+  a:=threads[i].Current;if a.Status!="mapped"{continue}
+  before,ok:=old[a.BlockID];after,exists:=next[a.BlockID]
+  if !ok{threads[i].Current=ReviewAnchorProjection{Status:"changed"};continue}
+  e,computed:=edges[a.BlockID];if !computed&&exists{e=unchangedAnchorEdges(before,after);edges[a.BlockID]=e}
+  threads[i].Current=projectAnchor(a,before,after,exists,e)
+ }
+}
+
 type ReviewThread struct {
  ID, AnchorRevision, BlockID string
  From, To int
  Messages []ReviewMessage
  Resolution *ReviewResolution
+ Current ReviewAnchorProjection
 }
 type ReviewSnapshot struct {
  Revision string
@@ -135,21 +191,27 @@ func(s *revisionStore) reviewSnapshotLocked(ctx context.Context,x revisionIndex,
  if end+1>maxReviewScan{return empty,errReviewLimit}
  result:=ReviewSnapshot{Revision:target,Threads:[]ReviewThread{}}
  positions:=map[string]int{};total:=0
+ var previous reviewTextBlocks
  for i:=0;i<=end;i++{
   if !authorized(){return empty,errPermission}
   m:=x.Revisions[i];r,e:=s.load(ctx,m);if e!=nil{return empty,e}
   total+=len(r.Data)
-  if i==end{if _,_,e:=textProfile(r.Data);e!=nil{clear(r.Data);return empty,errRevision}}
-  clear(r.Data)
-  if total>maxReviewBytes{return empty,errReviewLimit}
+  if total>maxReviewBytes{clear(r.Data);return empty,errReviewLimit}
+  blocks,e:=readReviewBlocks(r.Data);clear(r.Data);if e!=nil{return empty,e}
   if !authorized(){return empty,errPermission}
+  advanceReviewAnchors(result.Threads,previous,blocks)
+  prior:=previous;previous=blocks
   if r.Review==nil{continue}
   event:=r.Review
   message:=ReviewMessage{Revision:m.ID,Operation:m.Operation,Author:r.Subject,At:event.At,Text:event.Text}
   switch event.Kind{
   case "comment.create":
+   old,ok:=prior[event.BlockID];next,exists:=blocks[event.BlockID]
+   if !ok||!anchorBoundary(old,event.From)||!anchorBoundary(old,event.To)||event.From>=event.To{return empty,errRevision}
+   anchor:=ReviewAnchorProjection{Status:"mapped",BlockID:event.BlockID,From:event.From,To:event.To}
+   anchor=projectAnchor(anchor,old,next,exists,unchangedAnchorEdges(old,next))
    positions[m.ID]=len(result.Threads)
-   result.Threads=append(result.Threads,ReviewThread{ID:m.ID,AnchorRevision:m.Parent,BlockID:event.BlockID,From:event.From,To:event.To,Messages:[]ReviewMessage{message}})
+   result.Threads=append(result.Threads,ReviewThread{ID:m.ID,AnchorRevision:m.Parent,BlockID:event.BlockID,From:event.From,To:event.To,Messages:[]ReviewMessage{message},Current:anchor})
   case "comment.reply","comment.resolve":
    pos,ok:=positions[event.Thread];if !ok{return empty,errRevision}
    t:=&result.Threads[pos];if t.Resolution!=nil{return empty,errRevision}
