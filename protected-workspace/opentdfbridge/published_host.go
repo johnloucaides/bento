@@ -60,3 +60,15 @@ func(h publishedHost) inventory(ctx context.Context,id,rev string)(*InventorySna
  read:=func(ctx context.Context,revision string)([]byte,error){b,e:=s.read(ctx,revision);if e!=nil{return nil,e};doc,_,e:=documentIdentity(b);if e!=nil||doc!=request.DocumentID{clear(b);return nil,errCreation};return b,nil}
  return newInventorySnapshot(ctx,rev,read,func()bool{return h.allowed(id,"inspect")})
 }
+
+// Trusted supervisor entry only. No renderer RPC in this slice. Workspace
+// selection is host-owned; the registry remains owner-only in this preview.
+func(h publishedHost) createComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
+ var empty CommentReceipt
+ permit:=func()bool{return h.allowed(workspace,"review")&&h.allowed(workspace,"write")}
+ if !permit(){return empty,errPermission}
+ r,e:=h.lookup(ctx,workspace);if e!=nil{return empty,e}
+ s,e:=h.store(r);if e!=nil{return empty,e}
+ if _,e=boundHead(ctx,s,r);e!=nil{return empty,e}
+ return s.createComment(ctx,q,permit)
+}
