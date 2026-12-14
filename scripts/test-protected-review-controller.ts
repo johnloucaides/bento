@@ -37,3 +37,12 @@ test('snapshot decoder rejects wrong revision and malformed history',()=>{
  assert.throws(()=>decodeReviewSnapshot({Revision:base,Threads:[]},next));
  assert.throws(()=>decodeReviewSnapshot({Revision:next,Threads:[{ID:id('e'),AnchorRevision:base,BlockID:'block',From:0,To:1,Messages:[],Resolution:null}]},next));
 });
+
+test('mapped anchors require the original block and unmapped anchors carry no coordinates',()=>{
+ const thread={ID:id('e'),AnchorRevision:base,BlockID:'block',From:0,To:1,Messages:[{Revision:id('e'),Operation:op,Author:'alice',At:'2026-12-14T00:00:00Z',Text:'comment'}],Resolution:null,Current:{Status:'mapped',BlockID:'block',From:2,To:3}};
+ assert.equal(decodeReviewSnapshot({Revision:next,Threads:[thread]},next)[0].Current.From,2);
+ for(const Current of [{Status:'mapped',BlockID:'other',From:2,To:3},{Status:'changed',BlockID:'block',From:2,To:3},{Status:'unknown',BlockID:'',From:0,To:0},{Status:'mapped',BlockID:'block',From:3,To:2}]){
+  assert.throws(()=>decodeReviewSnapshot({Revision:next,Threads:[{...thread,Current}]},next));
+ }
+ assert.equal(decodeReviewSnapshot({Revision:next,Threads:[{...thread,Current:{Status:'deleted',BlockID:'',From:0,To:0}}]},next)[0].Current.Status,'deleted');
+});
