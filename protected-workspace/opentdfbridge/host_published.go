@@ -57,3 +57,8 @@ func(s *PublishedSession) RunHeadlessEditor(ctx context.Context,m RendererManife
  _ = child.Close();cancel();serveErr:=<-done
  if e!=nil{return e};return serveErr
 }
+
+func(s *PublishedSession) CreateComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.createComment(ctx,workspace,q)
+}
