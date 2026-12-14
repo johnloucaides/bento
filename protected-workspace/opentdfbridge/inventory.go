@@ -147,10 +147,16 @@ func projectTextInventory(data []byte) ([]InventoryObject,error) {
 		{root,"document",len(data),[]string{},"unknown","unknown","committed"},
 		{logicalID(id,"page"),"page-spec",len(d.Page),[]string{root},"unknown","unknown","committed"},
 	}
+	tables:=map[string]int{}
 	for _,raw:=range d.Body {
-		var b struct { ID string }
+		var b struct { ID,Kind string; Cell *struct{Table string} }
 		if json.Unmarshal(raw,&b)!=nil{return nil,errInventory}
-		rows=append(rows,InventoryObject{logicalID(id,"block",b.ID),"text-block",len(raw),[]string{root},"unknown","unknown","committed"})
+		kind:="text-block";refs:=[]string{root}
+		if b.Kind=="cell"&&b.Cell!=nil{
+			kind="table-cell";tid:=logicalID(id,"table",b.Cell.Table);refs=append(refs,tid)
+			if index,ok:=tables[tid];ok{rows[index].Bytes+=len(raw)}else{tables[tid]=len(rows);rows=append(rows,InventoryObject{tid,"table",len(raw),[]string{root},"unknown","unknown","committed"})}
+		}
+		rows=append(rows,InventoryObject{logicalID(id,"block",b.ID),kind,len(raw),refs,"unknown","unknown","committed"})
 	}
 	return rows,nil
 }
