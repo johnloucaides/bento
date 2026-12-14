@@ -159,3 +159,32 @@ func TestReviewAnchorHistory(t *testing.T){
   th:=v.Threads[0];if th.AnchorRevision!=base||th.BlockID!=block||th.From!=6||th.To!=10||th.Current.Status!=c.status||th.Current.From!=c.from||th.Current.To!=c.to{t.Fatal(th)}
  }
 }
+
+func TestTrackedChangeTransactions(t *testing.T){
+ ctx:=context.Background();source:=publishedFixture(t);r:=createPublished(t,source,"blank-type",nil)
+ decide:=false;h:=publishedHost{source,func(_ string,a string)bool{return a!="review.decide"||decide},nil};s,e:=h.store(r);if e!=nil{t.Fatal(e)}
+ data,e:=s.read(ctx,r.Revision);if e!=nil{t.Fatal(e)}
+ data=bytes.Replace(data,[]byte(`"text":""`),[]byte(`"text":"A🧪B"`),1)
+ op,_:=newRevisionID();base,e:=s.commit(ctx,r.Revision,op,data);if e!=nil{t.Fatal(e)}
+ op,_=newRevisionID();q:=ChangeRequest{Base:base,Operation:op,Kind:"change.propose",BlockID:r.DocumentID+"-paragraph",From:1,To:3,Text:"X"}
+ p,e:=h.actOnChange(ctx,r.Workspace,q);if e!=nil{t.Fatal(e)}
+ retry,e:=h.actOnChange(ctx,r.Workspace,q);if e!=nil||retry!=p{t.Fatal(retry,e)}
+ altered:=q;altered.Text="Y";if _,e=h.actOnChange(ctx,r.Workspace,altered);!errors.Is(e,errConflict){t.Fatal(e)}
+ got,e:=s.read(ctx,p.Revision);if e!=nil||!bytes.Equal(got,data){t.Fatal("proposal changed text",e)}
+ op,_=newRevisionID();decision:=ChangeRequest{Base:p.Revision,Operation:op,Kind:"change.accept",Proposal:p.Revision}
+ if _,e=h.actOnChange(ctx,r.Workspace,decision);!errors.Is(e,errPermission){t.Fatal(e)}
+ decide=true
+ accepted,e:=h.actOnChange(ctx,r.Workspace,decision);if e!=nil{t.Fatal(e)}
+ retry,e=h.actOnChange(ctx,r.Workspace,decision);if e!=nil||retry!=accepted{t.Fatal(retry,e)}
+ got,e=s.read(ctx,accepted.Revision);if e!=nil||!bytes.Contains(got,[]byte(`"text":"AXB"`)){t.Fatal(string(got),e)}
+ snapshot,e:=h.reviewSnapshot(ctx,r.Workspace,accepted.Revision);if e!=nil||len(snapshot.Proposals)!=1{t.Fatal(snapshot,e)}
+ proposal:=snapshot.Proposals[0];if proposal.Author!="alice"||proposal.Outcome!="change.accept"||proposal.Decision==nil||proposal.Decision.Author!="alice"{t.Fatal(proposal)}
+ historical,e:=h.reviewSnapshot(ctx,r.Workspace,p.Revision);if e!=nil||len(historical.Proposals)!=1||historical.Proposals[0].Decision!=nil{t.Fatal(historical,e)}
+ op,_=newRevisionID();q=ChangeRequest{Base:accepted.Revision,Operation:op,Kind:"change.propose",BlockID:r.DocumentID+"-paragraph",From:0,To:1,Text:""}
+ p,e=h.actOnChange(ctx,r.Workspace,q);if e!=nil{t.Fatal(e)}
+ op,_=newRevisionID();head,e:=s.commit(ctx,p.Revision,op,got);if e!=nil{t.Fatal(e)}
+ op,_=newRevisionID();decision=ChangeRequest{Base:head,Operation:op,Kind:"change.accept",Proposal:p.Revision}
+ if _,e=h.actOnChange(ctx,r.Workspace,decision);!errors.Is(e,errConflict){t.Fatal(e)}
+ decision.Kind="change.reject";rejected,e:=h.actOnChange(ctx,r.Workspace,decision);if e!=nil{t.Fatal(e)}
+ final,e:=s.read(ctx,rejected.Revision);if e!=nil||!bytes.Equal(final,got){t.Fatal("reject modified text",e)}
+}
