@@ -41,17 +41,18 @@ if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
   run fixture-bootstrap 120 bash -c 'set -e; mkdir "$1/bootstrap"; slides/node_modules/.bin/tsc --strict --noUnusedLocals --noUnusedParameters --target ES2022 --module commonjs --outDir "$1/bootstrap/out" slides/src/protected-fixture-bootstrap.ts slides/src/protected-chromium-port.ts slides/src/protected-graphical-scope.ts; cp protected-workspace/test-fixtures/chromium/test-fixture-bootstrap.cjs "$1/bootstrap/"; cd "$1/bootstrap"; node --test test-fixture-bootstrap.cjs' _ "$evidence"
   run model-slides 120 node scripts/test-protected-slides.ts
   run model-canvas 120 node scripts/test-protected-canvas.ts
+  run text-profile 120 node --experimental-strip-types scripts/test-protected-text-profile.ts
   run model-type 120 node --experimental-strip-types scripts/test-protected-type.ts
   run review-controller 120 node --experimental-strip-types scripts/test-protected-review-controller.ts
   run transport-build 120 node protected-workspace/test-fixtures/chromium/build-document-transport.mjs "$evidence/transport"
   run graphical-build 600 node slides/build-protected-qualification.mjs "$evidence/graphical"
 else
-  record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record transport-build 'NOT RUN'; record graphical-build 'NOT RUN'
+  record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record text-profile 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record transport-build 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
 run classical-boundary 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v classical_boundary_test.go'
 run pq-wrap-shape 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v pq_wrap_shape.go pq_wrap_shape_test.go'
 run native-build 300 bash -c 'cd protected-workspace/opentdfbridge && go test -c -o "$1" chromium_messaging.go chromium_roles_fixture_test.go graphical_bridge.go published_host.go published_host_test.go workspace_creation.go revision_persistence.go document_review.go text_profile.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go' _ "$evidence/native-roles"
-run native-documents 300 bash -c 'cd protected-workspace/opentdfbridge && go test -race -v -run "^(TestText|TestPublished|TestComment|TestReview|TestTracked|TestScopedReview|TestScopedChange|TestScopedDocument)" published_host.go published_host_test.go workspace_creation.go revision_persistence.go document_review.go document_review_test.go document_review_persistence_test.go document_channel_persistence_test.go mixed_workspace_test.go text_profile.go text_profile_test.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go'
+run native-documents 300 bash -c 'cd protected-workspace/opentdfbridge && go test -race -v -run "^(TestText|TestPublished|TestComment|TestReview|TestTracked|TestScopedReview|TestScopedChange|TestScopedDocument)" published_host.go published_host_test.go workspace_creation.go revision_persistence.go document_review.go document_review_test.go document_review_persistence_test.go document_channel_persistence_test.go mixed_workspace_test.go text_profile.go text_profile_test.go text_unicode_test.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go'
 run inspector-build 120 env TSC="$bento/slides/node_modules/.bin/tsc" node protected-workspace/test-fixtures/chromium/build-real-inspector.mjs "$evidence/inspector"
 if passed native-build && passed inspector-build; then
   run native-roles 180 env BENTO_INSPECTOR_BUILD="$evidence/inspector" BENTO_CHROMIUM_ROLES="$evidence/native-roles" node --test protected-workspace/test-fixtures/chromium/test-real-roles.mjs
@@ -75,7 +76,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation fixture-bootstrap model-slides model-canvas model-type review-controller native-documents transport-build node-native-transport browser-transport graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation fixture-bootstrap model-slides model-canvas text-profile model-type review-controller native-documents transport-build node-native-transport browser-transport graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
