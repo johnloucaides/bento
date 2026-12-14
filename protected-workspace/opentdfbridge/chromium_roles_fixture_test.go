@@ -50,7 +50,13 @@ func runChromiumRoleFixture() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	s := creationService{root, registry, "synthetic", publishedTestCipher{a}, func() bool { return true }}
-	op, e := s.reserve(ctx, "blank")
+	kind := "blank"
+ format := os.Getenv("BENTO_CHROMIUM_FIXTURE_FORMAT")
+ if format != "" {
+  if format != "bento/type" || role != "editor" { return 1 }
+  kind = "blank-type"
+ }
+ op, e := s.reserve(ctx, kind)
 	if e != nil {
 		return 1
 	}
@@ -90,7 +96,9 @@ func runChromiumRoleFixture() int {
 	defer stop()
 	// Test-only unsolicited first frame; not part of the production protocol.
 	// No role-switch RPC and no caller-selected workspace/revision.
-	bootstrap, e := json.Marshal(map[string]string{"fixture": "synthetic-only", "role": role, "revision": r.Revision})
+	fields := map[string]string{"fixture": "synthetic-only", "role": role, "revision": r.Revision}
+ if format != "" { fields["format"] = format }
+ bootstrap, e := json.Marshal(fields)
 	if e != nil || chromiumWrite(os.Stdout, bootstrap) != nil {
 		return 1
 	}
