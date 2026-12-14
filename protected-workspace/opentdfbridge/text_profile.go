@@ -63,11 +63,23 @@ func textProfile(data []byte) (string, bool, error) {
 	if json.Unmarshal(m["body"],&blocks)!=nil || len(blocks)==0 || len(blocks)>1000 { return bad() }
 	seen:=map[string]bool{}
 	for _,raw:=range blocks {
-		b,ok:=textObject(raw,"id","kind","text"); if !ok { return bad() }
+		b,ok:=textObject(raw,"id","kind","text","marks"); if !ok { return bad() }
 		bid,ok:=textString(b["id"],128); if !ok || !textID.MatchString(bid) || seen[bid] { return bad() };seen[bid]=true
 		k,ok:=textString(b["kind"],8); if !ok { return bad() }
 		switch k { case "para","h1","h2","h3","quote","ul","ol": default:return bad() }
-		if _,ok=textString(b["text"],100_000); !ok { return bad() }
+		text,ok:=textString(b["text"],100_000); if !ok { return bad() }
+		if raw:=b["marks"];raw!=nil {
+			var marks []json.RawMessage
+			if json.Unmarshal(raw,&marks)!=nil||len(marks)==0||len(marks)>256{return bad()}
+			length:=len(utf16.Encode([]rune(text)))
+			for _,raw:=range marks {
+				m,ok:=textObject(raw,"t","from","to");if !ok{return bad()}
+				kind,ok:=textString(m["t"],4);if !ok{return bad()}
+				switch kind{case "b","i","u","s","code":default:return bad()}
+				var from,to int
+				if len(m["from"])==0||len(m["to"])==0||bytes.Equal(m["from"],[]byte("null"))||bytes.Equal(m["to"],[]byte("null"))||json.Unmarshal(m["from"],&from)!=nil||json.Unmarshal(m["to"],&to)!=nil||from<0||from>=to||to>length{return bad()}
+			}
+		}
 	}
 	ro:=false
 	if raw:=m["readonly"]; raw!=nil {
