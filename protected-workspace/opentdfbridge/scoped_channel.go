@@ -279,7 +279,7 @@ func (s *editorChannel) dispatch(ctx context.Context, q channelRequest) (any, st
 		}
 		defer clear(b)
 		id, ro, e := documentIdentity(b)
-		if e != nil || id != s.documentID {
+		if e != nil || id != s.documentID || (s.format != "" && s.format != documentFormat(b)) {
 			return nil, "invalid"
 		}
 		if !s.allow(false) {
