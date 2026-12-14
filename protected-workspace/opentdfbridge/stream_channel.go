@@ -17,7 +17,7 @@ func (s *editorChannel) stream(ctx context.Context,q channelRequest)(any,string)
   var p struct{Transfer string};if exactJSON(q.Params,&p)!=nil||!catalogID(p.Transfer)||s.opened||t.id!=""{return nil,"invalid"}
   b,e:=s.revisions.Read(ctx,s.revision);if e!=nil{return nil,"unavailable"}
   if len(b)>streamLimit||!utf8.Valid(b){clear(b);return nil,"invalid"}
-  id,ro,e:=documentIdentity(b);if e!=nil||id!=s.documentID{clear(b);return nil,"invalid"}
+  id,ro,e:=documentIdentity(b);if e!=nil||id!=s.documentID||(s.format!=""&&s.format!=documentFormat(b)){clear(b);return nil,"invalid"}
   if !s.allow(false){clear(b);return denied()};if ro||!s.allow(true){s.mode="view"};s.format=documentFormat(b)
   if t.beginRead(p.Transfer,b)!=nil{clear(b);return nil,"invalid"}
   return map[string]any{"transfer":t.id,"total":t.total,"revision":s.revision,"documentId":id,"mode":s.mode},""
