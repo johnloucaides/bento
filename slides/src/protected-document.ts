@@ -1,7 +1,7 @@
 // Protected-mode client contract. No file, browser storage, network, or legacy
 // save API. The installed host supplies a scoped broker channel; this module
 // does not authenticate it or enforce OS isolation. Not a shipped entry point.
-export type ReviewIntent = {kind:'comment.create';blockId:string;from:number;to:number;text:string}|{kind:'comment.reply'|'comment.resolve';thread:string;text:string}
+export type ReviewIntent = {kind:'comment.create';blockId:string;from:number;to:number;text:string}|{kind:'comment.reply'|'comment.resolve';thread:string;text:string}|{kind:'change.propose';blockId:string;from:number;to:number;text:string}|{kind:'change.accept'|'change.reject';proposal:string}
 export type ReviewRequest = ReviewIntent & {base:string;operation:string}
 export type ReviewResult = {kind:'committed';revision:string;operation:string}|{kind:'conflict'|'denied'|'invalid'}
 export interface WorkspaceChannel {
@@ -38,7 +38,7 @@ export async function openProtectedDocument<D extends DocumentModel, S extends D
     const documentId = opened.documentId
     const doc = decode(opened.json)
     if (doc.docId !== documentId) throw new Error('document identity mismatch')
-    const store = createStore(doc)
+    let store = createStore(doc)
     const writable = opened.mode === 'edit' && !doc.readonly
     store.readOnly = !writable
     let head = opened.revision
@@ -86,7 +86,7 @@ export async function openProtectedDocument<D extends DocumentModel, S extends D
       })().finally(() => { running = undefined })
       return running
     }
-    // A review commit has identical document bytes. Only a clean, idle
+    // A review commit may modify content on acceptance. Only a clean, idle
     // controller can start one. Preserve exact request until receipt or
     // terminal outcome; no normal save may cross an uncertain review.
     const review = async (intent?: ReviewIntent):Promise<'saved'|'retry'|'conflict'|'denied'|'invalid'|'closed'> => {
@@ -114,6 +114,20 @@ export async function openProtectedDocument<D extends DocumentModel, S extends D
           return result.kind
         }
         if(result.kind!=='committed'||result.operation!==request.operation||!isID(result.revision)||result.revision===request.base)throw Error('invalid review receipt')
+        if(request.kind==='change.accept'){
+          // The broker blocks ordinary saves until this scoped stream completes.
+          // Never advance the local base without decoding the actual revision.
+          const loaded=await channel.open()
+          if(closed)return 'closed'
+          if(loaded.revision!==result.revision||loaded.documentId!==documentId||loaded.mode!=='edit'||typeof loaded.json!=='string')throw Error('invalid acceptance reload')
+          const next=decode(loaded.json)
+          if(next.docId!==documentId||next.readonly)throw Error('invalid accepted document')
+          const replacement=createStore(next)
+          if(replacement.dirty||replacement.doc.docId!==documentId)throw Error('invalid replacement store')
+          store.readOnly=true
+          replacement.readOnly=false
+          store=replacement
+        }
         head=result.revision;reviewPending=undefined;state='saved';return 'saved'
       }catch{
         if(closed)return 'closed'
@@ -127,7 +141,7 @@ export async function openProtectedDocument<D extends DocumentModel, S extends D
       finally{reviewReading=false}
     }
     return {
-      store, save, review, listReview,
+      get store(){return store}, save, review, listReview,
       reviewBlocked:()=>reviewing||reviewReading||!!reviewPending,
       reviewRetry:()=>!!reviewPending&&!reviewing,
       status: (): SaveState => state === 'saved' && store.dirty ? 'dirty' : state,
