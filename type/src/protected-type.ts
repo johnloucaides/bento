@@ -113,6 +113,28 @@ export function formatBlock(block:TextBlock, from:number, to:number, kind:SafeMa
   return next;
 }
 
+// Structural edits in model coordinates, never by splitting DOM nodes.
+// The caller supplies a fresh ID; validation of the full draft is atomic.
+export function splitProtectedBlock(block:TextBlock, from:number, to:number, newID:string):[TextBlock,TextBlock] {
+  if(!validID(newID)||newID===block.id||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<from||to>block.text.length)throw Error('invalid split');
+  const portion=(a:number,z:number,id:string,kind:Kind):TextBlock=>{
+    const part:TextBlock={id,kind,text:block.text.slice(a,z)};
+    const marks=(block.marks??[]).filter(m=>m.from<z&&m.to>a).map(m=>({t:m.t,from:Math.max(m.from,a)-a,to:Math.min(m.to,z)-a}));
+    if(marks.length)part.marks=marks;
+    return part;
+  };
+  return [portion(0,from,block.id,block.kind),portion(to,block.text.length,newID,block.kind==='ul'||block.kind==='ol'?block.kind:'para')];
+}
+export function joinProtectedBlocks(left:TextBlock,right:TextBlock):TextBlock {
+  const joined:TextBlock={id:left.id,kind:left.kind,text:left.text+right.text};
+  const marks=[...(left.marks??[]),...(right.marks??[]).map(m=>({t:m.t,from:m.from+left.text.length,to:m.to+left.text.length}))];
+  if(marks.length)joined.marks=marks;
+  return joined;
+}
+export function replaceProtectedRange(block:TextBlock,from:number,to:number,text:string):TextBlock {
+  if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<from||to>block.text.length)throw Error('invalid range');
+  return spliceText(block,from,to-from,text) as TextBlock;
+}
 export function openProtectedType(channel: WorkspaceChannel) {
   return openProtectedDocument(channel, decodeText, d => new TextStore(d), id, d => {
     const json = JSON.stringify(d);
