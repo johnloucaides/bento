@@ -16,6 +16,7 @@ type nativeActions struct {
  mu sync.Mutex
  service creationService
  consent func(context.Context) (bool,error)
+ consentDocument func(context.Context) (bool,error)
  picker func(context.Context) (*os.File,error)
  pending string
  source *os.File
@@ -30,6 +31,8 @@ func (a *nativeActions) start(ctx context.Context,kind string)(CreationReceipt,e
  switch kind{
  case "blank":
   if a.consent==nil{return empty,errPermission};yes,e:=a.consent(ctx);if e!=nil{return empty,e};if !yes{return empty,errActionCancelled}
+ case "blank-type":
+  if a.consentDocument==nil{return empty,errPermission};yes,e:=a.consentDocument(ctx);if e!=nil{return empty,e};if !yes{return empty,errActionCancelled}
  case "import":
   if a.picker==nil{return empty,errPermission};var e error;f,e=a.picker(ctx);if e!=nil{if f!=nil{_ = f.Close()};return empty,e};if f==nil{return empty,errActionCancelled}
  default:return empty,errCreation
