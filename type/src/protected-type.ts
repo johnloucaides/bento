@@ -2,59 +2,24 @@
 // First narrow bento/type workspace client; never boot the standalone editor.
 // The host must independently validate the same profile and scope every request.
 import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/protected-document.ts';
-import { Store, type Scope } from './store.ts';
-import { spliceText, type TypeDoc } from './model.ts';
-import { toggleMark } from './inline.ts';
+import { TextStore } from './protected-text-store.ts';
+import { toggleMark, shift } from './mark-ranges.ts';
 
 import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc } from './protected-text-profile.ts';
 export { decodeText, blankText, TABLE_LIMITS, type TextBlock, type TextDoc } from './protected-text-profile.ts';
 
-// Adapter over the existing Bento Type undo store. All proposed changes
-// are validated before they enter the live store or its undo history.
-export class TextStore {
-  revision = 0;
-  dirty = false;
-  readOnly = false;
-  #store: Store;
-  constructor(doc: TextDoc) {
-    this.#store = new Store(doc as TypeDoc);
-    this.#store.on(() => { this.revision++; this.dirty = true; });
-  }
-  get doc(): TextDoc { return this.#store.doc as TextDoc; }
-  get canUndo() { return !this.readOnly && this.#store.canUndo; }
-  get canRedo() { return !this.readOnly && this.#store.canRedo; }
-  setDirty(dirty: boolean) { this.dirty = dirty; }
-  change(fn: (d: TextDoc) => void) {
-    if (this.readOnly) return false;
-    const next = structuredClone(this.doc);
-    fn(next);
-    if (next.docId !== this.doc.docId || next.readonly !== this.doc.readonly) throw new Error('identity or mode changed');
-    const valid = decodeText(JSON.stringify(next));
-    const metadata = (d:TextDoc) => { const {title,body,...rest}=d; void title; void body; return JSON.stringify(rest); };
-    if(metadata(valid)!==metadata(this.doc))throw Error('non-editable metadata changed');
-    this.#store.commit(d => { d.title = valid.title; d.body = valid.body; });
-    return true;
-  }
-  changeBlock(id: string, fn: (b: TextBlock) => TextBlock, run?: string) {
-    if (this.readOnly) return false;
-    const i = this.doc.body.findIndex(b => b.id === id);
-    if (i < 0) throw Error('missing block');
-    const next = fn(structuredClone(this.doc.body[i]));
-    if (next.id !== id) throw Error('identity changed');
-    const prev=this.doc.body[i];
-    if ((prev.kind==='cell')!==(next.kind==='cell')||JSON.stringify(prev.cell)!==JSON.stringify(next.cell)) throw Error('table structure requires document scope');
-    const body = this.doc.body.slice(); body[i] = next;
-    const valid = decodeText(JSON.stringify({...this.doc,body}));
-    const scope: Scope = {block:id};
-    this.#store.commit(d => { d.body[i] = valid.body[i]; }, {scope,run});
-    return true;
-  }
-  breakRun() { this.#store.breakRun(); }
-  undo() { return this.canUndo && this.#store.undo(); }
-  redo() { return this.canRedo && this.#store.redo(); }
+export { TextStore } from './protected-text-store.ts';
+
+// Protected blocks have no standalone note/reference/collaboration fields.
+// Use the same shared mark shift algorithm as the upstream full text model.
+function spliceText(block:TextBlock,at:number,removed:number,added:string):TextBlock {
+  const text=block.text.slice(0,at)+added+block.text.slice(at+removed);
+  const next={...block,text};
+  if(block.marks?.length){const m=shift(block.marks,at,removed,added.length,text.length);if(m.length)next.marks=m;else delete next.marks;}
+  return next;
 }
 
-// Reuse the actual Type model's range-shifting logic. The minimal changed
+// Reuse the shared Type mark range-shifting logic. The minimal changed
 // span preserves formatting outside an ordinary insertion/deletion.
 export function editBlockText(block: TextBlock, text: string): TextBlock {
   let a=0, z=0;
@@ -63,7 +28,7 @@ export function editBlockText(block: TextBlock, text: string): TextBlock {
   if(!scalarText(text))throw Error('invalid Unicode text');
   while(a>0&&(!textBoundary(block.text,a)||!textBoundary(text,a)))a--;
   while(z>0&&(!textBoundary(block.text,block.text.length-z)||!textBoundary(text,text.length-z)))z--;
-  return spliceText(block,a,block.text.length-a-z,text.slice(a,text.length-z)) as TextBlock;
+  return spliceText(block,a,block.text.length-a-z,text.slice(a,text.length-z));
 }
 export function formatBlock(block:TextBlock, from:number, to:number, kind:SafeMark):TextBlock {
   if (!markKinds.includes(kind) || !textBoundary(block.text,from) || !textBoundary(block.text,to) || from>=to) return block;
@@ -94,7 +59,7 @@ export function joinProtectedBlocks(left:TextBlock,right:TextBlock):TextBlock {
 export function replaceProtectedRange(block:TextBlock,from:number,to:number,text:string):TextBlock {
   if(!textBoundary(block.text,from)||!textBoundary(block.text,to)||to<from)throw Error('invalid range');
   if(!scalarText(text))throw Error('invalid Unicode text');
-  return spliceText(block,from,to-from,text) as TextBlock;
+  return spliceText(block,from,to-from,text);
 }
 export function openProtectedType(channel: WorkspaceChannel) {
   return openProtectedDocument(channel, decodeText, d => new TextStore(d), id, d => {
