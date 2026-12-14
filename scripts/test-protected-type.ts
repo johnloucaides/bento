@@ -2,7 +2,7 @@
 // If the installed Node requires extension resolution, use the project's TS runner.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blankText, decodeText, openProtectedType, editBlockText, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange } from '../type/src/protected-type.ts';
+import { blankText, decodeText, openProtectedType, editBlockText, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn } from '../type/src/protected-type.ts';
 import type { WorkspaceChannel } from '../slides/src/protected-document.ts';
 const head = '1'.repeat(32), next = '2'.repeat(32);
 function fixture(mode: 'view' | 'edit' = 'edit') {
@@ -95,4 +95,34 @@ test('range edit validates offsets and read-only structural mutations',async()=>
  s.store.changeBlock(id,b=>replaceProtectedRange(b,1,3,'X'));
  assert.equal(s.store.doc.body[0].text,'AXB');
  s.store.readOnly=true;assert.equal(s.store.change(d=>{d.body.push({id:'new',kind:'para',text:''});}),false);
+});
+
+test('table growth keeps existing identities, header roles and contents',async()=>{
+ const f=fixture(),s=await openProtectedType(f.channel);let first='';
+ s.store.change(d=>{first=insertProtectedTable(d,d.body[0].id,2,3);});
+ const ids=s.store.doc.body.slice(1).map(b=>b.id);
+ s.store.changeBlock(first,b=>editBlockText(b,'Header'));
+ s.store.change(d=>{appendProtectedTableRow(d,first);});
+ s.store.change(d=>{appendProtectedTableColumn(d,first);});
+ const t=tableRun(s.store.doc.body,first);
+ assert.equal(t.cols,4);assert.equal(t.rows,3);
+ assert.deepEqual(s.store.doc.body.filter(b=>ids.includes(b.id)).map(b=>b.id),ids);
+ assert.equal(s.store.doc.body.find(b=>b.id===first)?.text,'Header');
+ assert.equal(s.store.doc.body.filter(b=>b.cell?.head).length,4);
+ assert.equal(s.store.undo(),true);assert.equal(tableRun(s.store.doc.body,first).cols,3);
+ assert.equal(s.store.redo(),true);assert.equal(tableRun(s.store.doc.body,first).cols,4);
+ assert.equal(await s.save(),'saved');
+ const reopened=await openProtectedType(f.channel);assert.deepEqual(reopened.store.doc.body,s.store.doc.body);
+});
+test('malformed cell runs refuse without silent repair',()=>{
+ const d=blankText('doc-1'),first=insertProtectedTable(d,null,2,2);
+ const variants=[structuredClone(d),structuredClone(d),structuredClone(d),structuredClone(d),structuredClone(d)];
+ variants[0].body.pop();
+ variants[1].body[2].cell!.cols=3;
+ variants[2].body[4].cell!.head=true;
+ variants[3].body.splice(2,0,{id:'intruder',kind:'para',text:''});
+ variants[4].body[1].cell!.table=first;
+ for(const bad of variants)assert.throws(()=>decodeText(JSON.stringify(bad)));
+ assert.throws(()=>splitProtectedBlock(d.body[1],0,0,'new'));
+ assert.throws(()=>joinProtectedBlocks(d.body[0],d.body[1]));
 });
