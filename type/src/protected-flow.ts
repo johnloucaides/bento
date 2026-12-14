@@ -40,6 +40,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   shell.append(paper,overlay);
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
+  let composing=false;
   const locked=()=>closed||store.readOnly||session.status()==='conflict'||session.status()==='denied';
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
@@ -82,7 +83,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     return {id:node.dataset.id!,from:offset(r.startContainer,r.startOffset),to:offset(r.endContainer,r.endOffset)};
   }
   function selectionChanged(){
-    if(closed)return;for(const [id,node] of nodes){const p=selection(node);if(p){active=p;styles.value=store.doc.body.find(b=>b.id===id)?.kind??'para';return;}}
+    if(closed)return;const sel=document.getSelection();const anchor=sel?.anchorNode;
+    const owner=anchor&&(anchor.nodeType===1?anchor as Element:anchor.parentElement)?.closest<HTMLElement>('[data-id]');
+    if(owner&&paper.contains(owner)){const p=selection(owner);if(p){active=p;styles.value=store.doc.body.find(b=>b.id===p.id)?.kind??'para';return;}active=null;}
+    else if(document.activeElement===title)active=null;
   }
   document.addEventListener('selectionchange',selectionChanged);
   function restore(p:Position){
@@ -106,7 +110,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     // Never admit arbitrary DOM markup. Unsupported composition/clipboard/
     // drop operations are refused; noncancelable mutations are reconciled.
     if(e.cancelable)e.preventDefault();
-    if(locked()||!e.cancelable||e.isComposing)return;
+    if(locked()||!e.cancelable||e.isComposing||composing)return;
     const p=selection(node);if(!p)return;
     const b=store.doc.body.find(x=>x.id===p.id);if(!b)return;
     let {from,to}=p;
@@ -139,19 +143,21 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     for(const b of store.doc.body){
       const node=make(tags[b.kind]);node.dataset.id=b.id;node.dataset.kind=b.kind;node.setAttribute('role','textbox');node.setAttribute('aria-multiline','true');node.setAttribute('aria-label',b.kind+' text');
       node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
-      if(b.kind==='ul'||b.kind==='ol')node.style.marginLeft='1.5em';
+      if(b.kind==='ul'||b.kind==='ol'){node.style.marginLeft='1.5em';node.style.display='list-item';node.style.listStyleType=b.kind==='ul'?'disc':'decimal';}
       if(b.kind==='quote')node.style.borderLeft='3px solid #888';
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
       node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);});
-      for(const event of ['paste','drop','dragover','cut','compositionstart'])node.addEventListener(event,e=>e.preventDefault());
+      for(const event of ['paste','drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
+      node.addEventListener('compositionstart',()=>{composing=true;});
+      node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
       node.addEventListener('blur',()=>store.breakRun());
       node.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(!locked()&&(e.shiftKey?store.redo():store.undo()))render();}});
       nodes.set(b.id,node);paper.append(node);
     }
     refresh();schedule();
   }
-  title.oninput=()=>{if(!locked())apply(()=>store.change(d=>{d.title=title.value;}));};
+  title.oninput=()=>{if(locked())return;try{store.change(d=>{d.title=title.value;});refresh();}catch{title.value=store.doc.title;status.textContent='Title edit refused';}};
   styles.onchange=()=>{const p=active;if(!p||locked()||!Object.hasOwn(tags,styles.value))return;const kind=styles.value as Style;apply(()=>store.changeBlock(p.id,b=>({...b,kind})),p);};
   render();
   return session;
