@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // First narrow bento/type workspace client; never boot the standalone editor.
 // The host must independently validate the same profile and scope every request.
-import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/protected-document';
+import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/protected-document.ts';
 
 const kinds = ['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol'] as const;
 type Kind = typeof kinds[number];
@@ -92,7 +92,7 @@ export async function mountProtectedType(root: HTMLElement, channel: WorkspaceCh
   };
   const mutate = (fn: (d: TextDoc) => void) => {
     if (closed || store.readOnly || session.status() === 'conflict') return;
-    try { store.change(fn); refresh(); } catch { status.textContent = 'Edit refused: document limit or profile'; render(); }
+    try { store.change(fn); refresh(); } catch { render(); status.textContent = 'Edit refused: document limit or profile'; }
   };
   const render = () => {
     title.value = store.doc.title; body.replaceChildren();
