@@ -2,7 +2,7 @@
 // If the installed Node requires extension resolution, use the project's TS runner.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blankText, decodeText, openProtectedType } from '../type/src/protected-type.ts';
+import { blankText, decodeText, openProtectedType, editBlockText, formatBlock } from '../type/src/protected-type.ts';
 import type { WorkspaceChannel } from '../slides/src/protected-document.ts';
 const head = '1'.repeat(32), next = '2'.repeat(32);
 function fixture(mode: 'view' | 'edit' = 'edit') {
@@ -47,4 +47,31 @@ test('identity change refuses atomically', async () => {
   const f = fixture(), s = await openProtectedType(f.channel);
   assert.throws(() => s.store.change(d => { d.docId = 'other'; }));
   assert.equal(s.store.doc.docId,'doc-1'); assert.equal(s.status(),'saved');
+});
+
+test('rich text uses Bento marks, scoped undo and broker revisions',async()=>{
+  const f=fixture(),s=await openProtectedType(f.channel);
+  const id=s.store.doc.body[0].id;
+  s.store.changeBlock(id,b=>editBlockText(b,'alpha beta'));
+  s.store.changeBlock(id,b=>formatBlock(b,0,5,'b'));
+  s.store.changeBlock(id,b=>editBlockText(b,'X alpha beta'));
+  assert.deepEqual(s.store.doc.body[0].marks,[{t:'b',from:0,to:7}]);
+  assert.equal(s.store.undo(),true);
+  assert.equal(s.store.doc.body[0].text,'alpha beta');
+  assert.deepEqual(s.store.doc.body[0].marks,[{t:'b',from:0,to:5}]);
+  assert.equal(s.store.redo(),true);
+  assert.equal(await s.save(),'saved');
+  const reopened=await openProtectedType(f.channel);
+  assert.deepEqual(reopened.store.doc.body[0].marks,s.store.doc.body[0].marks);
+});
+test('coalesced typing, read-only undo and refusal of unsafe formatting',async()=>{
+  const f=fixture(),s=await openProtectedType(f.channel),id=s.store.doc.body[0].id;
+  s.store.changeBlock(id,b=>editBlockText(b,'a'),'type');
+  s.store.changeBlock(id,b=>editBlockText(b,'ab'),'type');
+  s.store.breakRun();assert.equal(s.store.undo(),true);assert.equal(s.store.doc.body[0].text,'');
+  assert.equal(s.store.redo(),true);assert.equal(s.store.doc.body[0].text,'ab');
+  const before=s.store.revision;
+  assert.throws(()=>s.store.changeBlock(id,b=>({...b,marks:[{t:'link',href:'https://example.org',from:0,to:1}]})));
+  assert.equal(s.store.revision,before);
+  s.store.readOnly=true;assert.equal(s.store.undo(),false);assert.equal(s.store.redo(),false);
 });
