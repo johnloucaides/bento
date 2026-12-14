@@ -79,18 +79,3 @@ func(s *revisionStore) createComment(ctx context.Context,q CommentRequest,permit
  return CommentReceipt{Revision:rev,Operation:q.Operation},nil
 }
 
-// Trusted supervisor entry only. No renderer RPC in this slice. Workspace
-// selection is host-owned; the registry remains owner-only in this preview.
-func(h publishedHost) createComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
- var empty CommentReceipt
- permit:=func()bool{return h.allowed(workspace,"review")&&h.allowed(workspace,"write")}
- if !permit(){return empty,errPermission}
- r,e:=h.lookup(ctx,workspace);if e!=nil{return empty,e}
- s,e:=h.store(r);if e!=nil{return empty,e}
- if _,e=boundHead(ctx,s,r);e!=nil{return empty,e}
- return s.createComment(ctx,q,permit)
-}
-func(s *PublishedSession) CreateComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
- if s==nil{return CommentReceipt{},errPermission}
- return s.host.createComment(ctx,workspace,q)
-}
