@@ -9,7 +9,7 @@ const out=resolve(process.argv[2]);if(existsSync(out))throw Error('output must n
 mkdirSync(out)
 try{
  const sources=['protected-fixture-bootstrap','protected-chromium-port','protected-graphical-scope','protected-stream-channel','protected-document'].map(x=>'slides/src/'+x+'.ts')
- execFileSync(join(root,'slides/node_modules/.bin/tsc'),['--strict','--noUnusedLocals','--noUnusedParameters','--target','ES2022','--module','ESNext','--moduleResolution','bundler','--rootDir','.','--outDir',out,...sources,'type/src/protected-review-channel.ts'],{cwd:root,stdio:'inherit'})
+ execFileSync(join(root,'slides/node_modules/.bin/tsc'),['--strict','--noUnusedLocals','--noUnusedParameters','--target','ES2022','--module','ESNext','--moduleResolution','bundler','--rewriteRelativeImportExtensions','--rootDir','.','--outDir',out,...sources,'type/src/protected-review-channel.ts','type/src/protected-type.ts'],{cwd:root,stdio:'inherit'})
  copyFileSync(join(here,'document-transport-smoke.js'),join(out,'transport.js'))
  writeFileSync(join(out,'transport.html'),'<!doctype html><html><head><meta charset="utf-8"><title>Synthetic document transport</title></head><body><output id="result">RUNNING</output><script type="module" src="transport.js"></script></body></html>\n')
  writeFileSync(join(out,'manifest.json'),JSON.stringify({manifest_version:3,name:'Bento synthetic document transport qualification',version:'0.0.1',permissions:['nativeMessaging'],content_security_policy:{extension_pages:"default-src 'none'; script-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"}})+'\n')
