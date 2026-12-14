@@ -5,14 +5,37 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
 )
+
+// Go's JSON decoder replaces unpaired escaped surrogates with U+FFFD.
+// Refuse that lossy normalization before decoding any protected text object.
+func validScalarJSON(data []byte) bool {
+ if !utf8.Valid(data){return false}
+ for i:=0;i<len(data);i++{
+  if data[i]!='\\'{continue}
+  i++;if i>=len(data){return false};if data[i]!='u'{continue}
+  if i+4>=len(data){return false}
+  n,e:=strconv.ParseUint(string(data[i+1:i+5]),16,16);if e!=nil{return false};i+=4
+  if n>=0xdc00&&n<=0xdfff{return false}
+  if n>=0xd800&&n<=0xdbff{
+   if i+6>=len(data)||data[i+1]!='\\'||data[i+2]!='u'{return false}
+   low,e:=strconv.ParseUint(string(data[i+3:i+7]),16,16);if e!=nil||low<0xdc00||low>0xdfff{return false};i+=6
+  }
+ }
+ return true
+}
+func textBoundary(units []uint16,n int)bool{
+ return n>=0&&n<=len(units)&&(n==0||n==len(units)||units[n]<0xdc00||units[n]>0xdfff)
+}
 
 // Exact, case-sensitive objects, including nested objects: no duplicate keys
 // or unknown fields. The renderer profile is deliberately a small subset of
 // Bento Type, not a general import or sanitization mechanism.
 func textObject(data []byte, allowed ...string) (map[string]json.RawMessage, bool) {
+	if !validScalarJSON(data) { return nil,false }
 	d := json.NewDecoder(bytes.NewReader(data))
 	t, e := d.Token()
 	if e != nil || t != json.Delim('{') { return nil, false }
@@ -81,13 +104,13 @@ func textProfile(data []byte) (string, bool, error) {
 		if raw:=b["marks"];raw!=nil {
 			var marks []json.RawMessage
 			if json.Unmarshal(raw,&marks)!=nil||len(marks)==0||len(marks)>256{return bad()}
-			length:=len(utf16.Encode([]rune(text)))
+			units:=utf16.Encode([]rune(text))
 			for _,raw:=range marks {
 				m,ok:=textObject(raw,"t","from","to");if !ok{return bad()}
 				kind,ok:=textString(m["t"],4);if !ok{return bad()}
 				switch kind{case "b","i","u","s","code":default:return bad()}
 				var from,to int
-				if len(m["from"])==0||len(m["to"])==0||bytes.Equal(m["from"],[]byte("null"))||bytes.Equal(m["to"],[]byte("null"))||json.Unmarshal(m["from"],&from)!=nil||json.Unmarshal(m["to"],&to)!=nil||from<0||from>=to||to>length{return bad()}
+				if len(m["from"])==0||len(m["to"])==0||bytes.Equal(m["from"],[]byte("null"))||bytes.Equal(m["to"],[]byte("null"))||json.Unmarshal(m["from"],&from)!=nil||json.Unmarshal(m["to"],&to)!=nil||from>=to||!textBoundary(units,from)||!textBoundary(units,to){return bad()}
 			}
 		}
 	}
