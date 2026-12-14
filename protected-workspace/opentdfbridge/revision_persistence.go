@@ -47,6 +47,7 @@ type revisionEnvelope struct {
  Version int
  Workspace, ID, Parent, Operation, Subject string
  Data []byte
+ Review *reviewEvent `json:"Review,omitempty"`
 }
 
 func revisionID(s string) bool {
@@ -98,10 +99,15 @@ func (s *revisionStore) head(ctx context.Context)(string,error){if e:=s.authoriz
 func (s *revisionStore) commit(ctx context.Context,base,op string,data []byte)(string,error){
  if e:=s.authorized(ctx,true);e!=nil{return "",e};if (base!=""&&!revisionID(base))||!revisionID(op)||len(data)==0||len(data)>revisionLimit{return "",errRevision};data=bytes.Clone(data);defer clear(data)
  unlock,e:=s.lock(ctx);if e!=nil{return "",e};defer unlock();x,e:=s.index();if e!=nil{return "",e}
- for _,m:=range x.Revisions{if m.Operation==op{r,e:=s.load(ctx,m);if e!=nil{return "",e};defer clear(r.Data);if r.Subject!=s.subject||m.Parent!=base||!bytes.Equal(r.Data,data){return "",errConflict};if e=s.authorized(ctx,true);e!=nil{return "",e};if e=syncDirectory(s.dir);e!=nil{return "",e};return m.ID,nil}}
- if x.Head!=base||len(x.Revisions)>=maxRevisions{return "",errConflict};id,e:=newRevisionID();if e!=nil{return "",e};m:=revisionMeta{id,base,op};raw,e:=encodeRevision(revisionEnvelope{1,s.workspace,id,base,op,s.subject,data});if e!=nil{return "",e};defer clear(raw)
+ for _,m:=range x.Revisions{if m.Operation==op{r,e:=s.load(ctx,m);if e!=nil{return "",e};defer clear(r.Data);if r.Review!=nil||r.Subject!=s.subject||m.Parent!=base||!bytes.Equal(r.Data,data){return "",errConflict};if e=s.authorized(ctx,true);e!=nil{return "",e};if e=syncDirectory(s.dir);e!=nil{return "",e};return m.ID,nil}}
+ return s.publishRevisionLocked(ctx,x,base,op,data,nil,func()bool{return true})
+}
+// Shared publication under the already-held revision lock. The additional
+// policy is checked before sealing and at the publication boundaries.
+func(s *revisionStore) publishRevisionLocked(ctx context.Context,x revisionIndex,base,op string,data []byte,review *reviewEvent,permit func()bool)(string,error){
+ if !permit(){return "",errPermission};if e:=s.authorized(ctx,true);e!=nil{return "",e}
+ if x.Head!=base||len(x.Revisions)>=maxRevisions{return "",errConflict};id,e:=newRevisionID();if e!=nil{return "",e};m:=revisionMeta{id,base,op};raw,e:=encodeRevision(revisionEnvelope{Version:1,Workspace:s.workspace,ID:id,Parent:base,Operation:op,Subject:s.subject,Data:data,Review:review});if e!=nil{return "",e};defer clear(raw)
  sealed,e:=s.cipher.Seal(ctx,raw);if e!=nil||len(sealed)==0||len(sealed)>ciphertextLimit{return "",errRevision}
- // Independently open before writing: require the same authenticated payload.
- check,e:=s.cipher.Open(ctx,sealed);if e!=nil{return "",errRevision};equal:=bytes.Equal(check,raw);clear(check);if !equal{return "",errRevision};if e=s.authorized(ctx,true);e!=nil{return "",e}
- if e=publish(s.dir,id+".tdf",sealed);e!=nil{return "",e};x.Head=id;x.Revisions=append(x.Revisions,m);index,e:=json.Marshal(x);if e!=nil||len(index)>indexLimit{return "",errRevision};if e=s.authorized(ctx,true);e!=nil{return "",e};if e=publish(s.dir,"index.json",index);e!=nil{return "",e};return id,nil
+ check,e:=s.cipher.Open(ctx,sealed);if e!=nil{return "",errRevision};equal:=bytes.Equal(check,raw);clear(check);if !equal{return "",errRevision};if e=s.authorized(ctx,true);e!=nil{return "",e};if !permit(){return "",errPermission}
+ if e=publish(s.dir,id+".tdf",sealed);e!=nil{return "",e};x.Head=id;x.Revisions=append(x.Revisions,m);index,e:=json.Marshal(x);if e!=nil||len(index)>indexLimit{return "",errRevision};if e=s.authorized(ctx,true);e!=nil{return "",e};if !permit(){return "",errPermission};if e=publish(s.dir,"index.json",index);e!=nil{return "",e};if !permit(){return "",errPermission};return id,nil
 }
