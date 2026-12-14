@@ -26,7 +26,7 @@ type CreationReceipt struct {
 }
 type creationRecord struct {
  Version int
- Subject, Workspace, Operation, Kind, Created, Revision, DocumentID string
+ Subject, Workspace, Operation, Kind, Created, Revision, DocumentID, Format string
 }
 type creationService struct {
  root, registry, subject string
@@ -81,14 +81,14 @@ func (s creationService) complete(ctx context.Context,op string,input []byte)(Cr
  r,e:=s.record(op);if e!=nil||r.Subject!=s.subject{return empty,errPermission};if !s.valid(){return empty,errPermission}
  var data []byte
  if r.Kind=="blank"||r.Kind=="blank-type"{if len(input)!=0{return empty,errCreation};data=blankCreation(r)}else{if len(input)==0||len(input)>revisionLimit{return empty,errCreation};data=bytes.Clone(input)};defer clear(data)
- id,e:=importIdentity(data);if e!=nil{return empty,e};if r.Revision!=""&&r.DocumentID!=id{return empty,errConflict}
+ id,e:=importIdentity(data);if e!=nil{return empty,e};if r.Revision!=""&&(r.DocumentID!=id||(r.Format!=""&&r.Format!=documentFormat(data))){return empty,errConflict}
  if !privateDirectory(filepath.Join(s.root,r.Workspace)){return empty,errCreation}
  allow:=func(bool)bool{return s.valid()}
  store,e:=openRevisionPersistence(s.root,r.Workspace,s.subject,s.cipher,allow);if e!=nil{return empty,e}
  rev,e:=store.commit(ctx,"",op,data);if e!=nil{return empty,e}
  if !s.valid(){return empty,errPermission};if e=ctx.Err();e!=nil{return empty,e}
  if r.Revision!=""&&r.Revision!=rev{return empty,errConflict}
- if r.Revision==""{r.Revision=rev;r.DocumentID=id;b,e:=json.Marshal(r);if e!=nil{return empty,errCreation};if e=publish(dir,"creation.json",b);e!=nil{return empty,e}}
+ if r.Revision==""{r.Revision=rev;r.DocumentID=id;r.Format=documentFormat(data);b,e:=json.Marshal(r);if e!=nil{return empty,errCreation};if e=publish(dir,"creation.json",b);e!=nil{return empty,e}}
  if e=syncDirectory(dir);e!=nil{return empty,e};if !s.valid(){return empty,errPermission}
  return CreationReceipt{r.Workspace,op,rev,id},nil
 }
