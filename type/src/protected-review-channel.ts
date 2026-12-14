@@ -35,7 +35,7 @@ export function decodeReviewSnapshot(raw:unknown,revision:string):Thread[]{
  for(const t of raw.Threads){
   if(!record(t)||!id(t.ID)||seen.has(t.ID)||!id(t.AnchorRevision)||!string(t.BlockID,128)||!Number.isInteger(t.From)||!Number.isInteger(t.To)||Number(t.From)<0||Number(t.To)<=Number(t.From)||Number(t.To)>100000||!Array.isArray(t.Messages)||!t.Messages.length)throw Error('invalid review thread');
   const a=t.Current;
-  if(!record(a)||!['mapped','changed','deleted'].includes(String(a.Status))||!string(a.BlockID,128)||!Number.isInteger(a.From)||!Number.isInteger(a.To))throw Error('invalid anchor projection');
+  if(!record(a)||(a.Status!=='mapped'&&a.Status!=='changed'&&a.Status!=='deleted')||!string(a.BlockID,128)||!Number.isInteger(a.From)||!Number.isInteger(a.To))throw Error('invalid anchor projection');
   if(a.Status==='mapped'){
    if(a.BlockID!==t.BlockID||Number(a.From)<0||Number(a.To)<=Number(a.From)||Number(a.To)>100000)throw Error('invalid mapped anchor');
   }else if(a.BlockID!==''||a.From!==0||a.To!==0)throw Error('unmapped anchor carries coordinates');
