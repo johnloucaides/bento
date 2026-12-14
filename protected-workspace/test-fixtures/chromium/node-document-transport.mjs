@@ -25,7 +25,7 @@ try{
  await import(pathToFileURL(join(resolve(build),'transport.js')).href);
  while(!out.dataset.state&&!failure)await new Promise(r=>setTimeout(r,20));
  console.log(out.textContent);console.log('Read chunks:',chunksRead,'Write chunks:',chunksWritten);
- if(failure)throw failure;assert.equal(out.dataset.state,'PASS');assert.equal(out.textContent.split('\n').length,15);
+ if(failure)throw failure;assert.equal(out.dataset.state,'PASS');assert.equal(out.textContent.split('\n').length,18);
  const ended=await exit;assert.equal(ended.code,0);assert.equal(ended.signal,null);assert(chunksRead>=3&&chunksWritten>=4);
  console.log('NODE_NATIVE_TRANSPORT_PASS');
 }finally{clearTimeout(timeout);if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');delete globalThis.chrome;delete globalThis.document;}
