@@ -32,8 +32,10 @@ func TestPublishedTextWorkflow(t *testing.T) {
  op,e:=s.reserve(ctx,"blank-type");if e!=nil{t.Fatal(e)}
  r,e:=s.complete(ctx,op,nil);if e!=nil{t.Fatal(e)}
  if retry,e:=s.complete(ctx,op,nil);e!=nil||retry!=r{t.Fatal(retry,e)}
- h:=publishedHost{s,allowPublished,nil}
- p,e:=h.List(ctx,"",nil,50);if e!=nil||len(p.Entries)!=1||p.Entries[0].ID!=r.Workspace{t.Fatal(p,e)}
+ var launch PublishedLaunch
+ h:=publishedHost{s,allowPublished,func(_ context.Context,p PublishedLaunch)error{launch=p;return nil}}
+ p,e:=h.List(ctx,"",nil,50);if e!=nil||len(p.Entries)!=1||p.Entries[0].Format!="bento/type"||p.Entries[0].ID!=r.Workspace{t.Fatal(p,e)}
+ if ack,e:=h.Launch(ctx,r.Workspace,r.Revision,"edit");e!=nil||ack!="accepted"||launch.Format!="bento/type"||launch.DocumentID!=r.DocumentID{t.Fatal(ack,launch,e)}
  editor,closeEditor:=openPublishedPipe(t,func(c net.Conn)error{return h.editor(ctx,r.Workspace,r.Revision,"edit",c)})
  o:=rpcPublished(t,editor,"open",map[string]any{});if o.Error!=""{t.Fatal(o)}
  raw:=o.Result.(map[string]any)["json"].(string)
