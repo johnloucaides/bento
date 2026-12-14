@@ -5,7 +5,7 @@ import type { TypeDoc } from './model.ts';
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, type TextBlock } from './protected-type.ts';
 
-const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'p',ol:'p'} as const;
+const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
 type Style = keyof typeof tags;
 type Position = { id:string; from:number; to:number };
@@ -96,7 +96,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       while((n=walker.nextNode())){const len=n.textContent?.length??0;if(offset<=len)return [n,offset];offset-=len;}
       return [node,node.childNodes.length?0:node.childNodes.length];
     };
-    const [a,from]=locate(p.from),[z,to]=locate(p.to);const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
+    const len=node.textContent?.length??0;
+    const [a,from]=locate(Math.min(p.from,len)),[z,to]=locate(Math.min(p.to,len));const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
     const s=document.getSelection();s?.removeAllRanges();s?.addRange(r);active=p;
   }
   function apply(fn:()=>unknown,p?:Position,only?:string){
@@ -140,20 +141,24 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   function render(){
     active=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    let list:HTMLUListElement|HTMLOListElement|null=null;
     for(const b of store.doc.body){
+      if(b.kind==='ul'||b.kind==='ol'){
+        if(!list||list.tagName.toLowerCase()!==b.kind){list=make(b.kind);list.style.cssText='margin:0;padding-left:1.5em;';paper.append(list);}
+      }else list=null;
       const node=make(tags[b.kind]);node.dataset.id=b.id;node.dataset.kind=b.kind;node.setAttribute('role','textbox');node.setAttribute('aria-multiline','true');node.setAttribute('aria-label',b.kind+' text');
       node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
-      if(b.kind==='ul'||b.kind==='ol'){node.style.marginLeft='1.5em';node.style.display='list-item';node.style.listStyleType=b.kind==='ul'?'disc':'decimal';}
+      if(b.kind==='ul'||b.kind==='ol')node.style.display='list-item';
       if(b.kind==='quote')node.style.borderLeft='3px solid #888';
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
-      node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);});
+      node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);schedule();});
       for(const event of ['paste','drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
       node.addEventListener('compositionstart',()=>{composing=true;});
       node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
-      node.addEventListener('blur',()=>store.breakRun());
+      node.addEventListener('blur',()=>{store.breakRun();composing=false;});
       node.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(!locked()&&(e.shiftKey?store.redo():store.undo()))render();}});
-      nodes.set(b.id,node);paper.append(node);
+      nodes.set(b.id,node);(list??paper).append(node);
     }
     refresh();schedule();
   }
