@@ -40,7 +40,9 @@ type Deck={slides:{id:string;notes:string;background:string;elements:CanvasEleme
 export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideControls){
  const [title,position,previous,next,canvas,notes,save,close,status]=Array.from(root.children) as HTMLElement[];
  if(!status||!canvas)return;
- const top=make('header','office-editor-top');top.append(title,save,close,status);
+ const top=make('header','office-editor-top');
+ const undo=make('button'),redo=make('button');undo.type=redo.type='button';setIcon(undo,'undo','Undo presentation',true);setIcon(redo,'redo','Redo presentation',true);
+ undo.onclick=()=>{if(!undo.disabled)slides.history('undo');};redo.onclick=()=>{if(!redo.disabled)slides.history('redo');};top.append(title,undo,redo,save,close,status);
  const left=make('aside','office-slide-list');left.setAttribute('aria-label','Slides');
  const nav=make('div','office-slide-nav');nav.append(previous,position,next);
  const management=make('div','office-choice-tools');management.style.flexWrap='wrap';management.setAttribute('role','group');management.setAttribute('aria-label','Slide management');
@@ -64,6 +66,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
  iconLabel(left.querySelector('h2')!,'panelLeft','Slides');iconLabel(props.querySelector('h2')!,'panelRight','Properties');iconLabel(notes,'notes','Speaker notes');
  let selected=0,signature='',pending=false;const thumbKeys=new WeakMap<HTMLButtonElement,string>();
  function draw(){pending=false;if(!root.contains(thumbs))return;const d=doc();selected=slides.index();
+  undo.disabled=!slides.canHistory('undo');redo.disabled=!slides.canHistory('redo');
   const writable=slides.writable();if(armed!==d.slides[selected]?.id||!writable)armed='';confirm.hidden=!armed;
   for(const {action,b} of buttons)b.disabled=!writable||((action==='add'||action==='duplicate')&&d.slides.length>=50)||(action==='delete'&&d.slides.length<=1)||(action==='up'&&selected===0)||(action==='down'&&selected===d.slides.length-1);
   // Only the active thumbnail is re-rendered on an edit; unchanged thumbnails retain nodes.
