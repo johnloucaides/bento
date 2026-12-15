@@ -27,7 +27,8 @@ export function decodeSampleDeck(json:string):SampleDeck {
   if(!object(s)||!keys(s,['id','notes','background','elements'])||!unique(s.id)||!text(s.notes,100000)||!hex(s.background)||!Array.isArray(s.elements)||s.elements.length>100)throw Error('unsupported sample slide');
   for(const e of s.elements){
    if(!object(e)||!unique(e.id)||!geom(e.x)||!geom(e.y)||!geom(e.w)||!geom(e.h)||e.w<=0||e.h<=0)throw Error('invalid sample geometry');
-   const base=['id','type','x','y','w','h'];
+   const base=['id','type','x','y','w','h','rotation'];
+   if(Object.hasOwn(e,'rotation')&&(!geom(e.rotation)||Math.abs(e.rotation)>360))throw Error('invalid sample rotation');
    if(e.type==='text'){if(!keys(e,[...base,'html','fontSize','color'])||plainText(e.html)===null||!geom(e.fontSize)||e.fontSize<8||e.fontSize>96||!hex(e.color))throw Error('unsupported sample text');}
    else if(e.type==='shape'){if(!keys(e,[...base,'shape','fill'])||e.shape!=='rect'||!hex(e.fill))throw Error('unsupported sample shape');}
    else throw Error('unsupported sample element');
@@ -165,7 +166,7 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
    if(format==='bento/type'){await mountProtectedFlow(root,channel);arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
-    const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape}),changeSampleSlides);
+    const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape,objectId:fresh}),changeSampleSlides);
     arrangePresentation(root,()=>session.store.doc,editor.slides);
    }
   }catch{await channel?.close();message='Editor could not open.';root.replaceChildren();}
