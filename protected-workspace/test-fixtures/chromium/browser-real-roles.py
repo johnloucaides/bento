@@ -94,6 +94,23 @@ with sync_playwright() as p:
                     page.get_by_text("Accepted", exact=True).wait_for()
                     page.get_by_role("button", name="Insert table", exact=True).click()
                     assert body.locator("table td, table th").count() == 9
+                    # Format one continuous selection spanning a paragraph and
+                    # the table, without altering any cell identity or text.
+                    cell = body.locator("table td, table th").first
+                    cell.click()
+                    page.keyboard.type("Cell")
+                    expect(cell).to_have_text("Cell")
+                    page.get_by_role("button", name="Select all document text", exact=True).click()
+                    page.get_by_role("button", name="Bold", exact=True).click()
+                    expect(paragraph.locator("strong")).to_have_text("alpha gamma")
+                    expect(cell.locator("strong")).to_have_text("Cell")
+                    page.get_by_role("button", name="Undo", exact=True).click()
+                    assert paragraph.locator("strong").count() == 0
+                    assert cell.locator("strong").count() == 0
+                    page.get_by_role("button", name="Redo", exact=True).click()
+                    expect(paragraph.locator("strong")).to_have_text("alpha gamma")
+                    expect(cell.locator("strong")).to_have_text("Cell")
+                    assert body.locator("table td, table th").count() == 9
                     page.get_by_role("button", name="Save revision", exact=True).click()
                     page.wait_for_function("Number(document.querySelector('#fixture-status').dataset.commitCount)===2")
                     expect(page.get_by_role("button", name="Refresh comments", exact=True)).to_be_enabled()
