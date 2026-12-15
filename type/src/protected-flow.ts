@@ -169,6 +169,78 @@ export function measureSampleLayout(host:HTMLElement,body:readonly TextBlock[],n
   }
   return logicalPages(units,height,complete);
 }
+function styleTextBlock(node:HTMLElement,b:TextBlock){
+      node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
+      if(b.kind==='cell')node.style.cssText='border:1px solid #999;padding:6px;vertical-align:top;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;';
+      if(b.kind==='ul'||b.kind==='ol')node.style.display='list-item';
+      // Explicit document styles prevent shell headings and reset CSS from
+      // overriding the author-visible hierarchy in either workspace.
+      if(b.kind==='h1')node.style.cssText+=';font-size:2em;font-weight:700;line-height:1.2;';
+      if(b.kind==='h2')node.style.cssText+=';font-size:1.5em;font-weight:700;line-height:1.25;';
+      if(b.kind==='h3')node.style.cssText+=';font-size:1.2em;font-weight:700;line-height:1.3;';
+      if(b.kind==='quote')node.style.cssText+=';border-left:3px solid #888;padding-left:1em;font-style:italic;';
+      if(b.align!==undefined)node.style.textAlign=b.align;
+      if(b.lh!==undefined)node.style.lineHeight=String(b.lh);
+      if(b.sb!==undefined)node.style.marginTop=b.sb+'px';
+      if(b.sa!==undefined)node.style.marginBottom=b.sa+'px';
+}
+// Separate, conservative page preview. Whole paragraphs/list items and table
+// rows are the units; this is not the continuous editor's line-based layout.
+export type PreviewUnit={ids:string[];height:number;table?:string;header?:boolean};
+export type PreviewSheet={units:PreviewUnit[];height:number;overflow:boolean};
+export function planPreviewSheets(units:readonly PreviewUnit[],height:number):PreviewSheet[]{
+  if(!Number.isFinite(height)||height<=0||units.length>1000)throw Error('invalid preview bounds');
+  const sheets:PreviewSheet[]=[];const headers=new Map<string,PreviewUnit>();let sheet:PreviewSheet={units:[],height:0,overflow:false};
+  const add=(u:PreviewUnit)=>{sheet.units.push(u);sheet.height+=u.height;sheet.overflow=sheet.height>height+0.5;};
+  const finish=()=>{if(sheet.units.length)sheets.push(sheet);sheet={units:[],height:0,overflow:false};};
+  for(let i=0;i<units.length;i++){
+    const u=units[i];if(!u.ids.length||!Number.isFinite(u.height)||u.height<0)throw Error('invalid preview unit');
+    if(u.header&&u.table)headers.set(u.table,u);
+    const next=units[i+1],pair=u.header&&next?.table===u.table&&next&&u.height+next.height<=height?next.height:0;
+    if(sheet.units.length&&(sheet.overflow||sheet.height+u.height+pair>height+0.5)){
+      finish();const header=u.table&&!u.header?headers.get(u.table):undefined;if(header)add(header);
+    }
+    add(u);
+  }
+  finish();return sheets.length?sheets:[{units:[],height:0,overflow:false}];
+}
+export function measurePreviewUnits(host:HTMLElement,body:readonly TextBlock[],nodes:ReadonlyMap<string,HTMLElement>):PreviewUnit[]{
+  const units:PreviewUnit[]=[],bounds:{top:number;bottom:number}[]=[];
+  for(let i=0;i<body.length;i++){
+    const b=body[i],node=nodes.get(b.id);if(!node||!host.contains(node))throw Error('missing preview block');
+    const count=b.kind==='cell'?b.cell!.cols:1,el=b.kind==='cell'?node.parentElement:node;
+    if(!el||!host.contains(el)||(b.kind==='cell'&&el.localName!=='tr'))throw Error('missing preview row');
+    const {top,bottom}=el.getBoundingClientRect();if(!Number.isFinite(top)||!Number.isFinite(bottom)||bottom<top)throw Error('invalid preview geometry');
+    const blocks=body.slice(i,i+count);if(blocks.length!==count||blocks.some(x=>!nodes.has(x.id)))throw Error('incomplete preview unit');
+    units.push({ids:blocks.map(x=>x.id),height:bottom-top,...(b.kind==='cell'?{table:b.cell!.table,header:b.cell!.head===true}:{})});bounds.push({top,bottom});i+=count-1;
+  }
+  // Account for spacing between units. No content is discarded on overflow.
+  for(let i=0;i+1<units.length;i++)units[i].height+=Math.max(0,bounds[i+1].top-bounds[i].bottom);
+  return units;
+}
+export function renderPreviewSheet(root:HTMLElement,doc:TextDoc,sheet:PreviewSheet,n:number,count:number){
+  const p=doc.page,f=pageFurniture(p,n,count),page=make('article');page.setAttribute('aria-label','Page preview sheet');
+  page.style.cssText='box-sizing:border-box;display:flex;flex-direction:column;width:'+p.width+'px;min-height:'+p.height+'px;padding:0 '+p.marginX+'px;background:#fff;color:#181818;font:16px/1.5 serif;overflow-wrap:anywhere;white-space:pre-wrap;margin:0 auto;';
+  const header=make('header',f.header),footer=make('footer',[f.footer,f.number].filter(Boolean).join(' · ')),content=make('section');
+  header.setAttribute('aria-label','Preview header');footer.setAttribute('aria-label','Preview footer');content.setAttribute('aria-label','Preview content');
+  header.style.cssText='box-sizing:border-box;min-height:'+p.marginTop+'px;display:flex;align-items:center;justify-content:center;font:12px/16px sans-serif;';
+  footer.style.cssText='box-sizing:border-box;min-height:'+p.marginBottom+'px;display:flex;align-items:center;justify-content:center;font:12px/16px sans-serif;';
+  content.style.cssText='flex:1;min-height:'+(p.height-p.marginTop-p.marginBottom)+'px;';
+  const byId=new Map(doc.body.map(b=>[b.id,b]));const ordinal=new Map<string,number>();let run=0;
+  for(const b of doc.body){run=b.kind==='ol'?run+1:0;if(run)ordinal.set(b.id,run);}
+  let list:HTMLElement|null=null,table:HTMLElement|null=null,tid='';
+  for(const unit of sheet.units){
+    const blocks=unit.ids.map(id=>{const b=byId.get(id);if(!b)throw Error('stale preview plan');return b;});
+    if(unit.table){
+      list=null;if(!table||tid!==unit.table){table=make('table');table.style.cssText='width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 0.7em;';content.append(table);tid=unit.table;}
+      const row=make('tr');for(const b of blocks){const cell=make(b.cell!.head?'th':'td');styleTextBlock(cell,b);paint(cell,b);row.append(cell);}table.append(row);
+    }else{
+      table=null;tid='';const b=blocks[0],node=make(tags[b.kind as Style]);styleTextBlock(node,b);paint(node,b);
+      if(b.kind==='ol'||b.kind==='ul'){if(!list||list.localName!==b.kind){list=make(b.kind);list.style.cssText='margin:0;padding-left:1.5em;';if(b.kind==='ol')list.setAttribute('start',String(ordinal.get(b.id)??1));content.append(list);}list.append(node);}else{list=null;content.append(node);}
+    }
+  }
+  page.append(header,content,footer);root.replaceChildren(page);return content;
+}
 export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean;samplePagination?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
@@ -191,6 +263,32 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   furniturePanel.append(make('h2','Header and footer preview'),make('p','Repeated furniture for the selected logical page. Continuous view, not print layout.'),previewPage,previewCount,make('h3','Header'),previewHeader,make('h3','Footer'),previewFooter,previewNumber);
   furniturePanel.hidden=true;
   let measuredPages=1,measurementComplete=true;
+  let previewOpen=false,previewSheets:PreviewSheet[]|null=null,previewIndex=0;
+  const previewToggle=make('button','Open page preview'),previewClose=make('button','Close page preview'),sheetBack=make('button','Previous preview sheet'),sheetNext=make('button','Next preview sheet');
+  for(const b of [previewToggle,previewClose,sheetBack,sheetNext])b.type='button';
+  const previewPanel=make('section'),sheetStage=make('div'),sheetInfo=make('p'),sheetBar=make('div');
+  previewPanel.setAttribute('aria-label','Read-only page preview');previewPanel.hidden=true;
+  sheetStage.style.cssText='overflow:auto;max-height:70vh;background:#dce2e8;padding:12px;';sheetInfo.setAttribute('aria-live','polite');
+  sheetBar.append(sheetBack,sheetNext,previewClose,sheetInfo);previewPanel.append(sheetBar,sheetStage);
+  function clearPreview(){previewOpen=false;previewSheets=null;previewPanel.hidden=true;sheetStage.replaceChildren();previewToggle.setAttribute('aria-expanded','false');}
+  function showPreview(){
+    if(!previewOpen||closed||!previewSheets)return;
+    previewIndex=Math.max(0,Math.min(previewSheets.length-1,previewIndex));const sheet=previewSheets[previewIndex];
+    const content=renderPreviewSheet(sheetStage,store.doc,sheet,previewIndex+1,previewSheets.length);
+    const p=store.doc.page,available=p.height-p.marginTop-p.marginBottom,actual=content.getBoundingClientRect?.().height;
+    sheetInfo.textContent='Preview sheet '+(previewIndex+1)+' / '+previewSheets.length+' · Whole-block preview; not print layout.'+(sheet.overflow||typeof actual==='number'&&actual>available+0.5?' · Oversized content: sheet expands, no clipping.':'');
+    sheetBack.disabled=previewIndex===0;sheetNext.disabled=previewIndex===previewSheets.length-1;
+  }
+  function rebuildPreview(){
+    if(!previewOpen||closed)return;
+    if(composing||session.status()==='denied'||session.status()==='closed'||session.status()==='conflict'){clearPreview();return;}
+    try{const p=store.doc.page;previewSheets=planPreviewSheets(measurePreviewUnits(paper,store.doc.body,nodes),p.height-p.marginTop-p.marginBottom);showPreview();}
+    catch{previewSheets=null;sheetStage.replaceChildren();sheetInfo.textContent='Page preview unavailable';sheetBack.disabled=sheetNext.disabled=true;}
+  }
+  if(options.samplePagination){
+    furniturePanel.append(previewToggle);previewToggle.setAttribute('aria-expanded','false');previewToggle.onclick=()=>{if(closed||composing||!layout||session.status()==='denied'||session.status()==='closed'||session.status()==='conflict')return;previewOpen=true;previewIndex=0;previewPanel.hidden=false;previewToggle.setAttribute('aria-expanded','true');rebuildPreview();previewPanel.scrollIntoView?.({block:'start'});};
+    previewClose.onclick=()=>{clearPreview();previewToggle.focus();};sheetBack.onclick=()=>{if(previewOpen&&previewSheets&&previewIndex>0){previewIndex--;showPreview();}};sheetNext.onclick=()=>{if(previewOpen&&previewSheets&&previewIndex+1<previewSheets.length){previewIndex++;showPreview();}};
+  }
   let layout:ReturnType<typeof logicalPages>|null=null;
   const pageBack=make('button','Previous page'),pageNext=make('button','Next page'),pageGo=make('button','Go to page'),layoutStatus=make('small');
   for(const b of [pageBack,pageNext,pageGo])b.type='button';
@@ -551,7 +649,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
-  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cellRange=null;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;clearPreview();cellRange=null;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -576,7 +674,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell,furniturePanel);
   if(options.samplePagination){main.style.maxHeight='70vh';main.style.minHeight='0';furniturePanel.style.position='sticky';furniturePanel.style.top='0';}
   if(channel.listReview&&channel.review)main.append(sidebar);
-  root.replaceChildren(bar,main);
+  root.replaceChildren(bar,main,...(options.samplePagination?[previewPanel]:[]));
   function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!cellRange&&!(options.imeComposition&&composing)&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
   function refreshReviewControls(){
     const ready=canReview();
@@ -672,7 +770,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   function schedule(){
     cancelAnimationFrame(raf);
-    if(options.samplePagination){layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=true;layoutStatus.textContent='Measuring layout…';}
+    if(options.samplePagination){layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Measuring layout…';if(previewOpen){previewSheets=null;sheetStage.replaceChildren();sheetBack.disabled=sheetNext.disabled=true;sheetInfo.textContent='Measuring preview…';}}
     raf=requestAnimationFrame(()=>{if(closed)return;try{
       const doc=store.doc;
       if(options.samplePagination){
@@ -683,6 +781,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       for(const line of overlay.querySelectorAll<HTMLElement>('.rule'))line.style.cssText+=';position:absolute;left:0;right:0;border-top:1px dashed #aaa;';
       for(const e of overlay.querySelectorAll<HTMLElement>('.tick,.num'))e.style.position='absolute';
       updateFurniturePreview();
+      previewToggle.disabled=!layout||composing;rebuildPreview();
       const p=doc.page,first=pageFurniture(p,1,measuredPages,measurementComplete),last=pageFurniture(p,measuredPages,measuredPages,measurementComplete);
       const marginText=(value:string,edge:'top'|'bottom',margin:number)=>{
         if(!value)return;const e=make('div',value);e.setAttribute('data-page-furniture',edge);
@@ -692,10 +791,11 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       marginText(first.header,'top',p.marginTop);
       if(measurementComplete)marginText([last.footer,last.number].filter(Boolean).join(' · '),'bottom',p.marginBottom);
       pages.textContent=measuredPages+(measurementComplete?'':' +')+' pages'+(measurementComplete?'':' (layout limit)');
-    }catch{overlay.replaceChildren();layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=true;layoutStatus.textContent='Pagination unavailable';furniturePanel.hidden=!options.samplePagination;pages.textContent='Pagination unavailable';}});
+    }catch{overlay.replaceChildren();layout=null;clearPreview();pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Pagination unavailable';furniturePanel.hidden=!options.samplePagination;pages.textContent='Pagination unavailable';}});
   }
   const observer=new ResizeObserver(schedule);observer.observe(paper);
   function refresh(){
+    if(options.samplePagination){if(composing||session.status()==='denied'||session.status()==='closed'||session.status()==='conflict'){clearPreview();previewToggle.disabled=true;}else previewToggle.disabled=!layout;}
     if(cellRange&&(baseLocked()||!currentRectangle())){cellRange=null;setActive(null);}
     const lock=locked();status.textContent=saving?'Saving…':session.status();
     title.disabled=styles.disabled=lock;
@@ -889,19 +989,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
         cellIndex++;
       }else{tid='';table=null;tr=null;}
       const node:HTMLElement=make(b.kind==='cell'?(b.cell!.head?'th':'td'):tags[b.kind]);node.dataset.id=b.id;node.dataset.kind=b.kind;if(b.kind!=='cell')node.setAttribute('role','textbox');node.setAttribute('aria-multiline','true');node.setAttribute('aria-label',b.kind+' text');
-      node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
-      if(b.kind==='cell')node.style.cssText='border:1px solid #999;padding:6px;vertical-align:top;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;';
-      if(b.kind==='ul'||b.kind==='ol')node.style.display='list-item';
-      // Explicit document styles prevent shell headings and reset CSS from
-      // overriding the author-visible hierarchy in either workspace.
-      if(b.kind==='h1')node.style.cssText+=';font-size:2em;font-weight:700;line-height:1.2;';
-      if(b.kind==='h2')node.style.cssText+=';font-size:1.5em;font-weight:700;line-height:1.25;';
-      if(b.kind==='h3')node.style.cssText+=';font-size:1.2em;font-weight:700;line-height:1.3;';
-      if(b.kind==='quote')node.style.cssText+=';border-left:3px solid #888;padding-left:1em;font-style:italic;';
-      if(b.align!==undefined)node.style.textAlign=b.align;
-      if(b.lh!==undefined)node.style.lineHeight=String(b.lh);
-      if(b.sb!==undefined)node.style.marginTop=b.sb+'px';
-      if(b.sa!==undefined)node.style.marginBottom=b.sa+'px';
+      styleTextBlock(node,b);
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
       node.addEventListener('pointerup',selectionChanged);node.addEventListener('keyup',selectionChanged);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
