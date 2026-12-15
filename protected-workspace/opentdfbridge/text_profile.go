@@ -88,7 +88,7 @@ func textProfile(data []byte) (string, bool, error) {
  tables:=map[string]bool{};table:="";cols,count:=0,0;head:=false
  finish:=func()bool{return table==""||(count%cols==0&&count/cols<=50)}
 	for _,raw:=range blocks {
-		b,ok:=textObject(raw,"id","kind","text","marks","cell","align","lh","sb","sa"); if !ok { return bad() }
+		b,ok:=textObject(raw,"id","kind","text","marks","cell","align","lh","sb","sa","textStyles"); if !ok { return bad() }
 		bid,ok:=textString(b["id"],128); if !ok || !textID.MatchString(bid) || seen[bid] { return bad() };seen[bid]=true
 		k,ok:=textString(b["kind"],8); if !ok { return bad() }
 		switch k { case "para","h1","h2","h3","quote","ul","ol","cell": default:return bad() }
@@ -108,6 +108,7 @@ func textProfile(data []byte) (string, bool, error) {
    }
   }
   text,ok:=textString(b["text"],100_000); if !ok { return bad() }
+  if raw:=b["textStyles"];raw!=nil&&!validTextStyles(raw,text){return bad()}
 		if raw:=b["marks"];raw!=nil {
 			var marks []json.RawMessage
 			if json.Unmarshal(raw,&marks)!=nil||len(marks)==0||len(marks)>256{return bad()}
@@ -128,6 +129,26 @@ func textProfile(data []byte) (string, bool, error) {
 		ro=bytes.Equal(raw,[]byte("true"))
 	}
 	return id,ro,nil
+}
+
+// Only preset range attributes, with independent nonoverlapping runs per kind.
+func validTextStyles(raw json.RawMessage,text string)bool{
+ var runs []json.RawMessage;if json.Unmarshal(raw,&runs)!=nil||len(runs)==0||len(runs)>256{return false}
+ units:=utf16.Encode([]rune(text));type span struct{from,to int};groups:=map[string][]span{}
+ for _,raw:=range runs{
+  r,ok:=textObject(raw,"kind","from","to","value");if !ok{return false}
+  kind,ok:=textString(r["kind"],16);if !ok{return false}
+  var from,to *int;if json.Unmarshal(r["from"],&from)!=nil||json.Unmarshal(r["to"],&to)!=nil||from==nil||to==nil||*from>=*to||!textBoundary(units,*from)||!textBoundary(units,*to){return false}
+  for _,s:=range groups[kind]{if *from<s.to&&*to>s.from{return false}};groups[kind]=append(groups[kind],span{*from,*to})
+  if kind=="size"{var n *int;if json.Unmarshal(r["value"],&n)!=nil||n==nil{return false};switch *n{case 8,10,12,14,16,18,20,24,28,32,36,48,72:default:return false};continue}
+  v,ok:=textString(r["value"],32);if !ok{return false};allowed:=false
+  switch kind{
+  case "family":for _,a:=range []string{"serif","sans-serif","monospace","Arial","Georgia","Verdana"}{if v==a{allowed=true}}
+  case "color":for _,a:=range []string{"#181818","#444444","#991b1b","#9a3412","#166534","#1d4ed8","#6b21a8","#ffffff"}{if v==a{allowed=true}}
+  case "highlight":for _,a:=range []string{"#fef08a","#bbf7d0","#bfdbfe","#fecdd3","#fed7aa","#e9d5ff","#e5e7eb"}{if v==a{allowed=true}}
+  default:return false
+  };if !allowed{return false}
+ };return true
 }
 
 func documentFormat(data []byte) string {
