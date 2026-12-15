@@ -5,7 +5,7 @@ import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/p
 import { TextStore } from './protected-text-store.ts';
 import { toggleMark, shift, coversAll, removeMark, addMark } from './mark-ranges.ts';
 
-import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc, TEXT_STYLE_KINDS, validStyleValue, type TextStyleKind, type TextStyleRun, type TextStyleValue, type TextStyleValues } from './protected-text-profile.ts';
+import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc, TEXT_STYLE_KINDS, validStyleValue, type TextStyleKind, type TextStyleRun, type TextStyleValue, type TextStyleValues, type ParagraphFormat } from './protected-text-profile.ts';
 export { decodeText, blankText, TABLE_LIMITS, type TextBlock, type TextDoc } from './protected-text-profile.ts';
 
 export { TextStore } from './protected-text-store.ts';
@@ -101,6 +101,44 @@ export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text
 // Copy only admitted paragraph properties when splitting or joining.
 function paragraphFormat(b:TextBlock){
   const {align,lh,sb,sa}=b;return {...(align===undefined?{}:{align}),...(lh===undefined?{}:{lh}),...(sb===undefined?{}:{sb}),...(sa===undefined?{}:{sa})};
+}
+
+// Formatting a cross-block selection is a single validated content transaction.
+// Endpoints are ordered model offsets; zero-length edge blocks are not touched.
+export type BlockSpan={start:{id:string;at:number};end:{id:string;at:number}};
+export type BlockRange={id:string;from:number;to:number};
+export function spanRanges(doc:TextDoc,span:BlockSpan):BlockRange[]{
+  const first=doc.body.findIndex(b=>b.id===span.start.id),last=doc.body.findIndex(b=>b.id===span.end.id);
+  if(first<0||last<first||!textBoundary(doc.body[first].text,span.start.at)||!textBoundary(doc.body[last].text,span.end.at)||(first===last&&span.start.at>span.end.at))throw Error('invalid selection');
+  const out:BlockRange[]=[];
+  for(let i=first;i<=last;i++){
+    const b=doc.body[i],from=i===first?span.start.at:0,to=i===last?span.end.at:b.text.length;
+    if(first!==last&&from===to&&(i===first||i===last))continue;
+    out.push({id:b.id,from,to});
+  }
+  return out;
+}
+export type SpanFormat={kind:'mark';mark:SafeMark}|{kind:'text';attribute:TextStyleKind;value:TextStyleValue|undefined}|{kind:'clear'}|{kind:'paragraph';field:keyof ParagraphFormat;value:ParagraphFormat[keyof ParagraphFormat]}|{kind:'block';value:Exclude<Kind,'cell'>};
+export function formatSpan(store:TextStore,span:BlockSpan,action:SpanFormat):boolean{
+  if(store.readOnly)return false;
+  const ranges=spanRanges(store.doc,span),byID=new Map(ranges.map(r=>[r.id,r]));
+  const inline=action.kind==='mark'||action.kind==='text'||action.kind==='clear';
+  const targets=store.doc.body.filter(b=>{const r=byID.get(b.id);return r&&(!inline||r.from<r.to);});
+  if(!targets.length)return false;
+  if(action.kind==='block'&&targets.some(b=>b.kind==='cell'))throw Error('cannot change cell kind');
+  if(action.kind==='paragraph'&&(action.field==='sb'||action.field==='sa')&&targets.some(b=>b.kind==='cell'))throw Error('cannot set cell margins');
+  const turnOff=action.kind==='mark'&&targets.every(b=>{const r=byID.get(b.id)!;return rangeHasMark(b,r.from,r.to,action.mark);});
+  return store.change(d=>{d.body=d.body.map(b=>{
+    const r=byID.get(b.id);if(!r||(inline&&r.from===r.to))return b;
+    if(action.kind==='text')return setTextStyle(b,r.from,r.to,action.attribute,action.value);
+    if(action.kind==='clear')return clearInlineFormat(b,r.from,r.to);
+    if(action.kind==='mark'){
+      const next={...b},marks=turnOff?removeMark(b.marks??[],b.text.length,r.from,r.to,action.mark):addMark(b.marks??[],b.text.length,{t:action.mark,from:r.from,to:r.to});
+      if(marks.length)next.marks=marks;else delete next.marks;return next;
+    }
+    if(action.kind==='block')return {...b,kind:action.value};
+    const next={...b};if(action.value===undefined)delete next[action.field];else Object.assign(next,{[action.field]:action.value});return next;
+  });});
 }
 
 // Structural edits in model coordinates, never by splitting DOM nodes.
