@@ -20,7 +20,7 @@ function freeze<T>(v:T):T{
   return v;
 }
 const validated=(d:TextDoc)=>freeze(decodeText(JSON.stringify(d)));
-const metadata=(d:TextDoc)=>{const {title,body,...rest}=d;void title;void body;return JSON.stringify(rest);};
+const metadata=(d:TextDoc)=>{const {title,body,page,...rest}=d;void title;void body;void page;return JSON.stringify(rest);};
 
 export class TextStore {
   revision=0;
@@ -44,7 +44,7 @@ export class TextStore {
   setDirty(dirty:boolean){this.dirty=dirty;}
   breakRun(){this.#run=null;}
   #snapshot(block:string|null):Snapshot{
-    if(block===null)return {block,json:JSON.stringify({title:this.doc.title,body:this.doc.body})};
+    if(block===null)return {block,json:JSON.stringify({title:this.doc.title,body:this.doc.body,page:this.doc.page})};
     const b=this.doc.body.find(x=>x.id===block);if(!b)throw Error('missing block');
     return {block,json:JSON.stringify(b)};
   }
@@ -74,8 +74,8 @@ export class TextStore {
     const s=source.entries.at(-1);if(!s)return false;
     let draft:TextDoc;
     if(s.block===null){
-      const content=JSON.parse(s.json) as Pick<TextDoc,'title'|'body'>;
-      draft={...this.doc,title:content.title,body:content.body};
+      const content=JSON.parse(s.json) as Pick<TextDoc,'title'|'body'|'page'>;
+      draft={...this.doc,title:content.title,body:content.body,page:content.page};
     }else{
       const body=this.doc.body.slice(),i=body.findIndex(b=>b.id===s.block);
       if(i<0)throw Error('undo block missing');
