@@ -1,7 +1,8 @@
 // Synthetic sample library, NOT a native host or security boundary. Explicit plaintext HTML snapshots only.
 import {decorateTool} from './office-icons.ts';
 import {arrangeDocument,arrangePresentation} from './office-shell.ts';
-import {blankText,decodeText} from '../../type/src/protected-type.ts';
+import {decodeSampleImageDocument,sampleDocumentImages} from './sample-document-images.ts';
+import {blankText} from '../../type/src/protected-type.ts';
 import {mountProtectedFlow} from '../../type/src/protected-flow.ts';
 import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
 import {mountProtectedEditor,type EditorLabels,type SlideAction} from '../../slides/src/protected-editor.ts';
@@ -58,7 +59,7 @@ export function changeSampleSlides(doc:SampleDeck,index:number,action:SlideActio
  default:throw Error('unsupported slide action');
  }
 }
-const decode=(format:Format,json:string)=>format==='bento/type'?decodeText(json):decodeSampleDeck(json);
+const decode=(format:Format,json:string)=>format==='bento/type'?decodeSampleImageDocument(json):decodeSampleDeck(json);
 type Row={id:string;format:Format;head:string;json:string;count:number};
 export const SAMPLE_LIMITS={items:64,snapshotUnits:16_000_000} as const;
 const SNAPSHOT_FORMAT='forge/sample-workspace';
@@ -211,7 +212,7 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
   if(lib.busy||launching)return;message='';launching=true;render();let channel:WorkspaceChannel|undefined;
   try{
    channel=lib.channel(id,mode,render);
-   if(format==='bento/type'){await mountProtectedFlow(root,channel,{plainTextPaste:true,multiParagraphEdit:true,imeComposition:true,advancedTables:true,samplePagination:true});arrangeDocument(root);}
+   if(format==='bento/type'){await mountProtectedFlow(root,channel,{plainTextPaste:true,multiParagraphEdit:true,imeComposition:true,advancedTables:true,samplePagination:true,images:sampleDocumentImages});arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
     const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape,objectId:fresh,localPNG:true}),changeSampleSlides);
