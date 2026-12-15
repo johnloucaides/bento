@@ -102,6 +102,26 @@ export function rectangularTableSelection(doc:TextDoc,anchor:string,extent:strin
     return {table:a.table,rows:bottom-top+1,cols:right-left+1,ids};
   }catch{return null;}
 }
+// Simple rectangular TSV only: tabs delimit cells, CR/LF delimit rows.
+// Quoting and spreadsheet formulas are not interpreted. A single terminal
+// newline is tolerated only when needed to match the selected dimensions.
+export function parseTableTSV(raw:string,rows:number,cols:number):string[]|null{
+  if(typeof raw!=='string'||!raw||raw.length>65536||!scalarText(raw)||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)||!Number.isInteger(rows)||!Number.isInteger(cols)||rows<1||rows>TABLE_LIMITS.rows||cols<1||cols>TABLE_LIMITS.columns)return null;
+  const lines=raw.replace(/\r\n?/g,'\n').split('\n');
+  if(lines.length===rows+1&&lines.at(-1)==='')lines.pop();
+  if(lines.length!==rows)return null;
+  const grid=lines.map(line=>line.split('\t'));
+  return grid.every(row=>row.length===cols)?grid.flat():null;
+}
+export function replaceTableRectangle(store:TextStore,anchor:string,extent:string,raw:string|null):boolean{
+  if(store.readOnly)return false;
+  const rect=rectangularTableSelection(store.doc,anchor,extent);if(!rect)return false;
+  const values=raw===null?rect.ids.map(()=>''):parseTableTSV(raw,rect.rows,rect.cols);if(!values)return false;
+  const map=new Map(rect.ids.map((id,i)=>[id,values[i]]));
+  if(!store.doc.body.some(b=>map.has(b.id)&&b.text!==map.get(b.id)))return false;
+  return store.change(d=>{d.body=d.body.map(b=>{const text=map.get(b.id);if(text===undefined||text===b.text)return b;
+    const next={...b,text};delete next.marks;delete next.textStyles;return next;});});
+}
 export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
@@ -261,6 +281,15 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   const cellNav:{direction:TableCellDirection;b:HTMLButtonElement}[]=[];
   let rangeToggle:HTMLButtonElement|undefined,rangeStatus:HTMLElement|undefined;
+  let rangeEditor:HTMLElement|undefined,rangeData:HTMLTextAreaElement|undefined,rangePaste:HTMLButtonElement|undefined,rangeClear:HTMLButtonElement|undefined,rangeConfirm:HTMLButtonElement|undefined,rangeCancel:HTMLButtonElement|undefined;
+  let rangeBinding='',clearBinding='';
+  const selectionBinding=()=>cellRange?JSON.stringify([cellRange.anchor,cellRange.extent,cellRange.revision]):'';
+  function applyRange(raw:string|null){
+    const prior=cellRange;if(!prior||baseLocked()||saving||composing||!currentRectangle()||rangeBinding!==selectionBinding())return;
+    try{if(!replaceTableRectangle(store,prior.anchor,prior.extent,raw)){status.textContent='No change: data must match the selected rectangle exactly';return;}
+      render();restore({id:prior.extent,from:0,to:0});
+    }catch{status.textContent='Table edit refused: document limit or profile';}
+  }
   function currentRectangle(){return cellRange&&cellRange.revision===store.revision?rectangularTableSelection(store.doc,cellRange.anchor,cellRange.extent):null;}
   function endCellRange(focus=true){const prior=cellRange;cellRange=null;setActive(null);refresh();if(focus&&prior&&!locked())restore({id:prior.extent,from:0,to:0});}
   function extendCellRange(id:string){
@@ -282,6 +311,14 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       cellRange={anchor:p.id,extent:p.id,revision:store.revision};store.breakRun();setActive(null);document.getSelection()?.removeAllRanges();refresh();nodes.get(p.id)?.focus();
     });rangeToggle.setAttribute('aria-pressed','false');rangeToggle.title='Select a rectangle of table cells using arrows or click; Escape exits';
     rangeStatus=make('small');rangeStatus.setAttribute('aria-label','Cell selection status');rangeStatus.setAttribute('aria-live','polite');rangeStatus.hidden=true;bar.append(rangeStatus);
+    rangeEditor=make('div');rangeEditor.setAttribute('aria-label','Cell range editing');rangeEditor.hidden=true;
+    rangeData=make('textarea');rangeData.setAttribute('aria-label','Table paste data');rangeData.maxLength=65536;rangeData.rows=3;rangeData.placeholder='Paste tab-separated plain text here';
+    rangeData.addEventListener('input',()=>{clearBinding='';tableControls();});
+    rangePaste=button('Apply table paste',()=>{if(!rangePaste?.disabled&&rangeData)applyRange(rangeData.value);});
+    rangeClear=button('Clear selected cells',()=>{if(rangeClear?.disabled||!currentRectangle())return;clearBinding=selectionBinding();tableControls();rangeConfirm?.focus();});
+    rangeConfirm=button('Confirm cell clear',()=>{if(rangeConfirm?.disabled||!clearBinding||clearBinding!==selectionBinding())return;clearBinding='';tableControls();applyRange(null);});
+    rangeCancel=button('Cancel cell clear',()=>{clearBinding='';tableControls();rangeClear?.focus();});
+    rangeEditor.append(rangeData,rangePaste,rangeClear,rangeConfirm,rangeCancel);bar.append(rangeEditor);
     bar.addEventListener('keydown',e=>{if(cellRange&&e.key==='Escape'&&!e.isComposing){e.preventDefault();endCellRange();}});
   }
   // Arm destructive actions explicitly; cancel by changing selection or
@@ -325,6 +362,14 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       rangeToggle.disabled=!allowed;rangeToggle.setAttribute('aria-pressed',String(!!rect));
       if(rangeStatus){rangeStatus.hidden=!rect;rangeStatus.textContent=rect?rect.rows+' × '+rect.cols+' cells selected · arrows or click · Esc to exit':'';}
       for(const {direction,b} of cellNav)b.disabled=!allowed||!id||!tableCellTarget(store.doc,id,direction);
+      if(rangeEditor&&rangeData&&rangePaste&&rangeClear&&rangeConfirm&&rangeCancel){
+        const binding=rect&&allowed?selectionBinding():'';
+        if(binding!==rangeBinding){rangeBinding=binding;clearBinding='';rangeData.value='';}
+        rangeEditor.hidden=!binding;rangeData.disabled=!binding;
+        rangePaste.disabled=!binding||!rect||!parseTableTSV(rangeData.value,rect.rows,rect.cols);
+        rangeClear.disabled=!binding||!rect||!store.doc.body.some(b=>rect.ids.includes(b.id)&&b.text.length>0);
+        const armed=!!binding&&clearBinding===binding;rangeConfirm.hidden=rangeCancel.hidden=!armed;rangeConfirm.disabled=rangeCancel.disabled=!armed;
+      }
       const selected=new Set(rect?.ids??[]);
       for(const id of new Set([...paintedRange,...selected])){const on=selected.has(id);if(on===paintedRange.has(id))continue;const node=nodes.get(id);if(node){node.setAttribute('data-cell-range',String(on));node.style.outline=on?'2px solid #1769aa':'';node.style.outlineOffset=on?'-2px':'';}}paintedRange=selected;
     }
@@ -763,7 +808,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     if(ok&&explicit&&inserted){typing={...explicit,id:p.id,at};updateFormatting();}
   }
   function render(){
-    cellRange=null;paintedRange.clear();active=null;multi=null;typing=null;compositionTail=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    cellRange=null;rangeBinding='';clearBinding='';if(rangeData)rangeData.value='';paintedRange.clear();active=null;multi=null;typing=null;compositionTail=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
     let list:HTMLUListElement|HTMLOListElement|null=null;
     let table:HTMLTableElement|null=null,tr:HTMLTableRowElement|null=null,tid='',cellIndex=0;
     for(const b of store.doc.body){
