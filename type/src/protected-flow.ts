@@ -5,7 +5,7 @@ import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
-import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, paperSize, setPaperSize, type PaperSize, textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
+import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, PAGE_NUMBERING, PAGE_FURNITURE_LIMIT, pageFurniture, paperSize, setPaperSize, type PaperSize, type PageNumbering, textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -48,6 +48,24 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   overlay.setAttribute('aria-hidden','true');
   paper.setAttribute('aria-label','Document body');
   shell.append(paper,overlay);
+  // Furniture lives outside editable content. Only the first header and final
+  // footer can occupy actual margins in a continuous paper; repeated items
+  // are inspectable in a separate page navigator, never over body text.
+  const furniturePanel=make('aside');furniturePanel.setAttribute('aria-label','Page furniture preview');
+  furniturePanel.style.cssText='flex:none;width:240px;padding:12px;border-left:1px solid #aaa;overflow-wrap:anywhere;';
+  const previewPage=make('input');previewPage.type='number';previewPage.min='1';previewPage.step='1';previewPage.value='1';previewPage.setAttribute('aria-label','Preview page number');previewPage.style.width='5em';
+  const previewHeader=make('p'),previewFooter=make('p'),previewNumber=make('p'),previewCount=make('small');
+  furniturePanel.append(make('h2','Header and footer preview'),make('p','Repeated furniture for the selected logical page. Continuous view, not print layout.'),previewPage,previewCount,make('h3','Header'),previewHeader,make('h3','Footer'),previewFooter,previewNumber);
+  furniturePanel.hidden=true;
+  let measuredPages=1,measurementComplete=true;
+  function updateFurniturePreview(){
+    const p=store.doc.page;const n=Math.max(1,Math.min(measuredPages,Math.trunc(previewPage.valueAsNumber)||1));
+    previewPage.max=String(measuredPages);previewPage.value=String(n);previewCount.textContent=' of '+measuredPages+(measurementComplete?'':'+');
+    const f=pageFurniture(p,n,measuredPages,measurementComplete);
+    previewHeader.textContent=f.header||'(none)';previewFooter.textContent=f.footer||'(none)';previewNumber.textContent=f.number;
+    furniturePanel.hidden=!p.header&&!p.footer&&(!p.numbering||p.numbering==='none');
+  }
+  previewPage.onchange=updateFurniturePreview;
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
@@ -64,7 +82,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
   bar.append(title);
-  const save=button('Save revision',()=>{if(locked()||saving)return;saving=true;refresh();void session.save().finally(()=>{saving=false;if(!closed){refresh();if(reviewRevision!==session.revision())void loadReview();}});});
+  const save=button('Save revision',()=>{if(locked()||saving||!applyFurnitureText())return;saving=true;refresh();void session.save().finally(()=>{saving=false;if(!closed){refresh();if(reviewRevision!==session.revision())void loadReview();}});});
   const undo=button('Undo',()=>{if(!locked()&&store.undo())render();});
   const redo=button('Redo',()=>{if(!locked()&&store.redo())render();});
   const styles=make('select');styles.setAttribute('aria-label','Paragraph style');
@@ -90,13 +108,38 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const marginFields=(['marginX','marginTop','marginBottom'] as const).map((key,i)=>pageSelect(['Side margins','Top margin','Bottom margin'][i],PAGE_MARGINS.map(v=>[String(v),(['Sides','Top','Bottom'][i])+': '+(v===104?'Legacy 104 px':(v/96)+' in')] as const),(d,v)=>{
     d.page[key]=Number(v);
   }));
-  const resetPage=make('button','Reset page layout');resetPage.type='button';resetPage.onclick=()=>{if(!locked())apply(()=>store.change(d=>{d.page={...DEFAULT_PAGE};}));};
+  const resetPage=make('button','Reset page layout');resetPage.type='button';resetPage.onclick=()=>{if(!locked())apply(()=>store.change(d=>{d.page={...d.page,...DEFAULT_PAGE};}));};
   pageTools.append(resetPage);bar.append(pageTools);
   const pageInfo=make('small');pageTools.append(pageInfo);
+  const furnitureTools=make('details');furnitureTools.style.cssText='display:inline-block;vertical-align:middle;padding:4px;';
+  furnitureTools.append(make('summary','Headers and footers'));
+  const headerInput=make('input'),footerInput=make('input');
+  for(const [field,label] of [[headerInput,'Header text'],[footerInput,'Footer text']] as const){
+    field.type='text';field.maxLength=PAGE_FURNITURE_LIMIT;field.setAttribute('aria-label',label);field.placeholder=label;
+    const wrapper=make('label',label);wrapper.append(field);furnitureTools.append(wrapper);
+    field.onchange=()=>{applyFurnitureText();};
+    field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();applyFurnitureText();}};
+  }
+  function furnitureTextPending(){return headerInput.value!==(store.doc.page.header??'')||footerInput.value!==(store.doc.page.footer??'');}
+  function applyFurnitureText(){
+    if(locked())return false;if(!furnitureTextPending())return true;
+    const header=headerInput.value,footer=footerInput.value;
+    const ok=apply(()=>store.change(d=>{if(header)d.page.header=header;else delete d.page.header;if(footer)d.page.footer=footer;else delete d.page.footer;}));
+    headerInput.value=store.doc.page.header??'';footerInput.value=store.doc.page.footer??'';return ok;
+  }
+  const applyFurniture=make('button','Apply header and footer');applyFurniture.type='button';applyFurniture.onclick=()=>{applyFurnitureText();};furnitureTools.append(applyFurniture);
+  const numbering=make('select');numbering.setAttribute('aria-label','Page numbering');
+  for(const [value,label] of [['none','No page numbers'],['number','Page number'],['total','Page X of Y']] as const){const o=make('option',label);o.value=value;numbering.append(o);}
+  numbering.onchange=()=>{if(!locked()&&PAGE_NUMBERING.includes(numbering.value as PageNumbering))apply(()=>store.change(d=>{if(numbering.value==='none')delete d.page.numbering;else d.page.numbering=numbering.value as PageNumbering;}));};
+  const clearFurniture=make('button','Clear headers and footers');clearFurniture.type='button';clearFurniture.onclick=()=>{if(!locked())apply(()=>store.change(d=>{delete d.page.header;delete d.page.footer;delete d.page.numbering;}));};
+  furnitureTools.append(numbering,clearFurniture);bar.append(furnitureTools);
   function refreshPage(){
     const p=store.doc.page;sizeField.value=paperSize(p)!;orientationField.value=p.width>p.height?'landscape':'portrait';
     (['marginX','marginTop','marginBottom'] as const).forEach((key,i)=>{marginFields[i].value=String(p[key]);});
     for(const field of pageFields)field.disabled=locked();resetPage.disabled=locked();
+    if(document.activeElement!==headerInput)headerInput.value=p.header??'';
+    if(document.activeElement!==footerInput)footerInput.value=p.footer??'';
+    numbering.value=p.numbering??'none';headerInput.disabled=footerInput.disabled=numbering.disabled=clearFurniture.disabled=applyFurniture.disabled=locked();
     pageInfo.textContent=' Text area: '+(p.width-2*p.marginX)+' × '+(p.height-p.marginTop-p.marginBottom)+' px · continuous layout guides';
     shell.style.width=p.width+'px';paper.style.width=p.width+'px';paper.style.minHeight=p.height+'px';
     paper.style.padding=p.marginTop+'px '+p.marginX+'px '+p.marginBottom+'px';
@@ -285,7 +328,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
-  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if(store.dirty&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -307,7 +350,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   submitProposal.onclick=()=>{const p=proposalSelection;if(!canReview()||!p||proposalSelectionRevision!==session.revision()||!eligibleProposal(p)||(p.from===p.to&&!replacement.value))return;void mutateReview({kind:'change.propose',blockId:p.id,from:p.from,to:p.to,text:replacement.value});};
   replacement.oninput=refreshReviewControls;
   sidebar.append(make('h2','Comments'),reviewRefresh,capture,comment,submitComment,retryReview,reviewStatus,threadList,make('h2','Suggested changes'),captureProposal,replacement,submitProposal,proposalList);
-  const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell);
+  const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell,furniturePanel);
   if(channel.listReview&&channel.review)main.append(sidebar);
   root.replaceChildren(bar,main);
   function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
@@ -409,8 +452,18 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       const doc=store.doc,metrics=paginate(doc,paper);drawPages(doc,paper,overlay,metrics);
       for(const line of overlay.querySelectorAll<HTMLElement>('.rule'))line.style.cssText+=';position:absolute;left:0;right:0;border-top:1px dashed #aaa;';
       for(const e of overlay.querySelectorAll<HTMLElement>('.tick,.num'))e.style.position='absolute';
-      pages.textContent=metrics.pages.length>=2000?'2000+ pages (layout limit)':metrics.pages.length+' pages';
-    }catch{overlay.replaceChildren();pages.textContent='Pagination unavailable';}});
+      measuredPages=metrics.pages.length;measurementComplete=metrics.pages.at(-1)?.end===Infinity;
+      updateFurniturePreview();
+      const p=doc.page,first=pageFurniture(p,1,measuredPages,measurementComplete),last=pageFurniture(p,measuredPages,measuredPages,measurementComplete);
+      const marginText=(value:string,edge:'top'|'bottom',margin:number)=>{
+        if(!value)return;const e=make('div',value);e.setAttribute('data-page-furniture',edge);
+        e.style.cssText='position:absolute;left:'+p.marginX+'px;right:'+p.marginX+'px;'+edge+':0;height:'+margin+'px;display:flex;align-items:center;justify-content:center;font:12px/16px sans-serif;color:#555;overflow:hidden;';
+        const label=make('span',value);label.style.cssText='white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;';e.replaceChildren(label);overlay.append(e);
+      };
+      marginText(first.header,'top',p.marginTop);
+      marginText([last.footer,last.number].filter(Boolean).join(' · '),'bottom',p.marginBottom);
+      pages.textContent=measuredPages+(measurementComplete?'':' +')+' pages'+(measurementComplete?'':' (layout limit)');
+    }catch{overlay.replaceChildren();furniturePanel.hidden=true;pages.textContent='Pagination unavailable';}});
   }
   const observer=new ResizeObserver(schedule);observer.observe(paper);
   function refresh(){
