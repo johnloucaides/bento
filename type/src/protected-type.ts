@@ -3,7 +3,7 @@
 // The host must independently validate the same profile and scope every request.
 import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/protected-document.ts';
 import { TextStore } from './protected-text-store.ts';
-import { toggleMark, shift } from './mark-ranges.ts';
+import { toggleMark, shift, coversAll, removeMark, addMark } from './mark-ranges.ts';
 
 import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc } from './protected-text-profile.ts';
 export { decodeText, blankText, TABLE_LIMITS, type TextBlock, type TextDoc } from './protected-text-profile.ts';
@@ -34,6 +34,27 @@ export function formatBlock(block:TextBlock, from:number, to:number, kind:SafeMa
   if (!markKinds.includes(kind) || !textBoundary(block.text,from) || !textBoundary(block.text,to) || from>=to) return block;
   const marks=toggleMark(block.marks??[],block.text.length,from,to,kind);
   const next={...block};if(marks.length)next.marks=marks;else delete next.marks;
+  return next;
+}
+
+// Explicit typing format is separate from persisted content until characters
+// are inserted. The five admitted marks share the existing range arithmetic.
+export function caretMarks(block:TextBlock,at:number):SafeMark[] {
+  if(!textBoundary(block.text,at))return [];
+  return markKinds.filter(t=>(block.marks??[]).some(m=>m.t===t&&m.from<at&&m.to>=at));
+}
+export function rangeHasMark(block:TextBlock,from:number,to:number,kind:SafeMark):boolean {
+  return textBoundary(block.text,from)&&textBoundary(block.text,to)&&coversAll(block.marks??[],from,to,kind);
+}
+export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text:string,enabled:readonly SafeMark[]):TextBlock {
+  const next=replaceProtectedRange(block,from,to,text);
+  if(!text.length)return next;
+  let m=next.marks??[];
+  for(const t of markKinds){
+    m=removeMark(m,next.text.length,from,from+text.length,t);
+    if(enabled.includes(t))m=addMark(m,next.text.length,{t,from,to:from+text.length});
+  }
+  if(m.length)next.marks=m;else delete next.marks;
   return next;
 }
 
