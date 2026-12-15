@@ -48,7 +48,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck){
  const tools=make('div','office-slide-tools');tools.append(...before,notice);
  const stage=make('div','office-slide-stage');stage.append(surface);
  const center=make('section','office-slide-center');center.append(tools,stage,notes);
- const props=make('aside','office-properties');props.setAttribute('aria-label','Slide object properties');props.append(make('h2','','Properties'),make('p','office-hint','Click a text box to select it. Double-click to edit its text here, or use the Text field below. Changes apply as you type.'));
+ const props=make('aside','office-properties');props.setAttribute('aria-label','Slide object properties');props.append(make('h2','','Properties'),make('p','office-hint','Click a text box to select it. Double-click to edit directly on the slide, or use the Text field below. Changes apply as you type. Press Esc to finish.'));
  for(const node of after){if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement||node instanceof HTMLSelectElement){const label=make('label','office-property');label.append(make('span','',node.getAttribute('aria-label')??'Value'),node);props.append(label);}else props.append(node);}
  const body=make('div','office-presentation-layout');body.append(left,center,props);root.replaceChildren(top,body);root.classList.add('office-presentation');
  for(const b of root.querySelectorAll('button'))decorateTool(b);
