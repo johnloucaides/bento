@@ -58,12 +58,17 @@ export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text
   return next;
 }
 
+// Copy only admitted paragraph properties when splitting or joining.
+function paragraphFormat(b:TextBlock){
+  const {align,lh,sb,sa}=b;return {...(align===undefined?{}:{align}),...(lh===undefined?{}:{lh}),...(sb===undefined?{}:{sb}),...(sa===undefined?{}:{sa})};
+}
+
 // Structural edits in model coordinates, never by splitting DOM nodes.
 // The caller supplies a fresh ID; validation of the full draft is atomic.
 export function splitProtectedBlock(block:TextBlock, from:number, to:number, newID:string):[TextBlock,TextBlock] {
   if(block.kind==='cell'||!validID(newID)||newID===block.id||!textBoundary(block.text,from)||!textBoundary(block.text,to)||to<from)throw Error('invalid split');
   const portion=(a:number,z:number,id:string,kind:Kind):TextBlock=>{
-    const part:TextBlock={id,kind,text:block.text.slice(a,z)};
+    const part:TextBlock={...paragraphFormat(block),id,kind,text:block.text.slice(a,z)};
     const marks=(block.marks??[]).filter(m=>m.from<z&&m.to>a).map(m=>({t:m.t,from:Math.max(m.from,a)-a,to:Math.min(m.to,z)-a}));
     if(marks.length)part.marks=marks;
     return part;
@@ -72,7 +77,7 @@ export function splitProtectedBlock(block:TextBlock, from:number, to:number, new
 }
 export function joinProtectedBlocks(left:TextBlock,right:TextBlock):TextBlock {
   if(left.kind==='cell'||right.kind==='cell')throw Error('cannot join table cell');
-  const joined:TextBlock={id:left.id,kind:left.kind,text:left.text+right.text};
+  const joined:TextBlock={...paragraphFormat(left),id:left.id,kind:left.kind,text:left.text+right.text};
   const marks=[...(left.marks??[]),...(right.marks??[]).map(m=>({t:m.t,from:m.from+left.text.length,to:m.to+left.text.length}))];
   if(marks.length)joined.marks=marks;
   return joined;
