@@ -80,6 +80,35 @@ export function layerCanvas(doc:CanvasDoc,index:number,id:string,action:CanvasLa
   const elements=doc.slides[index].elements,at=elements.findIndex(e=>e.id===id)
   commit(()=>{const [element]=elements.splice(at,1);elements.splice(target,0,element)});return true
 }
+export type CanvasAlignAction='left'|'center'|'right'|'top'|'middle'|'bottom'
+// Align the rotated bounding rectangle, not glyph or transparent pixel bounds.
+// Oversize objects may extend beyond the opposite edge; never resize them.
+function alignmentTarget(doc:CanvasDoc,index:number,id:string,action:CanvasAlignAction):Geometry|null {
+  if(!Number.isInteger(index)||!canEditCanvas(doc,index,id,true))return null
+  const {width,height}=doc.size,elements=doc.slides[index].elements
+  if(!safeNumber(width)||!safeNumber(height)||width<=0||height<=0||elements.length>100||new Set(elements.map(e=>e.id)).size!==elements.length)return null
+  const e=elements.find(e=>e.id===id)!
+  const rad=(e.rotation??0)*Math.PI/180,c=Math.abs(Math.cos(rad)),s=Math.abs(Math.sin(rad))
+  const rw=e.w*c+e.h*s,rh=e.w*s+e.h*c
+  let x=e.x,y=e.y
+  switch(action){
+    case 'left':x=(rw-e.w)/2;break
+    case 'center':x=(width-e.w)/2;break
+    case 'right':x=width-(rw+e.w)/2;break
+    case 'top':y=(rh-e.h)/2;break
+    case 'middle':y=(height-e.h)/2;break
+    case 'bottom':y=height-(rh+e.h)/2;break
+    default:return null
+  }
+  if(Math.abs(x-e.x)<1e-8)x=e.x
+  if(Math.abs(y-e.y)<1e-8)y=e.y
+  const next={x,y,w:e.w,h:e.h}
+  return box(next)&&(x!==e.x||y!==e.y)?next:null
+}
+export function canAlignCanvas(doc:CanvasDoc,index:number,id:string,action:CanvasAlignAction):boolean{return alignmentTarget(doc,index,id,action)!==null}
+export function alignCanvas(doc:CanvasDoc,index:number,id:string,action:CanvasAlignAction,commit:(change:()=>void)=>void):boolean{
+  const next=alignmentTarget(doc,index,id,action);return next!==null&&editCanvas(doc,index,id,next,commit,true)
+}
 export interface CanvasContext<D extends CanvasDoc>{doc:()=>D; index:()=>number; writable:()=>boolean; commit:(change:()=>void)=>void; changed:()=>void}
 export interface CanvasLabels{heading:string; approximate:string; unsupported:string; select:string; apply:string; text:string; geometry:string[]; addText?:string; addShape?:string; resize?:string; applyText?:string; inlineText?:string}
 export interface CanvasFactory { text:()=>CanvasElement; shape:()=>CanvasElement; objectId?:()=>string; localPNG?:boolean }
@@ -104,6 +133,8 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   duplicate.textContent='Duplicate object';remove.textContent='Delete object';confirm.textContent='Confirm object deletion';cancel.textContent='Cancel object deletion'
   const layers:readonly [CanvasLayerAction,string][]=[['forward','Bring forward'],['backward','Send backward'],['front','Bring to front'],['back','Send to back']]
   const layerButtons=layers.map(([action,label])=>{const b=make('button');b.type='button';b.textContent=label;b.addEventListener('click',()=>{if(!objectTools||closed||!ctx.writable()||b.disabled)return;try{if(layerCanvas(ctx.doc(),ctx.index(),selected,action,ctx.commit)){ctx.changed();refresh();return}}catch{}refresh();notice.textContent='Layer change refused'});return {action,b}})
+  const alignments:readonly [CanvasAlignAction,string][]=[['left','Align object left'],['center','Align object center'],['right','Align object right'],['top','Align object top'],['middle','Align object middle'],['bottom','Align object bottom']]
+  const alignButtons=alignments.map(([action,label])=>{const b=make('button');b.type='button';b.textContent=label;b.addEventListener('click',()=>{if(!objectTools||closed||!ctx.writable()||b.disabled)return;try{if(alignCanvas(ctx.doc(),ctx.index(),selected,action,ctx.commit)){ctx.changed();refresh();return}}catch{}refresh();notice.textContent='Alignment refused'});return {action,b}})
   let pendingDelete:{index:number;slide:string|undefined;id:string;value:string}|undefined
   const text=make('textarea');text.setAttribute('aria-label',labels.text);text.maxLength=4096;text.placeholder='Select a text box on the slide to edit';text.autocomplete='off';text.spellcheck=false
   const geometry=make('button'),applyText=make('button');geometry.type=applyText.type='button';geometry.textContent=labels.apply;applyText.textContent=labels.applyText??(labels.apply+' '+labels.text)
@@ -111,7 +142,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   let activeInline: HTMLTextAreaElement|undefined
   let drag: {id:string; index:number; pointer:number; x:number; y:number; start:Geometry; resize:boolean; node:SVGGElement}|undefined
   const addText=make('button'),addShape=make('button');addText.type=addShape.type='button';addText.textContent=labels.addText??'';addShape.textContent=labels.addShape??''
-  const tools=[...(factory&&labels.addText?[addText]:[]),...(factory&&labels.addShape?[addShape]:[]),...(objectTools?[duplicate,remove,confirm,cancel,...layerButtons.map(x=>x.b)]:[]),...(localPNG?[imageButton,imageFile]:[])]
+  const tools=[...(factory&&labels.addText?[addText]:[]),...(factory&&labels.addShape?[addShape]:[]),...(objectTools?[duplicate,remove,confirm,cancel,...layerButtons.map(x=>x.b),...alignButtons.map(x=>x.b)]:[]),...(localPNG?[imageButton,imageFile]:[])]
   const point=(event:PointerEvent)=>{const m=surface.getScreenCTM();if(!m)return null;try{const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(m.inverse());return safeNumber(p.x)&&safeNumber(p.y)?p:null}catch{return null}}
   function startDrag(event:PointerEvent,e:CanvasElement,node:SVGGElement,resize:boolean){
     if(event.button!==0||drag||!ctx.writable()||!canEditCanvas(ctx.doc(),ctx.index(),e.id,objectTools)||(resize&&!!e.rotation))return
@@ -161,6 +192,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
     for(const tool of [addText,addShape])tool.disabled=!canAdd||(objectTools&&elements.length>=100)
     if(objectTools){duplicate.disabled=!enabled||elements.length>=100||(e?.type==='image'&&elements.filter(o=>o.type==='image').length>=SAMPLE_IMAGES_PER_SLIDE);remove.disabled=!enabled;confirm.hidden=cancel.hidden=!pendingDelete;confirm.disabled=cancel.disabled=!pendingDelete||!enabled;rotation.disabled=!enabled;rotation.value=e?String(e.rotation??0):''}
     if(objectTools)for(const {action,b} of layerButtons)b.disabled=!enabled||!canLayerCanvas(doc,index,selected,action)
+    if(objectTools)for(const {action,b} of alignButtons)b.disabled=!enabled||!canAlignCanvas(doc,index,selected,action)
     imageButton.disabled=imageFile.disabled=!localPNG||!canAdd||imageBusy||elements.length>=100||elements.filter(o=>o.type==='image').length>=SAMPLE_IMAGES_PER_SLIDE
     inputs.forEach((input,i)=>{input.value=e?String(e[fields[i]]):'';input.disabled=!enabled});geometry.disabled=!enabled
     const value=e?.type==='text'?plainText(e.html)??'':'';if(text.value!==value)text.value=value;text.disabled=applyText.disabled=!enabled||e?.type!=='text'
