@@ -257,6 +257,25 @@ def run(source, out):
             editor.get_by_role("button", name="Undo", exact=True).click()
             expect(image_block).to_have_count(1)
             expect(image_block.locator("img")).to_have_css("width", "240px")
+            # Native layout/decoded-image preflight; stub only the print dialog.
+            editor.get_by_role("button", name="Prepare document print", exact=True).click()
+            expect(editor.get_by_role("button", name="Print prepared document", exact=True)).to_be_enabled()
+            print_stage = page.locator('[data-forge-print-stage]')
+            expect(print_stage.locator("img")).to_have_count(1)
+            expect(print_stage.locator('[contenteditable="true"]')).to_have_count(0)
+            page.evaluate("""() => {
+                window.__printCalls = 0;
+                window.print = () => { window.__printCalls++; };
+            }""")
+            editor.get_by_role("button", name="Print prepared document", exact=True).click()
+            assert page.evaluate("window.__printCalls") == 1
+            page.emulate_media(media="print")
+            expect(print_stage).to_be_visible()
+            expect(editor).to_be_hidden()
+            page.emulate_media(media="screen")
+            page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+            expect(print_stage).to_have_count(0)
+            expect(editor).to_be_visible()
             editor.get_by_role("button", name="Save revision", exact=True).click()
             expect(editor.locator("header output").first).to_have_text("saved")
             editor.get_by_role("button", name="Close", exact=True).click()
