@@ -84,7 +84,12 @@ func publish(dir,name string,b []byte)error{
 func encodeRevision(r revisionEnvelope)([]byte,error){data:=r.Data;r.Data=nil;header,e:=json.Marshal(r);if e!=nil||len(header)>16384{return nil,errRevision};b:=make([]byte,0,len(header)+1+len(data));b=append(b,header...);b=append(b,'\n');return append(b,data...),nil}
 func decodeRevision(b []byte)(revisionEnvelope,error){var r revisionEnvelope;i:=bytes.IndexByte(b,'\n');if i<0||i>16384||json.Unmarshal(b[:i],&r)!=nil||r.Data!=nil||len(b)-i-1>revisionLimit||len(b)==i+1{return r,errRevision};r.Data=b[i+1:];return r,nil}
 func (s *revisionStore) load(ctx context.Context,m revisionMeta)(revisionEnvelope,error){
- b,e:=readBounded(filepath.Join(s.dir,m.ID+".tdf"),ciphertextLimit);if e!=nil{return revisionEnvelope{},errRevision};plain,e:=s.cipher.Open(ctx,b);if e!=nil{return revisionEnvelope{},errRevision};defer clear(plain)
+ b,e:=readBounded(filepath.Join(s.dir,m.ID+".tdf"),ciphertextLimit);if e!=nil{return revisionEnvelope{},errRevision};return s.openSealedRevision(ctx,m,b)
+}
+// Verify the exact ciphertext supplied by a host-owned reader, not a second
+// filesystem read. This binds export verification to the bytes collected.
+func (s *revisionStore) openSealedRevision(ctx context.Context,m revisionMeta,b []byte)(revisionEnvelope,error){
+ if len(b)==0||len(b)>ciphertextLimit{return revisionEnvelope{},errRevision};plain,e:=s.cipher.Open(ctx,b);if e!=nil{return revisionEnvelope{},errRevision};defer clear(plain)
  r,e:=decodeRevision(plain);if e!=nil||r.Version!=1||r.Workspace!=s.workspace||r.ID!=m.ID||r.Parent!=m.Parent||r.Operation!=m.Operation||r.Subject==""||!validReviewEvent(r.Review)||(r.Review!=nil&&r.Parent==""){return revisionEnvelope{},errRevision};r.Data=bytes.Clone(r.Data);return r,nil
 }
 func (s *revisionStore) read(ctx context.Context,id string)([]byte,error){
