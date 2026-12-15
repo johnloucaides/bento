@@ -43,9 +43,9 @@ func graphicalKeys(m map[string]json.RawMessage,keys ...string)bool{if len(m)!=l
 func graphicalParams(role,method string,p map[string]json.RawMessage)bool{
  if method=="close"{return len(p)==0}
  switch role{
- case "catalog":switch method{case "list":return graphicalKeys(p,"query","cursor","limit");case "launch":return graphicalKeys(p,"id","revision","mode");case "native.create","native.import":return len(p)==0}
+ case "catalog":switch method{case "list":return graphicalKeys(p,"query","cursor","limit");case "launch":return graphicalKeys(p,"id","revision","mode");case "native.create","native.create-document","native.import":return len(p)==0}
  case "inspector":return method=="list"&&graphicalKeys(p,"revision","cursor","limit")
- case "editor":switch method{case "open.begin","open.finish","commit.finish","transfer.abort":return graphicalKeys(p,"transfer");case "open.chunk":return graphicalKeys(p,"transfer","offset");case "commit.begin":return graphicalKeys(p,"transfer","base","operation","total");case "commit.chunk":return graphicalKeys(p,"transfer","offset","data")}
+ case "editor":switch method{case "review.propose":return graphicalKeys(p,"base","operation","blockId","from","to","text");case "review.decide":return graphicalKeys(p,"base","operation","proposal","kind");case "review.list":return len(p)==0;case "review.create":return graphicalKeys(p,"base","operation","blockId","from","to","text");case "review.act":return graphicalKeys(p,"base","operation","thread","kind","text");case "open.begin","open.finish","commit.finish","transfer.abort":return graphicalKeys(p,"transfer");case "open.chunk":return graphicalKeys(p,"transfer","offset");case "commit.begin":return graphicalKeys(p,"transfer","base","operation","total");case "commit.chunk":return graphicalKeys(p,"transfer","offset","data")}
  };return false
 }
 func graphicalRead(r io.Reader)([]byte,error){var n uint32;if e:=binary.Read(r,binary.BigEndian,&n);e!=nil{return nil,e};if n==0||n>graphicalReplyLimit{return nil,errChannel};raw:=make([]byte,n);if _,e:=io.ReadFull(r,raw);e!=nil{clear(raw);return nil,e};return raw,nil}
@@ -57,7 +57,7 @@ func(b *GraphicalBridge) Exchange(raw []byte)([]byte,error){
  fail:=func()([]byte,error){b.Close();return nil,errChannel}
  if !b.admitted(){b.Close();return nil,errPermission};if len(raw)==0||len(raw)>graphicalRequestLimit{return fail()}
  m,e:=graphicalObject(raw);if e!=nil||!graphicalKeys(m,"id","method","params"){return fail()};var id,method string;if json.Unmarshal(m["id"],&id)!=nil||!revisionID(id)||json.Unmarshal(m["method"],&method)!=nil{return fail()};p,e:=graphicalObject(m["params"]);if e!=nil||!graphicalParams(b.role,method,p){return fail()}
- if method=="native.create"||method=="native.import"{
+ if method=="native.create"||method=="native.create-document"||method=="native.import"{
   if b.action==nil{return fail()};result:=b.action(b.ctx,method);switch result{case "published","cancelled","denied","unavailable":default:return fail()};if b.ctx.Err()!=nil||!b.admitted(){return fail()};return json.Marshal(channelResponse{ID:id,Result:result})
  }
  deadline,_:=b.ctx.Deadline();if e=b.broker.SetDeadline(deadline);e!=nil{return fail()};if e=writeFrame(b.broker,channelRequest{ID:id,Method:method,Params:m["params"]});e!=nil{return fail()}

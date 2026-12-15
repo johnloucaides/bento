@@ -26,7 +26,7 @@ type CreationReceipt struct {
 }
 type creationRecord struct {
  Version int
- Subject, Workspace, Operation, Kind, Created, Revision, DocumentID string
+ Subject, Workspace, Operation, Kind, Created, Revision, DocumentID, Format string
 }
 type creationService struct {
  root, registry, subject string
@@ -39,7 +39,7 @@ func (s creationService) valid()bool{return s.active!=nil&&s.active()&&s.cipher!
 // Trusted host reserves an opaque operation, not a caller-selected path. A
 // crash may leave an unpublished orphan. Never reuse a preexisting directory.
 func (s creationService) reserve(ctx context.Context,kind string)(string,error){
- if !s.valid(){return "",errPermission};if kind!="blank"&&kind!="import"{return "",errCreation};if e:=ctx.Err();e!=nil{return "",e}
+ if !s.valid(){return "",errPermission};if kind!="blank"&&kind!="blank-type"&&kind!="import"{return "",errCreation};if e:=ctx.Err();e!=nil{return "",e}
  op,e:=newRevisionID();if e!=nil{return "",e};id,e:=newRevisionID();if e!=nil{return "",e}
  dir:=filepath.Join(s.registry,op);if e=os.Mkdir(dir,0700);e!=nil{return "",errCreation}
  if e=os.Mkdir(filepath.Join(s.root,id),0700);e!=nil{return "",errCreation};if e=syncDirectory(s.root);e!=nil{return "",e}
@@ -50,10 +50,12 @@ func (s creationService) reserve(ctx context.Context,kind string)(string,error){
 }
 func (s creationService) record(op string)(creationRecord,error){
  var r creationRecord;if !revisionID(op){return r,errCreation};dir:=filepath.Join(s.registry,op);if !privateDirectory(dir){return r,errCreation}
- b,e:=readBounded(filepath.Join(dir,"creation.json"),8192);if e!=nil||json.Unmarshal(b,&r)!=nil||r.Version!=1||r.Operation!=op||!revisionID(r.Workspace)||r.Subject==""||len(r.Subject)>512||(r.Kind!="blank"&&r.Kind!="import")||(r.Revision!=""&&(!revisionID(r.Revision)||r.DocumentID==""))||(r.Revision==""&&r.DocumentID!=""){return creationRecord{},errCreation}
+ b,e:=readBounded(filepath.Join(dir,"creation.json"),8192);if e!=nil||json.Unmarshal(b,&r)!=nil||r.Version!=1||r.Operation!=op||!revisionID(r.Workspace)||r.Subject==""||len(r.Subject)>512||(r.Kind!="blank"&&r.Kind!="blank-type"&&r.Kind!="import")||(r.Revision!=""&&(!revisionID(r.Revision)||r.DocumentID==""))||(r.Revision==""&&r.DocumentID!=""){return creationRecord{},errCreation}
+ if r.Format!=""&&(r.Revision==""||(r.Format!="bento/type"&&r.Format!="bento/slides")||(r.Kind=="blank"&&r.Format!="bento/slides")||(r.Kind=="blank-type"&&r.Format!="bento/type")){return creationRecord{},errCreation}
  if _,e=time.Parse(time.RFC3339Nano,r.Created);e!=nil{return creationRecord{},errCreation};return r,nil
 }
 func blankCreation(r creationRecord)[]byte{
+ if r.Kind=="blank-type"{ b,_:=json.Marshal(map[string]any{"format":"bento/type","version":1,"docId":r.Workspace,"title":"Untitled","page":map[string]int{"width":816,"height":1056,"marginX":104,"marginTop":104,"marginBottom":104},"body":[]any{map[string]string{"id":r.Workspace+"-paragraph","kind":"para","text":""}},"footnotes":map[string]any{},"revisions":[]any{},"signatures":map[string]any{}});return b }
  b,_:=json.Marshal(map[string]any{"format":"bento/slides","version":1,"docId":r.Workspace,"title":"Untitled","size":map[string]int{"width":1280,"height":720},"theme":map[string]string{"background":"#FFFFFF","color":"#1E2A3A","accent":"#F7A600","fontFamily":"sans-serif"},"modified":r.Created,"slides":[]any{map[string]any{"id":r.Workspace+"-slide","background":"#FFFFFF","transition":"fade","elements":[]any{},"notes":""}}});return b
 }
 // Bounded structural admission, not full semantic/model validation. Imported
@@ -61,6 +63,7 @@ func blankCreation(r creationRecord)[]byte{
 func importIdentity(data []byte)(string,error){
  if len(data)==0||len(data)>revisionLimit||!utf8.Valid(data){return "",errCreation}
  id,ro,e:=documentIdentity(data);if e!=nil||ro{return "",errCreation}
+ if documentFormat(data)=="bento/type"{return id,nil}
  var doc,size map[string]json.RawMessage;var version int;var width,height float64;var slides []json.RawMessage
  if json.Unmarshal(data,&doc)!=nil||json.Unmarshal(doc["version"],&version)!=nil||version!=1||json.Unmarshal(doc["size"],&size)!=nil||json.Unmarshal(size["width"],&width)!=nil||json.Unmarshal(size["height"],&height)!=nil||math.IsNaN(width)||math.IsNaN(height)||width<1||width>100000||height<1||height>100000||json.Unmarshal(doc["slides"],&slides)!=nil||len(slides)==0||len(slides)>10000{return "",errCreation}
  seen:=map[string]bool{};count:=0
@@ -78,15 +81,15 @@ func (s creationService) complete(ctx context.Context,op string,input []byte)(Cr
  lock:=revisionStore{dir:dir};unlock,e:=lock.lock(ctx);if e!=nil{return empty,e};defer unlock()
  r,e:=s.record(op);if e!=nil||r.Subject!=s.subject{return empty,errPermission};if !s.valid(){return empty,errPermission}
  var data []byte
- if r.Kind=="blank"{if len(input)!=0{return empty,errCreation};data=blankCreation(r)}else{if len(input)==0||len(input)>revisionLimit{return empty,errCreation};data=bytes.Clone(input)};defer clear(data)
- id,e:=importIdentity(data);if e!=nil{return empty,e};if r.Revision!=""&&r.DocumentID!=id{return empty,errConflict}
+ if r.Kind=="blank"||r.Kind=="blank-type"{if len(input)!=0{return empty,errCreation};data=blankCreation(r)}else{if len(input)==0||len(input)>revisionLimit{return empty,errCreation};data=bytes.Clone(input)};defer clear(data)
+ id,e:=importIdentity(data);if e!=nil{return empty,e};if r.Revision!=""&&(r.DocumentID!=id||(r.Format!=""&&r.Format!=documentFormat(data))){return empty,errConflict}
  if !privateDirectory(filepath.Join(s.root,r.Workspace)){return empty,errCreation}
  allow:=func(bool)bool{return s.valid()}
  store,e:=openRevisionPersistence(s.root,r.Workspace,s.subject,s.cipher,allow);if e!=nil{return empty,e}
  rev,e:=store.commit(ctx,"",op,data);if e!=nil{return empty,e}
  if !s.valid(){return empty,errPermission};if e=ctx.Err();e!=nil{return empty,e}
  if r.Revision!=""&&r.Revision!=rev{return empty,errConflict}
- if r.Revision==""{r.Revision=rev;r.DocumentID=id;b,e:=json.Marshal(r);if e!=nil{return empty,errCreation};if e=publish(dir,"creation.json",b);e!=nil{return empty,e}}
+ if r.Revision==""{r.Revision=rev;r.DocumentID=id;r.Format=documentFormat(data);b,e:=json.Marshal(r);if e!=nil{return empty,errCreation};if e=publish(dir,"creation.json",b);e!=nil{return empty,e}}
  if e=syncDirectory(dir);e!=nil{return empty,e};if !s.valid(){return empty,errPermission}
  return CreationReceipt{r.Workspace,op,rev,id},nil
 }

@@ -32,6 +32,7 @@ func projectInventory(data []byte) ([]InventoryObject, error) {
 	if len(data) == 0 || len(data) > 256*1024*1024 {
 		return nil, errInventory
 	}
+	if documentFormat(data) == "bento/type" { return projectTextInventory(data) }
 	var doc struct {
 		Format                  string
 		DocID                   string
@@ -135,4 +136,27 @@ func projectInventory(data []byte) ([]InventoryObject, error) {
 		}
 	}
 	return objects, nil
+}
+
+func projectTextInventory(data []byte) ([]InventoryObject,error) {
+	id,_,e:=textProfile(data); if e!=nil{return nil,errInventory}
+	var d struct { Body []json.RawMessage; Page json.RawMessage }
+	if json.Unmarshal(data,&d)!=nil{return nil,errInventory}
+	root:=logicalID(id,"document")
+	rows:=[]InventoryObject{
+		{root,"document",len(data),[]string{},"unknown","unknown","committed"},
+		{logicalID(id,"page"),"page-spec",len(d.Page),[]string{root},"unknown","unknown","committed"},
+	}
+	tables:=map[string]int{}
+	for _,raw:=range d.Body {
+		var b struct { ID,Kind string; Cell *struct{Table string} }
+		if json.Unmarshal(raw,&b)!=nil{return nil,errInventory}
+		kind:="text-block";refs:=[]string{root}
+		if b.Kind=="cell"&&b.Cell!=nil{
+			kind="table-cell";tid:=logicalID(id,"table",b.Cell.Table);refs=append(refs,tid)
+			if index,ok:=tables[tid];ok{rows[index].Bytes+=len(raw)}else{tables[tid]=len(rows);rows=append(rows,InventoryObject{tid,"table",len(raw),[]string{root},"unknown","unknown","committed"})}
+		}
+		rows=append(rows,InventoryObject{logicalID(id,"block",b.ID),kind,len(raw),refs,"unknown","unknown","committed"})
+	}
+	return rows,nil
 }

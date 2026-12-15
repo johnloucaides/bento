@@ -57,3 +57,25 @@ func(s *PublishedSession) RunHeadlessEditor(ctx context.Context,m RendererManife
  _ = child.Close();cancel();serveErr:=<-done
  if e!=nil{return e};return serveErr
 }
+
+func(s *PublishedSession) CreateComment(ctx context.Context,workspace string,q CommentRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.createComment(ctx,workspace,q)
+}
+
+// Trusted host only: never pass this session or workspace selector into a renderer.
+func(s *PublishedSession) ReviewSnapshot(ctx context.Context,workspace,revision string)(ReviewSnapshot,error){
+ if s==nil{return ReviewSnapshot{},errPermission}
+ return s.host.reviewSnapshot(ctx,workspace,revision)
+}
+func(s *PublishedSession) ActOnReview(ctx context.Context,workspace string,q ReviewActionRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.actOnReview(ctx,workspace,q)
+}
+
+ // Trusted supervisor only. Accepting a proposal changes document bytes;
+ // graphical clients must reload the acknowledged revision, not just its ID.
+func(s *PublishedSession) ActOnChange(ctx context.Context,workspace string,q ChangeRequest)(CommentReceipt,error){
+ if s==nil{return CommentReceipt{},errPermission}
+ return s.host.actOnChange(ctx,workspace,q)
+}
