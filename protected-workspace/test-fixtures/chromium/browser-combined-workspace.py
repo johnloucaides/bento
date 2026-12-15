@@ -116,6 +116,28 @@ def run(source, out):
             editor.get_by_role("button", name="Undo", exact=True).click()
             expect(paragraphs).to_have_count(1)
             expect(para).to_have_text("alpha beta")
+            # Chromium composition-event sequence; no OS IME is claimed.
+            para.evaluate("""node => {
+                node.focus();
+                const r = document.createRange();
+                r.selectNodeContents(node);
+                const s = window.getSelection();
+                s.removeAllRanges(); s.addRange(r);
+                node.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+                const preview = new InputEvent('beforeinput', {
+                    inputType:'insertCompositionText', data:'仮', isComposing:true,
+                    bubbles:true, cancelable:true
+                });
+                if (!node.dispatchEvent(preview)) throw Error('composition preview refused');
+                node.textContent = '仮';
+                node.dispatchEvent(new InputEvent('input', {
+                    inputType:'insertCompositionText', data:'仮', isComposing:true, bubbles:true
+                }));
+                node.dispatchEvent(new CompositionEvent('compositionend', {data:'日本語',bubbles:true}));
+            }""")
+            expect(para).to_have_text("日本語")
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(para).to_have_text("alpha beta")
             editor.get_by_role("button", name="Select all document text", exact=True).click()
             editor.get_by_role("button", name="Bold", exact=True).click()
             expect(para.locator("strong")).to_have_text("alpha beta")
