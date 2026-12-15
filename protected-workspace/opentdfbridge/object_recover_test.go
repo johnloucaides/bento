@@ -86,7 +86,9 @@ func TestPublishedObjectRecoveryDenials(t *testing.T) {
 			case "missing verifier":
 				verify = nil
 			case "historical verifier denies":
-				verify = func(context.Context, [48]byte, []byte, objectSelection, *pendingObjectSet) error { return errPermission }
+				verify = func(context.Context, [48]byte, []byte, objectSelection, *pendingObjectSet) error {
+					return errPermission
+				}
 			case "missing status":
 				status = nil
 			case "status denied":
