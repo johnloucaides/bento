@@ -56,7 +56,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
  const tools=make('div','office-slide-tools');tools.append(...before,notice);
  const stage=make('div','office-slide-stage');stage.append(surface);
  const center=make('section','office-slide-center');center.append(tools,stage,notes);
- const props=make('aside','office-properties');props.setAttribute('aria-label','Slide object properties');props.append(make('h2','','Properties'),make('p','office-hint','Click a text box to select it. Double-click to edit directly on the slide, or use the Text field below. Changes apply as you type. Press Esc to finish.'));
+ const props=make('aside','office-properties');props.setAttribute('aria-label','Slide object properties');props.append(make('h2','','Properties'),make('p','office-hint','Click a text box to select it. Double-click to edit directly on the slide, or use the Text field below. Changes apply as you type. Press Esc to finish. Use properties to resize rotated objects.'));
  for(const node of after){if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement||node instanceof HTMLSelectElement){const label=make('label','office-property');label.append(make('span','',node.getAttribute('aria-label')??'Value'),node);props.append(label);}else props.append(node);}
  const body=make('div','office-presentation-layout');body.append(left,center,props);root.replaceChildren(top,body);root.classList.add('office-presentation');
  for(const b of root.querySelectorAll('button'))decorateTool(b);
@@ -70,7 +70,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
   for(let i=0;i<d.slides.length;i++){const slide=d.slides[i];let b=existing[i];if(!b){b=make('button','office-thumb');b.type='button';b.setAttribute('aria-label','Go to slide '+(i+1));b.onclick=()=>{const target=doc().slides.findIndex(s=>s.id===slide.id);if(target>=0)slides.navigate(target);draw();};thumbs.append(b);}
    b.setAttribute('aria-current',i===selected?'true':'false');if(existing[i]&&i!==selected)continue;const key=JSON.stringify([slide.background,slide.elements]);if(thumbKeys.get(b)===key)continue;thumbKeys.set(b,key);
    const mini=make('div','office-thumb-paper');mini.style.background=slide.background;
-   for(const e of slide.elements){const block=make('div','office-thumb-object');block.style.cssText='left:'+e.x/960*100+'%;top:'+e.y/540*100+'%;width:'+e.w/960*100+'%;height:'+e.h/540*100+'%;';if(e.type==='shape')block.style.background=e.fill??'#ddd';else if(e.type==='text'){block.textContent=plainText(e.html)??'';block.style.color=e.color??'#222';block.style.fontSize=Math.max(5,(e.fontSize??32)/6)+'px';}mini.append(block);}
+   for(const e of slide.elements){const block=make('div','office-thumb-object');block.style.cssText='left:'+e.x/960*100+'%;top:'+e.y/540*100+'%;width:'+e.w/960*100+'%;height:'+e.h/540*100+'%;transform:rotate('+(e.rotation??0)+'deg);';if(e.type==='shape')block.style.background=e.fill??'#ddd';else if(e.type==='text'){block.textContent=plainText(e.html)??'';block.style.color=e.color??'#222';block.style.fontSize=Math.max(5,(e.fontSize??32)/6)+'px';}mini.append(block);}
    b.replaceChildren(make('span','office-thumb-number',String(i+1)),mini);
   }
  }
