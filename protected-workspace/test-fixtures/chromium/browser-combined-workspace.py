@@ -103,6 +103,21 @@ def run(source, out):
             editor.get_by_role("button", name="Apply geometry", exact=True).click()
             expect(editor.get_by_label("X", exact=True)).to_have_value("200")
             expect(editor.get_by_label("Y", exact=True)).to_have_value("150")
+            editor.get_by_label("Rotation", exact=True).fill("15")
+            editor.get_by_label("Rotation", exact=True).press("Tab")
+            expect(editor.get_by_label("Rotation", exact=True)).to_have_value("15")
+            original_id = editor.get_by_label("Object", exact=True).input_value()
+            editor.get_by_role("button", name="Duplicate object", exact=True).click()
+            assert editor.get_by_label("Object", exact=True).input_value() != original_id
+            expect(editor.get_by_label("Rotation", exact=True)).to_have_value("15")
+            text_field.fill("Independent duplicate")
+            expect(canvas.get_by_role("button", name="Text box: Added text box", exact=True)).to_be_visible()
+            editor.get_by_role("button", name="Delete object", exact=True).click()
+            editor.get_by_role("button", name="Cancel object deletion", exact=True).click()
+            expect(text_field).to_have_value("Independent duplicate")
+            editor.get_by_role("button", name="Delete object", exact=True).click()
+            editor.get_by_role("button", name="Confirm object deletion", exact=True).click()
+            expect(canvas.get_by_role("button", name="Text box: Independent duplicate", exact=True)).to_have_count(0)
             editor.get_by_role("button", name="Add shape", exact=True).click()
             expect(text_field).to_be_disabled()
             editor.get_by_role("button", name="Next slide", exact=True).click()
@@ -169,7 +184,8 @@ def run(source, out):
             expect(canvas.get_by_role("button", name="Text box: Second slide edited", exact=True)).to_be_visible()
             editor.get_by_role("button", name="Next slide", exact=True).click()
             expect(canvas.get_by_role("button", name="Text box: Inserted slide", exact=True)).to_be_visible()
-            for action in ("Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
+            expect(editor.get_by_label("Rotation", exact=True)).to_be_disabled()
+            for action in ("Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
                 expect(editor.get_by_role("button", name=action, exact=True)).to_be_disabled()
             editor.get_by_role("button", name="Close", exact=True).click()
             with page.expect_download(timeout=15000) as info:
