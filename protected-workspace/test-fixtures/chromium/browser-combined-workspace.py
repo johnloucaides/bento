@@ -81,6 +81,41 @@ def run(source, out):
             expect(para).to_have_text("<img src=x> & plain text")
             editor.get_by_role("button", name="Undo", exact=True).click()
             expect(para).to_have_text("alpha beta")
+            para.press("End")
+            para.press("Enter")
+            paragraphs = body.locator('[data-kind="para"]')
+            expect(paragraphs).to_have_count(2)
+            page.keyboard.type("second")
+            expect(paragraphs.nth(1)).to_have_text("second")
+            para.evaluate("""node => {
+                node.focus();
+                const last = node.parentElement.querySelectorAll('[data-kind="para"]')[1];
+                const range = document.createRange();
+                range.setStart(node.firstChild, 2);
+                range.setEnd(last.firstChild, 2);
+                const selection = window.getSelection();
+                selection.removeAllRanges(); selection.addRange(range);
+                const data = new DataTransfer();
+                data.setData('text/plain', 'X');
+                node.dispatchEvent(new ClipboardEvent('paste', {
+                    clipboardData:data, bubbles:true, cancelable:true
+                }));
+            }""")
+            expect(paragraphs).to_have_count(1)
+            expect(para).to_have_text("alXcond")
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(paragraphs).to_have_count(2)
+            expect(paragraphs.nth(1)).to_have_text("second")
+            editor.get_by_role("button", name="Select all document text", exact=True).click()
+            page.keyboard.press("Backspace")
+            expect(paragraphs).to_have_count(1)
+            expect(para).to_have_text("")
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(paragraphs).to_have_count(2)
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(paragraphs).to_have_count(1)
+            expect(para).to_have_text("alpha beta")
             editor.get_by_role("button", name="Select all document text", exact=True).click()
             editor.get_by_role("button", name="Bold", exact=True).click()
             expect(para.locator("strong")).to_have_text("alpha beta")
