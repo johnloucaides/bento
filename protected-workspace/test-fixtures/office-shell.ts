@@ -1,6 +1,7 @@
 // Preview-only layout: move existing controls, never replace their handlers.
 import {decorateTool,setIcon,iconLabel,type OfficeIcon} from './office-icons.ts';
 import type {SlideAction,SlideControls} from '../../slides/src/protected-editor.ts';
+import {embeddedPNG} from '../../slides/src/protected-canvas-media.ts';
 import {plainText,type CanvasElement} from '../../slides/src/protected-canvas.ts';
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;};
 const group=(label:string,nodes:Element[])=>{const g=make('div','office-toolgroup');const controls=make('div','office-controls');controls.append(...nodes);g.append(controls,make('small','office-group-label',label));return g;};
@@ -70,7 +71,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
   for(let i=0;i<d.slides.length;i++){const slide=d.slides[i];let b=existing[i];if(!b){b=make('button','office-thumb');b.type='button';b.setAttribute('aria-label','Go to slide '+(i+1));b.onclick=()=>{const target=doc().slides.findIndex(s=>s.id===slide.id);if(target>=0)slides.navigate(target);draw();};thumbs.append(b);}
    b.setAttribute('aria-current',i===selected?'true':'false');if(existing[i]&&i!==selected)continue;const key=JSON.stringify([slide.background,slide.elements]);if(thumbKeys.get(b)===key)continue;thumbKeys.set(b,key);
    const mini=make('div','office-thumb-paper');mini.style.background=slide.background;
-   for(const e of slide.elements){const block=make('div','office-thumb-object');block.style.cssText='left:'+e.x/960*100+'%;top:'+e.y/540*100+'%;width:'+e.w/960*100+'%;height:'+e.h/540*100+'%;transform:rotate('+(e.rotation??0)+'deg);';if(e.type==='shape')block.style.background=e.fill??'#ddd';else if(e.type==='text'){block.textContent=plainText(e.html)??'';block.style.color=e.color??'#222';block.style.fontSize=Math.max(5,(e.fontSize??32)/6)+'px';}mini.append(block);}
+   for(const e of slide.elements){const block=make('div','office-thumb-object');block.style.cssText='left:'+e.x/960*100+'%;top:'+e.y/540*100+'%;width:'+e.w/960*100+'%;height:'+e.h/540*100+'%;transform:rotate('+(e.rotation??0)+'deg);';if(e.type==='image'){const src=embeddedPNG(undefined,e.src);if(src){const img=make('img');img.src=src;img.alt='';img.style.cssText='width:100%;height:100%;object-fit:contain';block.append(img);}}else if(e.type==='shape')block.style.background=e.fill??'#ddd';else if(e.type==='text'){block.textContent=plainText(e.html)??'';block.style.color=e.color??'#222';block.style.fontSize=Math.max(5,(e.fontSize??32)/6)+'px';}mini.append(block);}
    b.replaceChildren(make('span','office-thumb-number',String(i+1)),mini);
   }
  }
