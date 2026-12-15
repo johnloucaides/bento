@@ -21,7 +21,7 @@ type portableRevisionSource struct {
  Ciphertext []byte
 }
 type portableSource struct {
- Workspace, Head string
+ Workspace, Head, Genesis, GenesisOperation, DocumentID, Format string
  Revisions []portableRevisionSource
 }
 
@@ -44,7 +44,7 @@ func (h publishedHost) collectPortableSource(ctx context.Context, id, head strin
  x,e:=s.index();if e!=nil{return empty,e}
  if len(x.Revisions)==0||len(x.Revisions)>portableSourceRevisions||x.Revisions[0].ID!=r.Revision||x.Revisions[0].Operation!=r.Operation{return empty,errRevision}
  if x.Head!=head{return empty,errConflict}
- out:=portableSource{Workspace:id,Head:head,Revisions:make([]portableRevisionSource,0,len(x.Revisions))}
+ out:=portableSource{Workspace:id,Head:head,Genesis:r.Revision,GenesisOperation:r.Operation,DocumentID:r.DocumentID,Revisions:make([]portableRevisionSource,0,len(x.Revisions))}
  remaining:=portableSourceLimit;format:=record.Format
  for _,m:=range x.Revisions{
   if e=check();e!=nil{return empty,e}
@@ -61,5 +61,6 @@ func (h publishedHost) collectPortableSource(ctx context.Context, id, head strin
   remaining-=len(sealed)
  }
  if e=check();e!=nil{return empty,e}
+ out.Format=format
  return out,nil
 }
