@@ -8,7 +8,7 @@ export interface CanvasElement {
   src?: string; fit?: string; radius?: number; stroke?: string; strokeWidth?: number
   align?: string; fontWeight?: number; lineHeight?: number
 }
-export interface CanvasDoc { size: { width:number; height:number }; assets?: Record<string,string>; slides: { background?:string; elements:CanvasElement[] }[] }
+export interface CanvasDoc { size: { width:number; height:number }; assets?: Record<string,string>; slides: { id?:string; background?:string; elements:CanvasElement[] }[] }
 export type Geometry = Pick<CanvasElement,'x'|'y'|'w'|'h'>
 const safeNumber = (v:unknown): v is number => typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=100000
 const box = (e:Geometry) => [e.x,e.y,e.w,e.h].every(safeNumber)&&e.w>0&&e.h>0
@@ -64,7 +64,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   const inputs=fields.map((_,i)=>{const input=make('input');input.type='number';input.setAttribute('aria-label',labels.geometry[i]??fields[i]);return input})
   const text=make('textarea');text.setAttribute('aria-label',labels.text);text.maxLength=4096;text.placeholder='Select a text box on the slide to edit';text.autocomplete='off';text.spellcheck=false
   const geometry=make('button'),applyText=make('button');geometry.type=applyText.type='button';geometry.textContent=labels.apply;applyText.textContent=labels.applyText??(labels.apply+' '+labels.text)
-  let selected='',lastIndex=-1,closed=false,lastTap:{id:string;at:number}|undefined
+  let selected='',lastIndex=-1,lastSlide:string|undefined,closed=false,lastTap:{id:string;at:number}|undefined
   let activeInline: HTMLTextAreaElement|undefined
   let drag: {id:string; index:number; pointer:number; x:number; y:number; start:Geometry; resize:boolean; node:SVGGElement}|undefined
   const addText=make('button'),addShape=make('button');addText.type=addShape.type='button';addText.textContent=labels.addText??'';addShape.textContent=labels.addShape??''
@@ -82,7 +82,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
     activeInline=undefined
     cancelDrag()
     const doc=ctx.doc(),index=ctx.index(),elements=doc.slides[index]?.elements??[]
-    if(lastIndex!==index){selected=elements.find(e=>e.type==='text'&&canEditCanvas(doc,index,e.id))?.id??'';lastIndex=index;lastTap=undefined}
+    if(lastIndex!==index||lastSlide!==doc.slides[index]?.id){selected=elements.find(e=>e.type==='text'&&canEditCanvas(doc,index,e.id))?.id??'';lastIndex=index;lastSlide=doc.slides[index]?.id;lastTap=undefined}
     const width=doc.size.width,height=doc.size.height
     surface.replaceChildren();select.replaceChildren();notice.textContent=labels.approximate
     if(!safeNumber(width)||!safeNumber(height)||width<=0||height<=0||elements.length>1000){notice.textContent=labels.unsupported;selected=''}
