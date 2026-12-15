@@ -41,8 +41,8 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
  const [title,position,previous,next,canvas,notes,save,close,status]=Array.from(root.children) as HTMLElement[];
  if(!status||!canvas)return;
  const top=make('header','office-editor-top');
- const undo=make('button'),redo=make('button');undo.type=redo.type='button';setIcon(undo,'undo','Undo presentation',true);setIcon(redo,'redo','Redo presentation',true);
- undo.onclick=()=>{if(!undo.disabled)slides.history('undo');};redo.onclick=()=>{if(!redo.disabled)slides.history('redo');};const present=make('button');present.type='button';setIcon(present,'deck','Present');top.append(title,undo,redo,present,save,close,status);
+ const undo=make('button'),redo=make('button');undo.type=redo.type='button';setIcon(undo,'undo','Undo presentation',true,'Ctrl/⌘+Z');setIcon(redo,'redo','Redo presentation',true,'Ctrl/⌘+Shift+Z');
+ undo.onclick=()=>{if(!undo.disabled)slides.history('undo');};redo.onclick=()=>{if(!redo.disabled)slides.history('redo');};const present=make('button');present.type='button';setIcon(present,'deck','Present',false,'Ctrl/⌘+Shift+Enter');top.append(title,undo,redo,present,save,close,status);
  const left=make('aside','office-slide-list');left.setAttribute('aria-label','Slides');
  const nav=make('div','office-slide-nav');nav.append(previous,position,next);
  const management=make('div','office-choice-tools');management.style.flexWrap='wrap';management.setAttribute('role','group');management.setAttribute('aria-label','Slide management');
@@ -73,8 +73,49 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
  present.onclick=()=>{if(playing||!root.contains(present)||!slides.canPresent())return;playIndex=slides.index();playing=true;if(!slides.setPlayback(true)){playing=false;return;}top.hidden=body.hidden=true;top.inert=body.inert=true;playback.hidden=false;renderPlayback();if(playing)playback.focus();};
  playPrev.onclick=()=>movePlayback(playIndex-1);playNext.onclick=()=>movePlayback(playIndex+1);exit.onclick=stopPlayback;
  playback.addEventListener('keydown',event=>{if(!playing||!root.contains(playback)||event.isComposing||event.ctrlKey||event.metaKey||event.altKey)return;let target=playIndex;switch(event.key){case 'Escape':event.preventDefault();stopPlayback();return;case 'ArrowLeft':case 'ArrowUp':case 'PageUp':target--;break;case 'ArrowRight':case 'ArrowDown':case 'PageDown':target++;break;case 'Home':target=0;break;case 'End':target=doc().slides.length-1;break;case ' ':if(event.target!==playback)return;target+=event.shiftKey?-1:1;break;default:return;}event.preventDefault();movePlayback(target);});
+ // Bind to this mount's two editor panels, not document or persistent root.
+ // Native controls keep their editing shortcuts; playback has its own keys.
+ const findButton=(name:string)=>Array.from(body.querySelectorAll('button')).find(b=>(b.getAttribute('aria-label')??b.textContent)===name);
+ const usable=(b:HTMLButtonElement|undefined)=>!!b&&!b.disabled&&!b.hidden&&root.contains(b);
+ const focusObject=()=>{const field=props.querySelector('select');if(field)Array.from(surface.querySelectorAll('g')).find(g=>g.getAttribute('data-object-id')===field.value)?.focus();};
+ function editKey(event:KeyboardEvent){
+  if(playing||!root.contains(body)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.repeat||event.altKey)return;
+  const target=event.target as Element|null;
+  if(!target||typeof target.getAttribute!=='function'||!(top.contains(target)||body.contains(target)))return;
+  for(let n:Element|null=target;n&&n!==root;n=n.parentElement){
+   const editable=n.getAttribute('contenteditable');if(['input','textarea','select'].includes(n.localName)||n.getAttribute('role')==='textbox'||(editable!==null&&editable!=='false'))return;
+  }
+  const mod=event.ctrlKey!==event.metaKey&&!!(event.ctrlKey||event.metaKey),plain=!event.ctrlKey&&!event.metaKey;
+  const key=event.key.toLowerCase(),onCanvas=surface!.contains(target);
+  const object=target.closest('[data-object-id]'),onSelectedObject=onCanvas&&!!object&&object.getAttribute('data-object-id')===props.querySelector('select')?.value;
+  let action:HTMLButtonElement|undefined,restore=false,cancelFocus=false;
+  if(mod){
+   if(key==='z'){action=event.shiftKey?redo:undo;restore=onCanvas;}
+   else if(key==='y'&&!event.shiftKey){action=redo;restore=onCanvas;}
+   else if(key==='s'&&!event.shiftKey)action=save as HTMLButtonElement;
+   else if(key==='d'&&!event.shiftKey&&onSelectedObject){action=findButton('Duplicate object');restore=true;}
+   else if(key==='enter'&&event.shiftKey)action=present;
+  }else if(plain&&!event.shiftKey){
+   if(key==='pageup'){action=previous as HTMLButtonElement;restore=onCanvas;}
+   else if(key==='pagedown'){action=next as HTMLButtonElement;restore=onCanvas;}
+   else if(key==='delete'&&onSelectedObject){action=findButton('Delete object');cancelFocus=true;}
+   else if(key==='escape'){
+    const cancelObject=findButton('Cancel object deletion'),multi=findButton('Multi-select objects');
+    if(usable(cancelObject)){action=cancelObject;restore=true;}
+    else if(!confirm.hidden&&usable(no))action=no;
+    else if(multi?.getAttribute('aria-pressed')==='true'&&usable(multi))action=multi;
+   }
+  }
+  if(!action||!usable(action))return;
+  event.preventDefault();event.stopPropagation();action.click();
+  if(cancelFocus){const b=findButton('Cancel object deletion');if(usable(b))b?.focus();}
+  else if(restore)focusObject();
+ }
+ top.addEventListener('keydown',editKey);body.addEventListener('keydown',editKey);
  root.replaceChildren(top,body,playback);root.classList.add('office-presentation');
  for(const b of root.querySelectorAll('button'))decorateTool(b);
+ const keyHints:readonly [HTMLButtonElement|undefined,string,string][]=[[undo,'Control+Z Meta+Z','Ctrl/⌘+Z'],[redo,'Control+Shift+Z Meta+Shift+Z Control+Y Meta+Y','Ctrl/⌘+Shift+Z or Ctrl/⌘+Y'],[save as HTMLButtonElement,'Control+S Meta+S','Ctrl/⌘+S'],[present,'Control+Shift+Enter Meta+Shift+Enter','Ctrl/⌘+Shift+Enter'],[previous as HTMLButtonElement,'PageUp','Page Up'],[next as HTMLButtonElement,'PageDown','Page Down'],[findButton('Duplicate object'),'Control+D Meta+D','Ctrl/⌘+D (canvas focus)'],[findButton('Delete object'),'Delete','Delete (canvas focus; confirm)']];
+ for(const [b,keys,hint] of keyHints)if(b){b.setAttribute('aria-keyshortcuts',keys);b.title=(b.getAttribute('aria-label')??b.textContent??'')+' ('+hint+')';}
  iconLabel(left.querySelector('h2')!,'panelLeft','Slides');iconLabel(props.querySelector('h2')!,'panelRight','Properties');iconLabel(notes,'notes','Speaker notes');
  let selected=0,signature='',pending=false;const thumbKeys=new WeakMap<HTMLButtonElement,string>();
  function draw(){pending=false;if(!root.contains(thumbs))return;const d=doc();selected=slides.index();
