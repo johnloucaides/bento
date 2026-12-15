@@ -258,6 +258,18 @@ export function renderPreviewSheet(root:HTMLElement,doc:TextDoc,sheet:PreviewShe
   }
   page.append(header,content,footer);root.replaceChildren(page);return content;
 }
+// Bounded print staging uses the same static renderer, never the editable DOM.
+export const PRINT_SHEET_LIMIT=64;
+export function printSheetFits(p:TextDoc['page'],sheet:PreviewSheet,page:HTMLElement,content:HTMLElement):boolean{
+  if(sheet.overflow)return false;
+  const box=page.getBoundingClientRect(),inner=content.getBoundingClientRect(),available=p.height-p.marginTop-p.marginBottom,width=p.width-2*p.marginX;
+  const fits=(n:number,max:number)=>Number.isFinite(n)&&n>=0&&n<=max+1;
+  return box.width>=p.width-1&&box.height>=p.height-1&&fits(box.width,p.width)&&fits(box.height,p.height)&&fits(inner.width,width)&&fits(inner.height,available)&&fits(content.scrollWidth,width)&&fits(content.scrollHeight,available)&&fits(page.scrollWidth,p.width)&&fits(page.scrollHeight,p.height);
+}
+export function printStageCSS(p:TextDoc['page']):string{
+  if(!paperSize(p))throw Error('unsupported print paper');
+  return '@media print{@page{size:'+p.width+'px '+p.height+'px;margin:0}body[data-forge-print-ready] > :not([data-forge-print-stage]){display:none!important}body[data-forge-print-ready]{margin:0!important;padding:0!important;background:white!important}body[data-forge-print-ready] > [data-forge-print-stage]{position:static!important;visibility:visible!important;pointer-events:auto!important;margin:0!important;padding:0!important;display:block!important}body:not([data-forge-print-ready]) > [data-forge-print-stage]{display:none!important}[data-forge-print-stage] article{break-after:page;break-inside:avoid;page-break-after:always;page-break-inside:avoid}[data-forge-print-stage] article:last-child{break-after:auto;page-break-after:auto}}';
+}
 export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean;samplePagination?:boolean;images?:DocumentImageAdapter}={}){
   const session=await (options.images?.open??openProtectedType)(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
@@ -305,6 +317,50 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   if(options.samplePagination){
     furniturePanel.append(previewToggle);previewToggle.setAttribute('aria-expanded','false');previewToggle.onclick=()=>{if(closed||composing||!layout||session.status()==='denied'||session.status()==='closed'||session.status()==='conflict')return;previewOpen=true;previewIndex=0;previewPanel.hidden=false;previewToggle.setAttribute('aria-expanded','true');rebuildPreview();previewPanel.scrollIntoView?.({block:'start'});};
     previewClose.onclick=()=>{clearPreview();previewToggle.focus();};sheetBack.onclick=()=>{if(previewOpen&&previewSheets&&previewIndex>0){previewIndex--;showPreview();}};sheetNext.onclick=()=>{if(previewOpen&&previewSheets&&previewIndex+1<previewSheets.length){previewIndex++;showPreview();}};
+  }
+  const preparePrint=make('button','Prepare document print'),printNow=make('button','Print prepared document'),cancelPrint=make('button','Cancel print preparation'),printInfo=make('p');
+  for(const b of [preparePrint,printNow,cancelPrint])b.type='button';
+  printInfo.setAttribute('aria-live','polite');printNow.disabled=cancelPrint.disabled=true;
+  type PrintTicket={stage:HTMLElement;store:TextStore;doc:TextDoc;revision:number;checks:{sheet:PreviewSheet;page:HTMLElement;content:HTMLElement}[];ready:boolean;printing?:boolean;cleanup?:()=>void};
+  let printTicket:PrintTicket|null=null;
+  const printAllowed=()=>!!options.samplePagination&&!closed&&!saving&&!reviewBusy&&!composing&&!cellRange&&!imageBusy&&!!layout&&layout.complete&&!['conflict','denied','closed'].includes(session.status())&&!furnitureTextPending();
+  const ownsPrint=(t:PrintTicket)=>printTicket===t&&printAllowed()&&t.store===store&&t.doc===store.doc&&t.revision===store.revision&&document.body.contains(t.stage);
+  function clearPrint(message=''){
+    const prior=printTicket;printTicket=null;
+    if(prior){prior.cleanup?.();document.body.removeAttribute('data-forge-print-ready');prior.stage.remove();}
+    printNow.disabled=cancelPrint.disabled=true;printInfo.textContent=message;
+  }
+  function refreshPrint(){if(!options.samplePagination)return;if(printTicket&&!ownsPrint(printTicket))clearPrint('Print preparation invalidated');preparePrint.disabled=!printAllowed()||!!printTicket;}
+  function sheetsFit(t:PrintTicket){return t.checks.every(c=>printSheetFits(t.doc.page,c.sheet,c.page,c.content));}
+  async function prepareDocumentPrint(){
+    if(!printAllowed()||printTicket)return;
+    const doc=store.doc,p=doc.page;let t:PrintTicket|null=null;
+    try{
+      const sheets=planPreviewSheets(measurePreviewUnits(paper,doc.body,nodes),p.height-p.marginTop-p.marginBottom);
+      if(sheets.length>PRINT_SHEET_LIMIT||sheets.some(s=>s.overflow))throw Error('Page exceeds print bounds or sheet limit');
+      const stage=make('div');stage.setAttribute('data-forge-print-stage','true');stage.setAttribute('aria-hidden','true');stage.style.cssText='position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none;width:'+p.width+'px;';
+      const css=make('style',printStageCSS(p));stage.append(css);
+      t={stage,store,doc,revision:store.revision,checks:[],ready:false};printTicket=t;preparePrint.disabled=true;cancelPrint.disabled=false;printInfo.textContent='Checking print sheets…';
+      let count=0;
+      for(const [i,sheet] of sheets.entries()){
+        const temp=make('div'),content=renderPreviewSheet(temp,doc,sheet,i+1,sheets.length,options.images),page=temp.children[0] as HTMLElement;
+        count+=page.querySelectorAll('*').length;if(count>20000)throw Error('Print element limit');stage.append(page);t.checks.push({sheet,page,content});
+      }
+      document.body.append(stage);
+      // Decode images before checking their actual geometry, not just their headers.
+      for(const img of Array.from(stage.querySelectorAll('img'))){await img.decode();if(!ownsPrint(t))return;if(!img.complete||!img.naturalWidth||!img.naturalHeight)throw Error('Image could not be decoded');}
+      if(!ownsPrint(t))return;
+      if(!sheetsFit(t))throw Error('Rendered sheet exceeds print bounds');
+      t.ready=true;printNow.disabled=false;printInfo.textContent=sheets.length+' print sheet(s) ready. Use matching paper size and 100% scale; turn off browser headers and footers.';
+    }catch{if(!t||printTicket===t){clearPrint('Print refused: oversized content, image decode or layout limit');refreshPrint();}}
+  }
+  if(options.samplePagination){
+    furniturePanel.append(preparePrint,printNow,cancelPrint,printInfo);
+    preparePrint.onclick=()=>{void prepareDocumentPrint();};cancelPrint.onclick=()=>{clearPrint('Print preparation cancelled');refreshPrint();};
+    printNow.onclick=()=>{const t=printTicket;if(t?.printing)return;if(!t?.ready||!ownsPrint(t)||!sheetsFit(t)){clearPrint('Print refused: stale or oversized layout');refreshPrint();return;}const win=document.defaultView;if(!win||typeof win.print!=='function'){clearPrint('Browser printing unavailable');refreshPrint();return;}
+      t.printing=true;printNow.disabled=true;document.body.setAttribute('data-forge-print-ready','true');const done=()=>{if(printTicket===t){clearPrint('Print dialog closed');refreshPrint();schedule();}};t.cleanup=()=>win.removeEventListener('afterprint',done);win.addEventListener('afterprint',done,{once:true});
+      try{win.print();}catch{clearPrint('Browser printing unavailable');refreshPrint();}
+    };
   }
   let layout:ReturnType<typeof logicalPages>|null=null;
   const pageBack=make('button','Previous page'),pageNext=make('button','Next page'),pageGo=make('button','Go to page'),layoutStatus=make('small');
@@ -386,7 +442,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   for(const [field,label] of [[headerInput,'Header text'],[footerInput,'Footer text']] as const){
     field.type='text';field.maxLength=PAGE_FURNITURE_LIMIT;field.setAttribute('aria-label',label);field.placeholder=label;
     const wrapper=make('label',label);wrapper.append(field);furnitureTools.append(wrapper);
-    field.onchange=()=>{applyFurnitureText();};
+    field.oninput=refreshPrint;field.onchange=()=>{applyFurnitureText();refreshPrint();};
     field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();applyFurnitureText();}};
   }
   function furnitureTextPending(){return headerInput.value!==(store.doc.page.header??'')||footerInput.value!==(store.doc.page.footer??'');}
@@ -461,10 +517,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   imageFile.addEventListener('cancel',()=>{imageTicket=null;imageEpoch++;});
   imageFile.addEventListener('change',()=>{void(async()=>{
     const ticket=imageTicket,file=imageFile.files?.[0];imageTicket=null;imageFile.value='';if(!ticket||!file||!canInsertImage()||ticket.target!==imageTarget()||ticket.revision!==store.revision||ticket.store!==store)return;
-    imageBusy=true;imageControls();const owns=()=>!closed&&!locked()&&!saving&&store===ticket.store&&store.revision===ticket.revision&&imageTarget()===ticket.target&&imageEpoch===ticket.epoch&&root.contains(imageTools);
+    imageBusy=true;imageControls();refreshPrint();const owns=()=>!closed&&!locked()&&!saving&&store===ticket.store&&store.revision===ticket.revision&&imageTarget()===ticket.target&&imageEpoch===ticket.epoch&&root.contains(imageTools);
     try{const image=await options.images!.read(file);if(!owns())return;const id=options.images!.insert(store,ticket.target,image);if(!id)throw Error('image limit');render();selectImage(id);nodes.get(id)?.focus();}
     catch{if(owns())status.textContent='Image refused: choose a supported PNG within sample limits';}
-    finally{imageBusy=false;if(!closed)imageControls();}
+    finally{imageBusy=false;if(!closed){imageControls();refreshPrint();}}
   })();});
   const add=button('Add paragraph',()=>{if(locked())return;const id=freshID();apply(()=>store.change(d=>d.body.push({id,kind:'para',text:''})),{id,from:0,to:0});});
   const tableRows=make('input'),tableCols=make('input');
@@ -698,7 +754,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
-  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;clearPreview();cellRange=null;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;clearPrint();clearPreview();cellRange=null;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -819,7 +875,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   function schedule(){
     cancelAnimationFrame(raf);
-    if(options.samplePagination){layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Measuring layout…';if(previewOpen){previewSheets=null;sheetStage.replaceChildren();sheetBack.disabled=sheetNext.disabled=true;sheetInfo.textContent='Measuring preview…';}}
+    if(printTicket?.printing&&ownsPrint(printTicket))return;
+    if(printTicket)clearPrint('Print preparation invalidated by layout change');
+    if(options.samplePagination){preparePrint.disabled=true;layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Measuring layout…';if(previewOpen){previewSheets=null;sheetStage.replaceChildren();sheetBack.disabled=sheetNext.disabled=true;sheetInfo.textContent='Measuring preview…';}}
     raf=requestAnimationFrame(()=>{if(closed)return;try{
       const doc=store.doc;
       if(options.samplePagination){
@@ -830,7 +888,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       for(const line of overlay.querySelectorAll<HTMLElement>('.rule'))line.style.cssText+=';position:absolute;left:0;right:0;border-top:1px dashed #aaa;';
       for(const e of overlay.querySelectorAll<HTMLElement>('.tick,.num'))e.style.position='absolute';
       updateFurniturePreview();
-      previewToggle.disabled=!layout||composing;rebuildPreview();
+      previewToggle.disabled=!layout||composing;rebuildPreview();refreshPrint();
       const p=doc.page,first=pageFurniture(p,1,measuredPages,measurementComplete),last=pageFurniture(p,measuredPages,measuredPages,measurementComplete);
       const marginText=(value:string,edge:'top'|'bottom',margin:number)=>{
         if(!value)return;const e=make('div',value);e.setAttribute('data-page-furniture',edge);
@@ -840,10 +898,11 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       marginText(first.header,'top',p.marginTop);
       if(measurementComplete)marginText([last.footer,last.number].filter(Boolean).join(' · '),'bottom',p.marginBottom);
       pages.textContent=measuredPages+(measurementComplete?'':' +')+' pages'+(measurementComplete?'':' (layout limit)');
-    }catch{overlay.replaceChildren();layout=null;clearPreview();pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Pagination unavailable';furniturePanel.hidden=!options.samplePagination;pages.textContent='Pagination unavailable';}});
+    }catch{overlay.replaceChildren();layout=null;clearPrint('Pagination unavailable');refreshPrint();clearPreview();pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=previewToggle.disabled=true;layoutStatus.textContent='Pagination unavailable';furniturePanel.hidden=!options.samplePagination;pages.textContent='Pagination unavailable';}});
   }
   const observer=new ResizeObserver(schedule);observer.observe(paper);
   function refresh(){
+    refreshPrint();
     if(options.samplePagination){if(composing||session.status()==='denied'||session.status()==='closed'||session.status()==='conflict'){clearPreview();previewToggle.disabled=true;}else previewToggle.disabled=!layout;}
     if(cellRange&&(baseLocked()||!currentRectangle())){cellRange=null;setActive(null);}
     const lock=locked();status.textContent=saving?'Saving…':session.status();
