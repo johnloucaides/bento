@@ -4,7 +4,7 @@ import {arrangeDocument,arrangePresentation} from './office-shell.ts';
 import {blankText,decodeText} from '../../type/src/protected-type.ts';
 import {mountProtectedFlow} from '../../type/src/protected-flow.ts';
 import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
-import {mountProtectedEditor,type EditorLabels} from '../../slides/src/protected-editor.ts';
+import {mountProtectedEditor,type EditorLabels,type SlideAction} from '../../slides/src/protected-editor.ts';
 import {mountProtectedCanvas,plainText,type CanvasElement,type CanvasDoc,type CanvasLabels} from '../../slides/src/protected-canvas.ts';
 
 type Format='bento/type'|'bento/slides';
@@ -38,6 +38,21 @@ export function decodeSampleDeck(json:string):SampleDeck {
 const newText=(html='New text'):CanvasElement=>({id:fresh(),type:'text',x:70,y:65,w:640,h:75,html,fontSize:32,color:'#243042'});
 const newShape=():CanvasElement=>({id:fresh(),type:'shape',x:100,y:180,w:260,h:160,shape:'rect',fill:'#b8d5ea'});
 const newSlide=(heading='New slide')=>({id:fresh(),notes:'',background:'#ffffff',elements:[newText(heading)]});
+// Sample-only slide lifecycle: duplicate independent data with fresh identities.
+// The store validates the complete candidate and rolls back on any limit or collision.
+export function changeSampleSlides(doc:SampleDeck,index:number,action:SlideAction):number{
+ const slides=doc.slides,source=slides[index];if(!Number.isInteger(index)||!source)throw Error('invalid slide');
+ switch(action){
+ case 'add':case 'duplicate':{
+  if(slides.length>=50)throw Error('slide limit');
+  const next=action==='add'?newSlide():{...source,id:fresh(),elements:source.elements.map(e=>({...e,id:fresh()}))};
+  slides.splice(index+1,0,next);return index+1;
+ }
+ case 'delete':if(slides.length<=1)throw Error('last slide');slides.splice(index,1);return Math.min(index,slides.length-1);
+ case 'up':case 'down':{const target=index+(action==='up'?-1:1);if(target<0||target>=slides.length)throw Error('slide boundary');[slides[index],slides[target]]=[slides[target],slides[index]];return target;}
+ default:throw Error('unsupported slide action');
+ }
+}
 const decode=(format:Format,json:string)=>format==='bento/type'?decodeText(json):decodeSampleDeck(json);
 type Row={id:string;format:Format;head:string;json:string;count:number};
 export const SAMPLE_LIMITS={items:64,snapshotUnits:16_000_000} as const;
@@ -150,8 +165,8 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
    if(format==='bento/type'){await mountProtectedFlow(root,channel);arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
-    mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape}));
-    arrangePresentation(root,()=>session.store.doc);
+    const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape}),changeSampleSlides);
+    arrangePresentation(root,()=>session.store.doc,editor.slides);
    }
   }catch{await channel?.close();message='Editor could not open.';root.replaceChildren();}
   finally{launching=false;render();}
