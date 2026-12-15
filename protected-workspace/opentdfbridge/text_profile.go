@@ -74,7 +74,7 @@ func textProfile(data []byte) (string, bool, error) {
 	if json.Unmarshal(m["version"],&version)!=nil || version!=1 { return bad() }
 	id,ok:=textString(m["docId"],128); if !ok || !textID.MatchString(id) { return bad() }
 	if _,ok=textString(m["title"],256); !ok { return bad() }
-	p,ok:=textObject(m["page"],"width","height","marginX","marginTop","marginBottom"); if !ok { return bad() }
+	p,ok:=textObject(m["page"],"width","height","marginX","marginTop","marginBottom","header","footer","numbering"); if !ok { return bad() }
 	var width,height int
 	if json.Unmarshal(p["width"],&width)!=nil||json.Unmarshal(p["height"],&height)!=nil{return bad()}
 	if width>height{width,height=height,width}
@@ -84,6 +84,10 @@ func textProfile(data []byte) (string, bool, error) {
 		if json.Unmarshal(p[key],&n)!=nil{return bad()}
 		switch n{case 24,48,72,96,104,120,144:default:return bad()}
 	}
+	for _,key:=range []string{"header","footer"}{
+		if raw:=p[key];raw!=nil{v,ok:=textString(raw,128);if !ok{return bad()};for _,r:=range v{if r<=0x1f||r>=0x7f&&r<=0x9f||r>=0x2028&&r<=0x202e||r>=0x2066&&r<=0x2069{return bad()}}}
+	}
+	if raw:=p["numbering"];raw!=nil{v,ok:=textString(raw,6);if !ok{return bad()};switch v{case "none","number","total":default:return bad()}}
 	for _,k:=range []string{"footnotes","signatures"} { if _,ok=textObject(m[k]); !ok { return bad() } }
 	var revisions []json.RawMessage
 	if json.Unmarshal(m["revisions"],&revisions)!=nil || revisions==nil || len(revisions)!=0 { return bad() }
