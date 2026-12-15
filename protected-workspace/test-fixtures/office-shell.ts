@@ -2,7 +2,7 @@
 import {decorateTool,setIcon,iconLabel,type OfficeIcon} from './office-icons.ts';
 import type {SlideAction,SlideControls} from '../../slides/src/protected-editor.ts';
 import {embeddedPNG} from '../../slides/src/protected-canvas-media.ts';
-import {plainText,type CanvasElement} from '../../slides/src/protected-canvas.ts';
+import {plainText,renderPlaybackSlide,type CanvasDoc,type CanvasElement} from '../../slides/src/protected-canvas.ts';
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;};
 const group=(label:string,nodes:Element[])=>{const g=make('div','office-toolgroup');const controls=make('div','office-controls');controls.append(...nodes);g.append(controls,make('small','office-group-label',label));return g;};
 // Keep the model's existing select and its validated change handler. Buttons
@@ -36,13 +36,13 @@ export function arrangeDocument(root:HTMLElement){
  for(const [summary,icon] of [['Insert / table','table'],['Page layout','margins'],['Headers and footers','furniture'],['Spacing','lineHeight']] as const){const el=Array.from(bar.querySelectorAll('summary')).find(x=>x.textContent===summary);if(el)iconLabel(el,icon,summary);}
  root.classList.add('office-document');
 }
-type Deck={slides:{id:string;notes:string;background:string;elements:CanvasElement[]}[]};
+type Deck=CanvasDoc&{slides:{id:string;notes:string;background:string;elements:CanvasElement[]}[]};
 export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideControls){
  const [title,position,previous,next,canvas,notes,save,close,status]=Array.from(root.children) as HTMLElement[];
  if(!status||!canvas)return;
  const top=make('header','office-editor-top');
  const undo=make('button'),redo=make('button');undo.type=redo.type='button';setIcon(undo,'undo','Undo presentation',true);setIcon(redo,'redo','Redo presentation',true);
- undo.onclick=()=>{if(!undo.disabled)slides.history('undo');};redo.onclick=()=>{if(!redo.disabled)slides.history('redo');};top.append(title,undo,redo,save,close,status);
+ undo.onclick=()=>{if(!undo.disabled)slides.history('undo');};redo.onclick=()=>{if(!redo.disabled)slides.history('redo');};const present=make('button');present.type='button';setIcon(present,'deck','Present');top.append(title,undo,redo,present,save,close,status);
  const left=make('aside','office-slide-list');left.setAttribute('aria-label','Slides');
  const nav=make('div','office-slide-nav');nav.append(previous,position,next);
  const management=make('div','office-choice-tools');management.style.flexWrap='wrap';management.setAttribute('role','group');management.setAttribute('aria-label','Slide management');
@@ -61,11 +61,24 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
  const center=make('section','office-slide-center');center.append(tools,stage,notes);
  const props=make('aside','office-properties');props.setAttribute('aria-label','Slide object properties');props.append(make('h2','','Properties'),make('p','office-hint','Click a text box to select it. Double-click to edit directly on the slide, or use the Text field below. Changes apply as you type. Press Esc to finish. Use properties to resize rotated objects.'));
  for(const node of after){if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement||node instanceof HTMLSelectElement){const label=make('label','office-property');label.append(make('span','',node.getAttribute('aria-label')??'Value'),node);props.append(label);}else props.append(node);}
- const body=make('div','office-presentation-layout');body.append(left,center,props);root.replaceChildren(top,body);root.classList.add('office-presentation');
+ const body=make('div','office-presentation-layout');body.append(left,center,props);const playback=make('section');playback.hidden=true;playback.tabIndex=-1;playback.setAttribute('aria-label','Presentation playback');playback.setAttribute('role','region');Object.assign(playback.style,{display:'flex',flexDirection:'column',height:'calc(100vh - 56px)',minHeight:'200px',background:'#161c26',color:'#fff',padding:'12px',gap:'8px'});
+ const screen=make('div');Object.assign(screen.style,{flex:'1',minHeight:'0',overflow:'hidden',display:'flex',alignItems:'center',justifyContent:'center'});
+ const playerBar=make('div');Object.assign(playerBar.style,{display:'flex',flexWrap:'wrap',alignItems:'center',justifyContent:'center',gap:'10px'});
+ const playPrev=make('button'),playNext=make('button'),exit=make('button');for(const b of [playPrev,playNext,exit])b.type='button';setIcon(playPrev,'prev','Playback previous');setIcon(playNext,'next','Playback next');setIcon(exit,'back','End presentation');
+ const playPosition=make('p');playPosition.setAttribute('role','status');playPosition.setAttribute('aria-live','polite');playerBar.append(playPrev,playPosition,playNext,exit);playback.append(screen,playerBar);
+ let playing=false,playIndex=0;
+ function stopPlayback(){if(!playing)return;playing=false;screen.replaceChildren();playback.hidden=true;top.hidden=body.hidden=false;top.inert=body.inert=false;slides.setPlayback(false);if(root.contains(present))present.focus();}
+ function renderPlayback(){if(!playing||!root.contains(playback))return;if(!slides.canPresent()){stopPlayback();return;}if(!renderPlaybackSlide(screen,doc(),playIndex)){stopPlayback();status.textContent='Playback refused: unsupported slide';return;}playPosition.textContent='Slide '+(playIndex+1)+' / '+doc().slides.length;playPrev.disabled=playIndex===0;playNext.disabled=playIndex===doc().slides.length-1;}
+ function movePlayback(target:number){if(!playing||!root.contains(playback)||!Number.isInteger(target)||target<0||target>=doc().slides.length)return;playIndex=target;renderPlayback();}
+ present.onclick=()=>{if(playing||!root.contains(present)||!slides.canPresent())return;playIndex=slides.index();playing=true;if(!slides.setPlayback(true)){playing=false;return;}top.hidden=body.hidden=true;top.inert=body.inert=true;playback.hidden=false;renderPlayback();if(playing)playback.focus();};
+ playPrev.onclick=()=>movePlayback(playIndex-1);playNext.onclick=()=>movePlayback(playIndex+1);exit.onclick=stopPlayback;
+ playback.addEventListener('keydown',event=>{if(!playing||!root.contains(playback)||event.isComposing||event.ctrlKey||event.metaKey||event.altKey)return;let target=playIndex;switch(event.key){case 'Escape':event.preventDefault();stopPlayback();return;case 'ArrowLeft':case 'ArrowUp':case 'PageUp':target--;break;case 'ArrowRight':case 'ArrowDown':case 'PageDown':target++;break;case 'Home':target=0;break;case 'End':target=doc().slides.length-1;break;case ' ':if(event.target!==playback)return;target+=event.shiftKey?-1:1;break;default:return;}event.preventDefault();movePlayback(target);});
+ root.replaceChildren(top,body,playback);root.classList.add('office-presentation');
  for(const b of root.querySelectorAll('button'))decorateTool(b);
  iconLabel(left.querySelector('h2')!,'panelLeft','Slides');iconLabel(props.querySelector('h2')!,'panelRight','Properties');iconLabel(notes,'notes','Speaker notes');
  let selected=0,signature='',pending=false;const thumbKeys=new WeakMap<HTMLButtonElement,string>();
  function draw(){pending=false;if(!root.contains(thumbs))return;const d=doc();selected=slides.index();
+  present.disabled=!slides.canPresent();if(playing&&!slides.canPresent())stopPlayback();
   undo.disabled=!slides.canHistory('undo');redo.disabled=!slides.canHistory('redo');
   const writable=slides.writable();if(armed!==d.slides[selected]?.id||!writable)armed='';confirm.hidden=!armed;
   for(const {action,b} of buttons)b.disabled=!writable||((action==='add'||action==='duplicate')&&d.slides.length>=50)||(action==='delete'&&d.slides.length<=1)||(action==='up'&&selected===0)||(action==='down'&&selected===d.slides.length-1);
@@ -79,7 +92,7 @@ export function arrangePresentation(root:HTMLElement,doc:()=>Deck,slides:SlideCo
   }
  }
  function schedule(){if(!pending){pending=true;requestAnimationFrame(draw);}}
- for(const n of [previous,next,props,tools,stage]){n.addEventListener('click',schedule);n.addEventListener('pointerup',schedule);n.addEventListener('input',schedule);}
+ for(const n of [previous,next,props,tools,stage]){n.addEventListener('click',schedule);n.addEventListener('pointerup',schedule);n.addEventListener('input',schedule);n.addEventListener('change',schedule);}
  position.addEventListener('forge-slide-state',draw);
  draw();
 }
