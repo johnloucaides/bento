@@ -211,7 +211,7 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
   if(lib.busy||launching)return;message='';launching=true;render();let channel:WorkspaceChannel|undefined;
   try{
    channel=lib.channel(id,mode,render);
-   if(format==='bento/type'){await mountProtectedFlow(root,channel);arrangeDocument(root);}
+   if(format==='bento/type'){await mountProtectedFlow(root,channel,{plainTextPaste:true});arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
     const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape,objectId:fresh,localPNG:true}),changeSampleSlides);
