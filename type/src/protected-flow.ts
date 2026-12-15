@@ -3,7 +3,7 @@
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock, type TextStore } from './protected-type.ts';
 
 import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, PAGE_NUMBERING, PAGE_FURNITURE_LIMIT, pageFurniture, paperSize, setPaperSize, type PaperSize, type PageNumbering, textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
@@ -36,7 +36,23 @@ function paint(node:HTMLElement,b:TextBlock){
   if(!b.text)out.append(make('br'));
   node.replaceChildren(out);
 }
-export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean}={}){
+// Sample structural replacement: preserve the first paragraph identity and
+// formatting, trim the selected text, and retain the surviving suffix runs.
+// Do not cross a heading, list, quote or table boundary, even at offset zero.
+export function replaceParagraphSpan(store:TextStore,span:BlockSpan,text:string):Position|null{
+  if(store.readOnly||span.start.id===span.end.id)return null;
+  const body=store.doc.body,first=body.findIndex(b=>b.id===span.start.id),last=body.findIndex(b=>b.id===span.end.id);
+  if(first<0||last<=first||body.slice(first,last+1).some(b=>b.kind!=='para'))return null;
+  spanRanges(store.doc,span);
+  const at=span.start.at;
+  let left=replaceProtectedRange(body[first],at,body[first].text.length,'');
+  if(text)left=insertWithTypingMarks(left,at,at,text,caretMarks(left,at),caretTextStyles(left,at));
+  const right=replaceProtectedRange(body[last],0,span.end.at,'');
+  const joined=joinProtectedBlocks(left,right);
+  if(!store.change(d=>{d.body.splice(first,last-first+1,joined);}))return null;
+  return {id:left.id,from:at+text.length,to:at+text.length};
+}
+export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
@@ -523,17 +539,36 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       if(p)restore(p);return true;
     }catch{render();if(p)restore(p);status.textContent='Edit refused: document limit or profile';return false;}
   }
+  function liveCrossSpan(node:HTMLElement):BlockSpan|null{
+    if(!options.multiParagraphEdit||locked()||composing||document.activeElement!==node||!paper.contains(node)||nodes.get(node.dataset.id!)!==node)return null;
+    try{
+      const span=readSpan();if(!span||span.start.id===span.end.id||![span.start.id,span.end.id].includes(node.dataset.id!))return null;
+      for(const point of [span.start,span.end]){const n=nodes.get(point.id),b=store.doc.body.find(x=>x.id===point.id);if(!n||!b||n.textContent!==b.text)return null;}
+      return span;
+    }catch{return null;}
+  }
+  function replaceAcross(span:BlockSpan,text:string){
+    if(locked())return;
+    try{
+      const p=replaceParagraphSpan(store,span,text);
+      if(!p){status.textContent='Selection crosses an unsupported block boundary';return;}
+      typing=null;render();restore(p);
+    }catch{status.textContent='Edit refused: document limit or profile';}
+  }
   // Opt-in standalone sample only. The host-mounted default continues to
   // deny paste; no asynchronous clipboard access or HTML parsing is used.
   function pastePlain(e:ClipboardEvent,node:HTMLElement){
     e.preventDefault();
     if(!options.plainTextPaste||locked()||composing||!paper.contains(node)||nodes.get(node.dataset.id!)!==node||document.activeElement!==node)return;
-    const p=selection(node),b=p&&store.doc.body.find(x=>x.id===p.id);
-    if(!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to)||p.to<p.from)return;
+    const cross=liveCrossSpan(node),p=selection(node),b=p&&store.doc.body.find(x=>x.id===p.id);
+    if(!cross&&(!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to)||p.to<p.from))return;
     let raw:string;
     try{if(!e.clipboardData||!Array.from(e.clipboardData.types).includes('text/plain'))return;raw=e.clipboardData.getData('text/plain');}catch{return;}
     if(!raw||raw.length>65536||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)){status.textContent='Paste refused: invalid or oversized plain text';return;}
-    const inserted=raw.replace(/\r\n?/g,'\n'),at=p.from+inserted.length;
+    const inserted=raw.replace(/\r\n?/g,'\n');
+    if(cross){replaceAcross(cross,inserted);return;}
+    if(!p||!b)return;
+    const at=p.from+inserted.length;
     const explicit=typing&&typing.id===p.id&&typing.at===p.from&&p.from===p.to?typing:null;
     typing=null;store.breakRun();
     const ok=apply(()=>store.changeBlock(p.id,x=>explicit?insertWithTypingMarks(x,p.from,p.to,inserted,explicit.enabled,explicit.values):replaceProtectedRange(x,p.from,p.to,inserted)),{id:p.id,from:at,to:at},p.id);
@@ -545,6 +580,15 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     // drop operations are refused; noncancelable mutations are reconciled.
     if(e.cancelable)e.preventDefault();
     if(locked()||!e.cancelable||e.isComposing||composing)return;
+    const cross=liveCrossSpan(node);
+    if(cross){
+      switch(e.inputType){
+        case 'insertText':case 'insertReplacementText':if(typeof e.data==='string')replaceAcross(cross,e.data);break;
+        case 'insertLineBreak':replaceAcross(cross,'\n');break;
+        case 'deleteContentBackward':case 'deleteContentForward':replaceAcross(cross,'');break;
+      }
+      return;
+    }
     const p=selection(node);if(!p)return;
     const b=store.doc.body.find(x=>x.id===p.id);if(!b)return;
     let {from,to}=p;
@@ -616,6 +660,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
       node.addEventListener('blur',()=>{store.breakRun();composing=false;});
       node.addEventListener('keydown',e=>{
+        if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&(e.key==='Backspace'||e.key==='Delete')){const cross=liveCrossSpan(node);if(cross){e.preventDefault();replaceAcross(cross,'');return;}}
         const key=e.key.toLowerCase(),kind=({b:'b',i:'i',u:'u'} as const)[key as 'b'|'i'|'u'];
         if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&key==='a'){e.preventDefault();selectAll.click();return;}
         if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&kind){e.preventDefault();toggleFormatting(kind);return;}
