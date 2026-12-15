@@ -134,6 +134,27 @@ export function groupCanvas(doc:CanvasDoc,index:number,ids:readonly string[],act
   const next=groupTargets(doc,index,ids,action);if(!next)return false
   commit(()=>{for(const {e,x,y} of next)Object.assign(e,{x,y})});return true
 }
+// Static sample playback: no editor controls, input handlers or active content.
+// Render only the same bounded flat sample objects accepted by the editor.
+export function renderPlaybackSlide(root:HTMLElement,doc:CanvasDoc,index:number):boolean {
+  root.replaceChildren()
+  const slide=doc.slides[index],{width,height}=doc.size
+  if(!Number.isInteger(index)||!slide||!safeNumber(width)||!safeNumber(height)||width<=0||height<=0||slide.elements.length>100||!independent(slide.elements)||new Set(slide.elements.map(e=>e.id)).size!==slide.elements.length)return false
+  const images=slide.elements.filter(e=>e.type==='image')
+  if(images.length>SAMPLE_IMAGES_PER_SLIDE||!slide.elements.every(e=>simple(e,true))||!images.every(e=>samplePNGSize(e.src)))return false
+  const svg=<K extends keyof SVGElementTagNameMap>(tag:K)=>root.ownerDocument.createElementNS('http://www.w3.org/2000/svg',tag)
+  const set=(el:Element,attrs:Record<string,string|number>)=>{for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v))}
+  const surface=svg('svg');set(surface,{viewBox:'0 0 '+width+' '+height,width:'100%',height:'100%',role:'img','aria-label':'Playback slide'});surface.style.display='block'
+  const bg=svg('rect');set(bg,{width,height,fill:color(slide.background,'#ffffff')});surface.append(bg)
+  for(const e of slide.elements){
+    const g=svg('g');set(g,{transform:'translate('+e.x+' '+e.y+') rotate('+(e.rotation??0)+' '+e.w/2+' '+e.h/2+')',opacity:safeNumber(e.opacity)?Math.min(1,Math.max(0,e.opacity)):1})
+    if(e.type==='image'){const image=svg('image');set(image,{width:e.w,height:e.h,preserveAspectRatio:'xMidYMid meet',href:e.src!});g.append(image)}
+    else if(e.type==='shape'){const shape=svg(e.shape==='ellipse'?'ellipse':'rect');if(shape.localName==='ellipse')set(shape,{cx:e.w/2,cy:e.h/2,rx:e.w/2,ry:e.h/2});else set(shape,{width:e.w,height:e.h,rx:safeNumber(e.radius)?Math.max(0,Math.min(e.radius,e.w/2,e.h/2)):0});set(shape,{fill:color(e.fill,'#d9e3ef'),stroke:color(e.stroke,'#000000'),'stroke-width':safeNumber(e.strokeWidth)?Math.max(0,Math.min(32,e.strokeWidth)):0});g.append(shape)}
+    else {const label=svg('text'),font=safeNumber(e.fontSize)?Math.max(8,Math.min(96,e.fontSize)):16,anchor=e.align==='center'?'middle':e.align==='right'?'end':'start',x=anchor==='middle'?e.w/2:anchor==='end'?e.w-6:6;set(label,{x,y:Math.min(font,e.h),fill:color(e.color,'#243042'),'font-size':font,'font-weight':safeNumber(e.fontWeight)?Math.max(100,Math.min(900,e.fontWeight)):400,'text-anchor':anchor});for(const [i,line] of (plainText(e.html)??'').slice(0,4096).split('\n').slice(0,128).entries()){const span=svg('tspan');set(span,{x,dy:i?font*(safeNumber(e.lineHeight)?Math.max(1,Math.min(3,e.lineHeight)):1.25):0});span.textContent=line;label.append(span)}g.append(label)}
+    surface.append(g)
+  }
+  root.append(surface);return true
+}
 export interface CanvasContext<D extends CanvasDoc>{doc:()=>D; index:()=>number; writable:()=>boolean; commit:(change:()=>void)=>void; changed:()=>void}
 export interface CanvasLabels{heading:string; approximate:string; unsupported:string; select:string; apply:string; text:string; geometry:string[]; addText?:string; addShape?:string; resize?:string; applyText?:string; inlineText?:string}
 export interface CanvasFactory { text:()=>CanvasElement; shape:()=>CanvasElement; objectId?:()=>string; localPNG?:boolean }
