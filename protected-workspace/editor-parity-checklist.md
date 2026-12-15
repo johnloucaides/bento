@@ -20,7 +20,8 @@ Scope: the standalone synthetic plaintext Forge Workspace fixture, not the full 
 | Presentation | Text-box selection, live field typing, add text/shape, geometry, slide navigation, notes | Local mounted-event pass; exact core fix committed | Required Chromium regression |
 | Presentation | Pointer drag/resize and double-click focus, thumbnails | Simulated DOM handlers pass; not native mouse/layout qualification | Chromium interaction and layout |
 | Presentation | Direct inline on-canvas editing | v8.4 opt-in native textarea; mounted-event PASS | Actual Chromium double-click/typing and layout |
-| Presentation | Add/delete/duplicate/reorder slides, copy/delete/rotate objects | Pending | UI-3/4 with protected model validation |
+| Presentation | Add/delete/duplicate/reorder slides | v8.5 model/mounted-event PASS | Native browser qualification |
+| Presentation | Copy/delete/rotate objects | Pending | UI-3c with protected model validation |
 | Presentation | Image insertion, broader shapes, presentation mode | Pending in combined sample | Safe subset of mature Bento components |
 | Performance | Large-deck thumbnails, media, edits and memory | Not qualified for v8.3; sample limits remain | Measure bounded workloads against baseline |
 
@@ -70,3 +71,20 @@ UI-3a implemented locally and transferred exactly. The combined preview opts int
 - protected-workspace/test-fixtures/chromium/browser-combined-workspace.py e982c3110350123256825e27c3ab9bba9c34befd
 
 Next UI-2 fleet qualification and UI-3b bounded slide lifecycle (add/duplicate/delete/reorder), preserving stable identities, current selection and save/reopen. No protected persistence, merge or deployment.
+
+
+## UI-3b — bounded slide lifecycle (v8.5)
+
+Added opt-in sample-only lifecycle controller with direct thumbnail navigation by stable slide identity, add after selection, duplicate independent slide and elements with fresh IDs, move up/down preserving IDs, delete with selection-bound confirmation and last-slide guard. Existing 50-slide, 100-element/slide and sample size limits unchanged; store validates complete candidate and rolls back on error. Same-index replacement resets canvas selection and retires stale inline editor. Controls obey read-only/blocked state. Reconciled previously untransferred title/notes accessible labels, length limits, invalid-edit recovery and dirty-close notice in protected-editor.ts. Other callers do not opt into structural edits. No drag-to-reorder, presentation undo/redo or protected production enablement.
+
+Local reconstructed fixture: strict TypeScript PASS; 63/63 Node model/mounted-event tests PASS, no skips (three new); Python browser test syntax PASS. Tests cover independent duplication, note/content preservation, stable identity moves, confirmed/cancelled/stale deletion, boundary/50-slide refusal without revision change, stale inline input and read-only, save/reopen. Browser regression extended for lifecycle and persistent order, native NOT RUN. HTML 222559 bytes, SHA256 fb88b10657fab23895eba0f4ea1389974b1d0f3fe6e7bf14db67ca10e00c3fc4, script CSP hash verified. Eight exact tested blob hashes:
+- slides/src/protected-editor.ts 82be0fcc2538d7ac9cbd65d238798ee74650a1f5
+- slides/src/protected-canvas.ts 9ee0e6d2d30b108be5818b6cbe5dde4bf5be2b77
+- protected-workspace/test-fixtures/combined-ui-demo.ts 7d7a7c7108d9e707076d89de17668f5a461e6053
+- protected-workspace/test-fixtures/office-icons.ts f91bb80e7079212ae9586fffa6f9412ea2c6d2ce
+- protected-workspace/test-fixtures/office-shell.ts e97803f09f7261054c4fded6f626ee9560e85110
+- protected-workspace/test-fixtures/test-office-actions.cjs b53751fd090f6d1e410c24eb678a8f8ebb697043
+- protected-workspace/test-fixtures/test-combined-ui-demo.cjs 968002de3285afe6a1883447e1d7bd8c9da3a090
+- protected-workspace/test-fixtures/chromium/browser-combined-workspace.py 56123e72d097ec3e002cb24a8a60871ac8a64558
+
+No fleet status/evidence on preceding checked head, no host-execution connection; UI-2 stays open. Next UI-3c object duplicate/delete and geometry, then image insertion with bounded validated asset handling; native browser qualification remains mandatory. No merge/deployment.
