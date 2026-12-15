@@ -152,13 +152,15 @@ export class SampleSlideStore {
  setDirty(dirty:boolean){this.dirty=dirty;}
  clearHistory(){this.#undo=[];this.#redo=[];}
  historyStats(){return {undo:this.#undo.length,redo:this.#redo.length,units:[...this.#undo,...this.#redo].reduce((n,e)=>n+e.units,0)};}
- canHistory(direction:HistoryDirection){return !this.readOnly&&(direction==='undo'?this.#undo:this.#redo).length>0;}
+ canHistory(direction:HistoryDirection){return !this.readOnly&&(direction==='undo'||direction==='redo')&&(direction==='undo'?this.#undo:this.#redo).length>0;}
  commit(change:()=>void){
   if(this.readOnly)return;const before=JSON.stringify(this.doc);
   try{
    change();const after=JSON.stringify(this.doc),validated=decodeSampleDeck(after);
    if(after===before)return;
-   const entry=historyDelta(decodeSampleDeck(before),validated);
+   const original=decodeSampleDeck(before);
+   if(original.docId!==validated.docId)throw Error('sample identity changed');
+   const entry=historyDelta(original,validated);
    if(!entry)throw Error('unsupported history mutation');
    this.#redo=[];
    if(entry.units>SAMPLE_HISTORY_LIMITS.units)this.clearHistory();
