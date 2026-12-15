@@ -19,8 +19,9 @@ export function plainText(html:unknown):string|null {
   return html.replace(/<br\s*\/?>/gi,'\n').replace(/&(amp|lt|gt|quot|#39);/gi,(_,k:string)=>({'amp':'&','lt':'<','gt':'>','quot':'"','#39':"'"}[k.toLowerCase()]!))
 }
 const escaped=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n|\r|\n/g,'<br>')
+const validRotation=(v:unknown):v is number=>safeNumber(v)&&Math.abs(v)<=360
 const basic=new Set('id type x y w h rotation opacity locked hidden shape fill stroke strokeWidth radius html color fontSize fontFamily fontWeight align valign lineHeight'.split(' '))
-function simple(e:CanvasElement){return !e.hidden&&!e.locked&&box(e)&&(!e.rotation)&&Object.keys(e).every(k=>basic.has(k))&&((e.type==='shape'&&(e.shape==='rect'||e.shape==='ellipse'))||(e.type==='text'&&plainText(e.html)!==null))}
+function simple(e:CanvasElement,allowRotation=false){return !e.hidden&&!e.locked&&box(e)&&(allowRotation?e.rotation===undefined||validRotation(e.rotation):!e.rotation)&&Object.keys(e).every(k=>basic.has(k))&&((e.type==='shape'&&(e.shape==='rect'||e.shape==='ellipse'))||(e.type==='text'&&plainText(e.html)!==null))}
 // Conservative: do not alter linked/grouped/derived layouts. Unknown element
 // properties on the selected item, or dependencies anywhere on the slide,
 // disable editing. Unsupported content remains in the original model.
@@ -35,22 +36,34 @@ export function dragGeometry(start:Geometry,dx:number,dy:number,resize:boolean):
   const next=resize?{...start,w:Math.max(1,start.w+dx),h:Math.max(1,start.h+dy)}:{...start,x:start.x+dx,y:start.y+dy}
   return box(next)?next:null
 }
-export function canEditCanvas(doc:CanvasDoc,index:number,id:string):boolean {
+export function canEditCanvas(doc:CanvasDoc,index:number,id:string,allowRotation=false):boolean {
   const elements=doc.slides[index]?.elements
   if(!elements||!independent(elements)||elements.length>1000)return false
   const matches=elements.filter(e=>e.id===id)
-  return matches.length===1&&simple(matches[0])
+  return matches.length===1&&simple(matches[0],allowRotation)
 }
-export function editCanvas(doc:CanvasDoc,index:number,id:string,patch:Geometry|{text:string},commit:(change:()=>void)=>void):boolean {
-  if(!canEditCanvas(doc,index,id))return false
+export function editCanvas(doc:CanvasDoc,index:number,id:string,patch:Geometry|{text:string}|{rotation:number},commit:(change:()=>void)=>void,allowRotation=false):boolean {
+  if(!canEditCanvas(doc,index,id,allowRotation))return false
   const e=doc.slides[index].elements.find(e=>e.id===id)!
   if('text' in patch){if(e.type!=='text'||typeof patch.text!=='string'||patch.text.length>4096)return false;const html=escaped(patch.text);if(plainText(html)===null)return false;commit(()=>{e.html=html});return true}
+  if('rotation' in patch){if(!allowRotation||!validRotation(patch.rotation))return false;commit(()=>{e.rotation=patch.rotation});return true}
   if(!box(patch))return false
   const {x,y,w,h}=patch;commit(()=>{Object.assign(e,{x,y,w,h})});return true
 }
+// Opt-in flat-object operations. The caller supplies a fresh ID; the whole
+// sample store independently validates the candidate before accepting it.
+export function changeCanvasObject(doc:CanvasDoc,index:number,id:string,action:'duplicate'|'delete',newId:string|undefined,commit:(change:()=>void)=>void):boolean {
+  if(!canEditCanvas(doc,index,id,true))return false
+  const elements=doc.slides[index].elements
+  const at=elements.findIndex(e=>e.id===id),e=elements[at]
+  if(action==='delete'){commit(()=>elements.splice(at,1));return true}
+  if(action!=='duplicate'||elements.length>=100||typeof newId!=='string'||!/^[a-f0-9]{32}$/.test(newId)||doc.slides.some(s=>s.id===newId||s.elements.some(o=>o.id===newId))||(doc as CanvasDoc&{docId?:string}).docId===newId)return false
+  const copy={...e,id:newId,x:safeNumber(e.x+16)?e.x+16:e.x,y:safeNumber(e.y+16)?e.y+16:e.y}
+  commit(()=>elements.splice(at+1,0,copy));return true
+}
 export interface CanvasContext<D extends CanvasDoc>{doc:()=>D; index:()=>number; writable:()=>boolean; commit:(change:()=>void)=>void; changed:()=>void}
 export interface CanvasLabels{heading:string; approximate:string; unsupported:string; select:string; apply:string; text:string; geometry:string[]; addText?:string; addShape?:string; resize?:string; applyText?:string; inlineText?:string}
-export interface CanvasFactory { text:()=>CanvasElement; shape:()=>CanvasElement }
+export interface CanvasFactory { text:()=>CanvasElement; shape:()=>CanvasElement; objectId?:()=>string }
 export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:CanvasContext<D>,labels:CanvasLabels,factory?:CanvasFactory){
   const d=root.ownerDocument,ns='http://www.w3.org/2000/svg'
   const make=<K extends keyof HTMLElementTagNameMap>(tag:K)=>d.createElement(tag)
@@ -62,16 +75,21 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   const select=make('select');select.setAttribute('aria-label',labels.select)
   const fields=['x','y','w','h'] as const
   const inputs=fields.map((_,i)=>{const input=make('input');input.type='number';input.setAttribute('aria-label',labels.geometry[i]??fields[i]);return input})
+  const objectTools=!!factory?.objectId
+  const rotation=make('input');rotation.type='number';rotation.min='-360';rotation.max='360';rotation.setAttribute('aria-label','Rotation')
+  const duplicate=make('button'),remove=make('button'),confirm=make('button'),cancel=make('button');for(const b of [duplicate,remove,confirm,cancel])b.type='button'
+  duplicate.textContent='Duplicate object';remove.textContent='Delete object';confirm.textContent='Confirm object deletion';cancel.textContent='Cancel object deletion'
+  let pendingDelete:{index:number;slide:string|undefined;id:string;value:string}|undefined
   const text=make('textarea');text.setAttribute('aria-label',labels.text);text.maxLength=4096;text.placeholder='Select a text box on the slide to edit';text.autocomplete='off';text.spellcheck=false
   const geometry=make('button'),applyText=make('button');geometry.type=applyText.type='button';geometry.textContent=labels.apply;applyText.textContent=labels.applyText??(labels.apply+' '+labels.text)
   let selected='',lastIndex=-1,lastSlide:string|undefined,closed=false,lastTap:{id:string;at:number}|undefined
   let activeInline: HTMLTextAreaElement|undefined
   let drag: {id:string; index:number; pointer:number; x:number; y:number; start:Geometry; resize:boolean; node:SVGGElement}|undefined
   const addText=make('button'),addShape=make('button');addText.type=addShape.type='button';addText.textContent=labels.addText??'';addShape.textContent=labels.addShape??''
-  const tools=[...(factory&&labels.addText?[addText]:[]),...(factory&&labels.addShape?[addShape]:[])]
+  const tools=[...(factory&&labels.addText?[addText]:[]),...(factory&&labels.addShape?[addShape]:[]),...(objectTools?[duplicate,remove,confirm,cancel]:[])]
   const point=(event:PointerEvent)=>{const m=surface.getScreenCTM();if(!m)return null;try{const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(m.inverse());return safeNumber(p.x)&&safeNumber(p.y)?p:null}catch{return null}}
   function startDrag(event:PointerEvent,e:CanvasElement,node:SVGGElement,resize:boolean){
-    if(event.button!==0||drag||!ctx.writable()||!canEditCanvas(ctx.doc(),ctx.index(),e.id))return
+    if(event.button!==0||drag||!ctx.writable()||!canEditCanvas(ctx.doc(),ctx.index(),e.id,objectTools)||(resize&&!!e.rotation))return
     const p=point(event);if(!p)return;event.preventDefault();event.stopPropagation()
     const changed=selected!==e.id;selected=e.id;if(changed)refreshFields();drag={id:e.id,index:ctx.index(),pointer:event.pointerId,x:p.x,y:p.y,start:{x:e.x,y:e.y,w:e.w,h:e.h},resize,node}
     try{surface.setPointerCapture(event.pointerId)}catch{drag=undefined}
@@ -80,9 +98,10 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   function refresh(){
     if(closed)return
     activeInline=undefined
+    pendingDelete=undefined
     cancelDrag()
     const doc=ctx.doc(),index=ctx.index(),elements=doc.slides[index]?.elements??[]
-    if(lastIndex!==index||lastSlide!==doc.slides[index]?.id){selected=elements.find(e=>e.type==='text'&&canEditCanvas(doc,index,e.id))?.id??'';lastIndex=index;lastSlide=doc.slides[index]?.id;lastTap=undefined}
+    if(lastIndex!==index||lastSlide!==doc.slides[index]?.id){selected=elements.find(e=>e.type==='text'&&canEditCanvas(doc,index,e.id,objectTools))?.id??'';lastIndex=index;lastSlide=doc.slides[index]?.id;lastTap=undefined}
     const width=doc.size.width,height=doc.size.height
     surface.replaceChildren();select.replaceChildren();notice.textContent=labels.approximate
     if(!safeNumber(width)||!safeNumber(height)||width<=0||height<=0||elements.length>1000){notice.textContent=labels.unsupported;selected=''}
@@ -91,7 +110,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
       let mediaBudget=MAX_PNG_URI*4, mediaCount=0
       for(const e of elements){if(e.hidden||!box(e))continue
         const option=make('option');option.value=e.id;option.textContent=e.type+' — '+e.id;select.append(option)
-        const g=svg('g');const turn=safeNumber(e.rotation)?e.rotation:0;set(g,{transform:'translate('+e.x+' '+e.y+') rotate('+turn+' '+e.w/2+' '+e.h/2+')',opacity:safeNumber(e.opacity)?Math.min(1,Math.max(0,e.opacity)):1});const supported=simple(e)
+        const g=svg('g');const turn=safeNumber(e.rotation)?e.rotation:0;set(g,{transform:'translate('+e.x+' '+e.y+') rotate('+turn+' '+e.w/2+' '+e.h/2+')',opacity:safeNumber(e.opacity)?Math.min(1,Math.max(0,e.opacity)):1});const supported=simple(e,objectTools)
         const image=e.type==='image'&&mediaCount<4&&!Object.hasOwn(e,'crop')?embeddedPNG(doc.assets,e.src):null
         const showImage=!!image&&mediaCount<4&&image.length<=mediaBudget&&(!Object.hasOwn(e,'crop'))
         if(showImage){mediaBudget-=image!.length;mediaCount++}
@@ -101,7 +120,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
         if(!showImage){const label=svg('text');const font=safeNumber(e.fontSize)?Math.max(8,Math.min(96,e.fontSize)):16;const anchor=e.align==='center'?'middle':e.align==='right'?'end':'start';const x=anchor==='middle'?e.w/2:anchor==='end'?e.w-6:6;set(label,{x,y:Math.min(font,e.h),fill:color(e.color,'#243042'),'font-size':font,'font-weight':safeNumber(e.fontWeight)?Math.max(100,Math.min(900,e.fontWeight)):400,'text-anchor':anchor});const lines=(supported&&e.type==='text'?plainText(e.html)??'':supported?'':labels.unsupported+' '+e.type).slice(0,4096).split('\n').slice(0,128);for(const [i,line] of lines.entries()){const span=svg('tspan');set(span,{x,dy:i?font*(safeNumber(e.lineHeight)?Math.max(1,Math.min(3,e.lineHeight)):1.25):0});span.textContent=line;label.append(span)}g.append(label)}
         g.setAttribute('data-object-id',e.id);g.setAttribute('role','button');g.setAttribute('tabindex','0');g.setAttribute('aria-label',e.type==='text'?'Text box: '+(plainText(e.html)??'').slice(0,80):'Shape');
         g.addEventListener('click',()=>{if(selected!==e.id){selected=e.id;refresh()}});g.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();selected=e.id;refresh();if(e.type==='text'&&!text.disabled)focusText()}});g.addEventListener('dblclick',()=>{selected=e.id;refresh();if(e.type==='text'&&!text.disabled)focusText()});g.addEventListener('pointerdown',event=>startDrag(event,e,g,false));
-        if(e.id===selected&&ctx.writable()&&canEditCanvas(doc,index,e.id)){const handle=svg('rect');set(handle,{x:e.w-8,y:e.h-8,width:16,height:16,fill:'#1769aa'});handle.setAttribute('aria-label',labels.resize??'Resize');handle.addEventListener('pointerdown',event=>startDrag(event,e,g,true));g.append(handle)}surface.append(g)
+        if(e.id===selected&&ctx.writable()&&canEditCanvas(doc,index,e.id,objectTools)&&!e.rotation){const handle=svg('rect');set(handle,{x:e.w-8,y:e.h-8,width:16,height:16,fill:'#1769aa'});handle.setAttribute('aria-label',labels.resize??'Resize');handle.addEventListener('pointerdown',event=>startDrag(event,e,g,true));g.append(handle)}surface.append(g)
       }
     }
     refreshFields()
@@ -109,9 +128,10 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   function refreshFields(){
     const doc=ctx.doc(),index=ctx.index(),elements=doc.slides[index]?.elements??[];
     const e=elements.find(e=>e.id===selected);select.value=selected
-    const enabled=!!e&&ctx.writable()&&canEditCanvas(doc,index,selected)
+    const enabled=!!e&&ctx.writable()&&canEditCanvas(doc,index,selected,objectTools)
     const canAdd=ctx.writable()&&elements.length<1000&&independent(elements)
-    for(const tool of tools)tool.disabled=!canAdd
+    for(const tool of [addText,addShape])tool.disabled=!canAdd||(objectTools&&elements.length>=100)
+    if(objectTools){duplicate.disabled=!enabled||elements.length>=100;remove.disabled=!enabled;confirm.hidden=cancel.hidden=!pendingDelete;confirm.disabled=cancel.disabled=!pendingDelete||!enabled;rotation.disabled=!enabled;rotation.value=e?String(e.rotation??0):''}
     inputs.forEach((input,i)=>{input.value=e?String(e[fields[i]]):'';input.disabled=!enabled});geometry.disabled=!enabled
     const value=e?.type==='text'?plainText(e.html)??'':'';if(text.value!==value)text.value=value;text.disabled=applyText.disabled=!enabled||e?.type!=='text'
   }
@@ -121,13 +141,13 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
   function focusText(){
     if(!labels.inlineText){text.focus();text.select();return}
     const index=ctx.index(),id=selected,e=ctx.doc().slides[index]?.elements.find(e=>e.id===id)
-    if(closed||!ctx.writable()||!e||e.type!=='text'||!canEditCanvas(ctx.doc(),index,id))return
+    if(closed||!ctx.writable()||!e||e.type!=='text'||!canEditCanvas(ctx.doc(),index,id,objectTools))return
     const g=Array.from(surface.querySelectorAll('g')).find(n=>n.getAttribute('data-object-id')===id)
     if(!g)return
     const frame=svg('foreignObject');set(frame,{x:0,y:0,width:e.w,height:e.h})
     const field=make('textarea');field.setAttribute('aria-label',labels.inlineText);field.maxLength=4096;field.autocomplete='off';field.spellcheck=false;field.value=plainText(e.html)??''
     Object.assign(field.style,{width:'100%',height:'100%',boxSizing:'border-box',margin:'0',padding:'2px 5px',resize:'none',background:'#fff',border:'2px solid #1769aa',color:color(e.color,'#243042'),fontSize:Math.max(8,Math.min(96,safeNumber(e.fontSize)?e.fontSize:16))+'px',fontFamily:'system-ui,sans-serif',textAlign:e.align==='center'||e.align==='right'?e.align:'left'})
-    const owns=()=>!closed&&activeInline===field&&ctx.index()===index&&selected===id&&ctx.writable()&&canEditCanvas(ctx.doc(),index,id)
+    const owns=()=>!closed&&activeInline===field&&ctx.index()===index&&selected===id&&ctx.writable()&&canEditCanvas(ctx.doc(),index,id,objectTools)
     function finish(){if(activeInline!==field)return;activeInline=undefined;refresh()}
     for(const name of ['pointerdown','pointerup','click','dblclick'] as const)field.addEventListener(name,event=>event.stopPropagation())
     field.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape'||(event.key==='Enter'&&(event.ctrlKey||event.metaKey))){event.preventDefault();finish();Array.from(surface.querySelectorAll('g')).find(n=>n.getAttribute('data-object-id')===id)?.focus()}})
@@ -136,19 +156,30 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
       if(!owns()){finish();return}
       const before=ctx.doc().slides[index].elements.find(e=>e.id===id)
       if(before&&plainText(before.html)===field.value)return
-      try{if(!editCanvas(ctx.doc(),index,id,{text:field.value},ctx.commit))throw Error('invalid text');ctx.changed();if(!owns())return;refreshFields();g.setAttribute('aria-label','Text box: '+field.value.slice(0,80))}
+      try{if(!editCanvas(ctx.doc(),index,id,{text:field.value},ctx.commit,objectTools))throw Error('invalid text');ctx.changed();if(!owns())return;refreshFields();g.setAttribute('aria-label','Text box: '+field.value.slice(0,80))}
       catch{if(owns()){const current=ctx.doc().slides[index].elements.find(e=>e.id===id);field.value=plainText(current?.html)??'';refreshFields();notice.textContent='Text edit refused: content or sample limit'}}
     })
     activeInline=field;frame.append(field);g.append(frame);field.focus();field.select()
   }
-  function apply(p:Geometry|{text:string}){if(closed||!ctx.writable())return false;try{if(editCanvas(ctx.doc(),ctx.index(),selected,p,ctx.commit)){ctx.changed();refresh();return true}}catch{notice.textContent='Edit refused: invalid content or sample limit'}return false}
+  function apply(p:Geometry|{text:string}|{rotation:number}){if(closed||!ctx.writable())return false;try{if(editCanvas(ctx.doc(),ctx.index(),selected,p,ctx.commit,objectTools)){ctx.changed();refresh();return true}}catch{notice.textContent='Edit refused: invalid content or sample limit'}return false}
+  function objectAction(action:'duplicate'|'delete'){
+    if(!objectTools||closed||!ctx.writable())return
+    const id=selected,newId=action==='duplicate'?factory?.objectId?.():undefined
+    try{if(changeCanvasObject(ctx.doc(),ctx.index(),id,action,newId,ctx.commit)){selected=action==='duplicate'?newId!:'';ctx.changed();refresh();return}}catch{}
+    refresh();notice.textContent='Object operation refused: invalid selection or sample limit'
+  }
+  duplicate.addEventListener('click',()=>objectAction('duplicate'))
+  remove.addEventListener('click',()=>{if(!objectTools||closed||!ctx.writable()||!canEditCanvas(ctx.doc(),ctx.index(),selected,true))return;const slide=ctx.doc().slides[ctx.index()];pendingDelete={index:ctx.index(),slide:slide.id,id:selected,value:JSON.stringify(slide.elements.find(e=>e.id===selected))};refreshFields()})
+  cancel.addEventListener('click',()=>{pendingDelete=undefined;refreshFields()})
+  confirm.addEventListener('click',()=>{const p=pendingDelete;pendingDelete=undefined;const slide=ctx.doc().slides[ctx.index()];if(p&&ctx.writable()&&p.index===ctx.index()&&p.slide===slide?.id&&p.id===selected&&p.value===JSON.stringify(slide.elements.find(e=>e.id===selected)))objectAction('delete');else refreshFields()})
+  rotation.addEventListener('change',()=>{if(!objectTools||rotation.disabled)return;if(!rotation.value.trim()||!apply({rotation:Number(rotation.value)})){refreshFields();notice.textContent='Rotation refused: enter degrees from -360 to 360'}})
   select.addEventListener('change',()=>{selected=select.value;refresh()});geometry.addEventListener('click',()=>{if(inputs.some(i=>!i.value.trim())||!apply({x:Number(inputs[0].value),y:Number(inputs[1].value),w:Number(inputs[2].value),h:Number(inputs[3].value)})){refreshFields();notice.textContent='Geometry refused: enter valid coordinates and positive dimensions'}});function applyTextValue(){if(text.disabled)return;const e=ctx.doc().slides[ctx.index()]?.elements.find(e=>e.id===selected);if(e&&plainText(e.html)===text.value)return;if(!apply({text:text.value})){refreshFields();notice.textContent='Text edit refused: content or sample limit'}}
   text.addEventListener('input',applyTextValue);applyText.addEventListener('click',applyTextValue)
   const add=(create:()=>CanvasElement)=>{if(closed||!ctx.writable())return;const e=create();try{if(insertCanvas(ctx.doc(),ctx.index(),e,ctx.commit)){selected=e.id;ctx.changed();refresh();if(e.type==='text'){text.focus();text.select()}}}catch{notice.textContent='Cannot add object: sample limit reached'}}
   addText.addEventListener('click',()=>{if(factory)add(factory.text)});addShape.addEventListener('click',()=>{if(factory)add(factory.shape)})
-  surface.addEventListener('pointermove',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);if(!p)return;const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(next&&!a.resize)a.node.setAttribute('transform','translate('+next.x+' '+next.y+')')})
+  surface.addEventListener('pointermove',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);if(!p)return;const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(next&&!a.resize)a.node.setAttribute('transform','translate('+next.x+' '+next.y+') rotate('+(ctx.doc().slides[a.index]?.elements.find(e=>e.id===a.id)?.rotation??0)+' '+next.w/2+' '+next.h/2+')')})
   surface.addEventListener('pointerup',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);cancelDrag();if(p&&a.index===ctx.index()&&a.id===selected&&ctx.writable()){const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(!next||!fields.some(k=>next[k]!==a.start[k])){const now=Date.now(),double=lastTap?.id===a.id&&now-lastTap.at<450;lastTap={id:a.id,at:now};refresh();if(double&&!text.disabled){focusText();lastTap=undefined}}else{lastTap=undefined;if(!apply(next))refresh()}}else refresh()})
   surface.addEventListener('pointercancel',()=>{cancelDrag();refresh()});surface.addEventListener('lostpointercapture',()=>{if(drag){drag=undefined;refresh()}})
-  root.replaceChildren(heading,notice,...tools,surface,select,...inputs,geometry,text,applyText);refresh()
+  root.replaceChildren(heading,notice,...tools,surface,select,...inputs,...(objectTools?[rotation]:[]),geometry,text,applyText);refresh()
   return {refresh,close(){closed=true;activeInline=undefined;cancelDrag();root.replaceChildren()}}
 }
