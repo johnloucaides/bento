@@ -207,6 +207,17 @@ def run(source, out):
             editor.get_by_role("button", name="Undo", exact=True).click()
             expect(table_cells.nth(4)).to_have_text("")
             assert table_cells.evaluate_all("(nodes) => nodes.map(n => n.dataset.id)") == original_ids
+            # Logical pagination regression: enlarge an existing row using
+            # transient browser geometry only, not document/model changes.
+            table_cells.nth(4).evaluate("(cell) => { cell.style.height = '1800px'; }")
+            expect(editor.get_by_label("Page count", exact=True)).not_to_have_text("1 pages")
+            expect(editor.get_by_role("button", name="Next page", exact=True)).to_be_enabled()
+            editor.get_by_role("button", name="Next page", exact=True).click()
+            expect(editor.get_by_label("Preview page number", exact=True)).to_have_value("2")
+            expect(editor.get_by_role("button", name="Previous page", exact=True)).to_be_enabled()
+            editor.get_by_role("button", name="Previous page", exact=True).click()
+            expect(editor.get_by_label("Preview page number", exact=True)).to_have_value("1")
+            table_cells.nth(4).evaluate("(cell) => { cell.style.height = ''; }")
             editor.get_by_role("button", name="Save revision", exact=True).click()
             expect(editor.locator("header output").first).to_have_text("saved")
             editor.get_by_role("button", name="Close", exact=True).click()
