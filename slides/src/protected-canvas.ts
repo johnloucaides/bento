@@ -108,6 +108,7 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
     cancelDrag()
     const doc=ctx.doc(),index=ctx.index(),elements=doc.slides[index]?.elements??[]
     if(lastIndex!==index||lastSlide!==doc.slides[index]?.id){selected=elements.find(e=>e.type==='text'&&canEditCanvas(doc,index,e.id,objectTools))?.id??'';lastIndex=index;lastSlide=doc.slides[index]?.id;lastTap=undefined}
+    if(objectTools&&selected&&!elements.some(e=>e.id===selected)){selected=elements.find(e=>canEditCanvas(doc,index,e.id,objectTools))?.id??''}
     const width=doc.size.width,height=doc.size.height
     surface.replaceChildren();select.replaceChildren();notice.textContent=labels.approximate
     if(!safeNumber(width)||!safeNumber(height)||width<=0||height<=0||elements.length>1000){notice.textContent=labels.unsupported;selected=''}
