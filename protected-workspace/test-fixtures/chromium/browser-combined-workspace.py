@@ -59,6 +59,28 @@ def run(source, out):
             page.keyboard.press("Control+a")
             page.keyboard.type("alpha beta")
             expect(para).to_have_text("alpha beta")
+            # Browser DOM clipboard-event qualification; does not access the OS clipboard.
+            para.evaluate("""node => {
+                node.focus();
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const selection = window.getSelection();
+                selection.removeAllRanges(); selection.addRange(range);
+                const data = new DataTransfer();
+                data.setData('text/plain', '<img src=x> & plain text');
+                data.setData('text/html', '<img src=x>');
+                node.dispatchEvent(new ClipboardEvent('paste', {
+                    clipboardData:data, bubbles:true, cancelable:true
+                }));
+            }""")
+            expect(para).to_have_text("<img src=x> & plain text")
+            expect(para.locator("img")).to_have_count(0)
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(para).to_have_text("alpha beta")
+            editor.get_by_role("button", name="Redo", exact=True).click()
+            expect(para).to_have_text("<img src=x> & plain text")
+            editor.get_by_role("button", name="Undo", exact=True).click()
+            expect(para).to_have_text("alpha beta")
             editor.get_by_role("button", name="Select all document text", exact=True).click()
             editor.get_by_role("button", name="Bold", exact=True).click()
             expect(para.locator("strong")).to_have_text("alpha beta")
