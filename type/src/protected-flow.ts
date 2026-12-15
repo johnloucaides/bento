@@ -5,7 +5,7 @@ import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock, type TextStore } from './protected-type.ts';
 
-import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, PAGE_NUMBERING, PAGE_FURNITURE_LIMIT, pageFurniture, paperSize, setPaperSize, type PaperSize, type PageNumbering, textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
+import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, PAGE_NUMBERING, PAGE_FURNITURE_LIMIT, pageFurniture, paperSize, setPaperSize, type PaperSize, type PageNumbering, textBoundary, scalarText, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -52,7 +52,7 @@ export function replaceParagraphSpan(store:TextStore,span:BlockSpan,text:string)
   if(!store.change(d=>{d.body.splice(first,last-first+1,joined);}))return null;
   return {id:left.id,from:at+text.length,to:at+text.length};
 }
-export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean}={}){
+export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
@@ -85,6 +85,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
+  type Composition={node:HTMLElement;position:Position;store:TextStore;revision:number;pending:typeof typing};
+  let ime:Composition|null=null;
+  let compositionNode:HTMLElement|null=null;
+  let compositionTail:{node:HTMLElement;position:Position;revision:number}|null=null;
   let multi:BlockSpan|null=null;
   let typing:{id:string;at:number;enabled:SafeMark[];values:TextStyleValues}|null=null;
   const inlineControls=new Map<TextStyleKind,HTMLSelectElement>();
@@ -94,7 +98,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   let reviewBusy=false,reviewThreads:Thread[]=[],proposals:ChangeProposal[]=[],reviewRevision='',reviewMessage='';
   let reviewSelection:Position|null=null,reviewSelectionRevision='';
   let proposalSelection:Position|null=null,proposalSelectionRevision='';
-  const locked=()=>closed||reviewBusy||session.reviewBlocked()||store.readOnly||session.status()==='conflict'||session.status()==='denied';
+  const baseLocked=()=>closed||reviewBusy||session.reviewBlocked()||store.readOnly||session.status()==='conflict'||session.status()==='denied'||session.status()==='closed';
+  const locked=()=>baseLocked()||!!options.imeComposition&&composing;
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
   bar.append(title);
@@ -345,7 +350,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
-  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -370,7 +375,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell,furniturePanel);
   if(channel.listReview&&channel.review)main.append(sidebar);
   root.replaceChildren(bar,main);
-  function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
+  function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!(options.imeComposition&&composing)&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
   function refreshReviewControls(){
     const ready=canReview();
     if(reviewSelectionRevision!==session.revision()||store.dirty){reviewSelection=null;reviewSelectionRevision='';}
@@ -445,7 +450,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     }
   }
   async function loadReview(){
-    if(!channel.listReview||closed||reviewBusy||saving||session.reviewBlocked())return;
+    if(!channel.listReview||closed||reviewBusy||saving||session.reviewBlocked()||options.imeComposition&&composing)return;
     reviewBusy=true;reviewMessage='Loading comments…';refresh();
     try{const revision=session.revision(),raw=await session.listReview();if(closed)return;
       reviewThreads=decodeReviewSnapshot(raw,revision);proposals=decodeChangeProposals(raw,revision);reviewRevision=revision;reviewMessage='';drawReview();drawProposals();
@@ -453,7 +458,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     finally{reviewBusy=false;if(!closed)refresh();}
   }
   async function mutateReview(intent?:ReviewIntent){
-    if(reviewBusy||closed||(!intent&&!session.reviewRetry())||(intent&&!canReview()))return;
+    if(reviewBusy||closed||options.imeComposition&&composing||(!intent&&!session.reviewRetry())||(intent&&!canReview()))return;
     reviewBusy=true;reviewMessage='Submitting review action…';refresh();
     let outcome:Awaited<ReturnType<typeof session.review>>;
     try{outcome=await session.review(intent);}
@@ -487,9 +492,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     const lock=locked();status.textContent=saving?'Saving…':session.status();
     title.disabled=styles.disabled=lock;
     for(const b of actions)b.disabled=lock;
-    save.disabled=lock||saving;undo.disabled=lock||!store.canUndo;redo.disabled=lock||!store.canRedo;add.disabled=lock;close.disabled=closed||saving;
+    save.disabled=lock||saving;undo.disabled=lock||!store.canUndo;redo.disabled=lock||!store.canRedo;add.disabled=lock;close.disabled=closed||saving||!!options.imeComposition&&composing;
     refreshPage();tableControls();
-    for(const node of nodes.values())node.contentEditable=lock?'false':'true';
+    for(const node of nodes.values()){const value=lock&&!(ime?.node===node&&!baseLocked())?'false':'true';if(node.contentEditable!==value)node.contentEditable=value;}
     refreshReviewControls();updateFormatting();
   }
   function selection(node:HTMLElement):Position|null{
@@ -500,7 +505,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     return {id:node.dataset.id!,from:offset(r.startContainer,r.startOffset),to:offset(r.endContainer,r.endOffset)};
   }
   function selectionChanged(){
-    if(closed)return;
+    if(closed||options.imeComposition&&composing)return;
     const span=readSpan();
     if(span){
       // A focused dropdown can move or clear the DOM selection. Its cached
@@ -511,7 +516,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     tableControls();refreshReviewControls();updateFormatting();
   }
   function focusChanged(e:FocusEvent){
-    if(closed)return;
+    if(closed||options.imeComposition&&composing)return;
     const target=e.target;
     if(target instanceof Node&&paper.contains(target)){const span=readSpan();if(span)setSpan(span);}
     else if(target===title||!(target instanceof Node)||!bar.contains(target))setActive(null);
@@ -575,7 +580,40 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     store.breakRun();
     if(ok&&explicit){typing={...explicit,id:p.id,at};updateFormatting();}
   }
+  // Only the native composition preview may temporarily change the DOM. The
+  // final string comes from compositionend, never from DOM HTML or text.
+  function startComposition(node:HTMLElement){
+    if(!options.imeComposition){composing=true;return;}
+    if(composing||!paper.contains(node)||nodes.get(node.dataset.id!)!==node)return;
+    compositionTail=null;
+    let p:Position|null=null;try{p=selection(node);}catch{}
+    const b=p&&store.doc.body.find(x=>x.id===p.id);
+    const valid=!baseLocked()&&!saving&&document.activeElement===node&&p&&b&&node.textContent===b.text&&textBoundary(b.text,p.from)&&textBoundary(b.text,p.to)&&p.from<=p.to;
+    composing=true;compositionNode=node;ime=valid?{node,position:{...p!},store,revision:store.revision,pending:typing&&typing.id===p!.id&&typing.at===p!.from&&p!.from===p!.to?typing:null}:null;
+    store.breakRun();refresh();status.textContent=ime?'Composing text…':'Composition refused: select text within one block';
+  }
+  function ownsComposition(node:HTMLElement){return !!ime&&ime.node===node&&compositionNode===node&&ime.store===store&&ime.revision===store.revision&&!baseLocked()&&paper.contains(node)&&nodes.get(ime.position.id)===node&&document.activeElement===node;}
+  function finishComposition(node:HTMLElement,data:string,cancel=false){
+    if(!options.imeComposition){composing=false;const current=store.doc.body.find(x=>x.id===node.dataset.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';return;}
+    if(compositionNode!==node)return;
+    const entry=ime,valid=ownsComposition(node),focused=document.activeElement===node;
+    ime=null;compositionNode=null;composing=false;
+    // Discard transient browser mutations before applying the model edit.
+    const current=store.doc.body.find(x=>x.id===node.dataset.id);
+    if(current&&nodes.get(current.id)===node&&paper.contains(node))paint(node,current);
+    refresh();
+    if(!entry||!valid||cancel||!data){if(entry&&valid&&focused&&!cancel)restore(entry.position);schedule();return;}
+    if(typeof data!=='string'||data.length>4096||!scalarText(data)||/[\x00-\x1f\x7f]/.test(data)){restore(entry.position);status.textContent='Composition refused: invalid or oversized text';schedule();return;}
+    const p=entry.position,at=p.from+data.length,explicit=entry.pending;
+    typing=null;store.breakRun();
+    const ok=apply(()=>store.changeBlock(p.id,x=>explicit?insertWithTypingMarks(x,p.from,p.to,data,explicit.enabled,explicit.values):replaceProtectedRange(x,p.from,p.to,data)),{id:p.id,from:at,to:at},p.id);
+    store.breakRun();
+    if(ok){compositionTail={node,position:{id:p.id,from:at,to:at},revision:store.revision};if(explicit){typing={...explicit,id:p.id,at};updateFormatting();}}
+  }
+  function compositionInput(e:InputEvent){return ((e.isComposing&&e.inputType==='insertCompositionText')||e.inputType==='insertFromComposition')&&typeof e.data==='string'&&e.data.length<=4096;}
   function before(e:InputEvent,node:HTMLElement){
+    if(options.imeComposition&&composing&&ownsComposition(node)&&compositionInput(e))return;
+    if(options.imeComposition&&!composing&&e.inputType!=='insertCompositionText'&&e.inputType!=='insertFromComposition')compositionTail=null;
     // Never admit arbitrary DOM markup. Unsupported composition/clipboard/
     // drop operations are refused; noncancelable mutations are reconciled.
     if(e.cancelable)e.preventDefault();
@@ -623,7 +661,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     if(ok&&explicit&&inserted){typing={...explicit,id:p.id,at};updateFormatting();}
   }
   function render(){
-    active=null;multi=null;typing=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    active=null;multi=null;typing=null;compositionTail=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
     let list:HTMLUListElement|HTMLOListElement|null=null;
     let table:HTMLTableElement|null=null,tr:HTMLTableRowElement|null=null,tid='',cellIndex=0;
     for(const b of store.doc.body){
@@ -653,13 +691,18 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
       node.addEventListener('pointerup',selectionChanged);node.addEventListener('keyup',selectionChanged);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
-      node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);schedule();});
+      node.addEventListener('input',event=>{const e=event as InputEvent;
+        if(options.imeComposition&&composing&&ownsComposition(node)&&compositionInput(e))return;
+        if(options.imeComposition&&compositionNode===node){const rejected=!ime;finishComposition(node,'',true);if(rejected){render();return;}}
+        const current=store.doc.body.find(x=>x.id===b.id);if(current&&nodes.get(b.id)===node){paint(node,current);const tail=compositionTail;if(tail?.node===node&&tail.revision===store.revision&&document.activeElement===node&&(e.inputType==='insertCompositionText'||e.inputType==='insertFromComposition'))restore(tail.position);}
+        compositionTail=null;schedule();});
       node.addEventListener('paste',e=>pastePlain(e,node));
       for(const event of ['drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
-      node.addEventListener('compositionstart',()=>{composing=true;});
-      node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
-      node.addEventListener('blur',()=>{store.breakRun();composing=false;});
+      node.addEventListener('compositionstart',()=>startComposition(node));
+      node.addEventListener('compositionend',e=>finishComposition(node,e.data));
+      node.addEventListener('blur',()=>{store.breakRun();if(options.imeComposition){if(compositionNode===node)finishComposition(node,'',true);if(compositionTail?.node===node)compositionTail=null;}else composing=false;});
       node.addEventListener('keydown',e=>{
+        if(options.imeComposition&&(composing||e.isComposing||e.keyCode===229))return;
         if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&(e.key==='Backspace'||e.key==='Delete')){const cross=liveCrossSpan(node);if(cross){e.preventDefault();replaceAcross(cross,'');return;}}
         const key=e.key.toLowerCase(),kind=({b:'b',i:'i',u:'u'} as const)[key as 'b'|'i'|'u'];
         if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&key==='a'){e.preventDefault();selectAll.click();return;}
