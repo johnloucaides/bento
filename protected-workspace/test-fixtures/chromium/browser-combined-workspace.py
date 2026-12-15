@@ -160,8 +160,25 @@ def run(source, out):
             expect(editor.get_by_label("Y", exact=True)).to_have_value("80")
             editor.get_by_role("button", name="Redo presentation", exact=True).click()
             expect(editor.get_by_label("Y", exact=True)).to_have_value("190")
+            first = canvas.locator("g[data-object-id]").first
+            first_y = first.get_attribute("transform")
+            image = canvas.locator("g[data-object-id]").last
+            image_y = image.get_attribute("transform")
+            editor.get_by_role("button", name="Multi-select objects", exact=True).click()
+            editor.get_by_role("button", name="Object 1: text", exact=True).click()
+            expect(editor.get_by_role("button", name="Delete object", exact=True)).to_be_disabled()
+            expect(editor.get_by_role("button", name="Distribute horizontally", exact=True)).to_be_disabled()
+            editor.get_by_role("button", name="Align selected top", exact=True).click()
+            expect(editor.get_by_role("button", name="Align selected top", exact=True)).to_be_disabled()
+            editor.get_by_role("button", name="Undo presentation", exact=True).click()
+            assert first.get_attribute("transform") == first_y
+            assert image.get_attribute("transform") == image_y
+            editor.get_by_role("button", name="Redo presentation", exact=True).click()
+            expect(editor.get_by_role("button", name="Align selected top", exact=True)).to_be_disabled()
+            editor.get_by_role("button", name="Undo presentation", exact=True).click()
 
             editor.get_by_role("button", name="Next slide", exact=True).click()
+            expect(editor.get_by_role("button", name="Multi-select objects", exact=True)).to_have_attribute("aria-pressed", "false")
             expect(text_field).to_have_value("Second slide")
             text_field.fill("Second slide edited")
             editor.get_by_role("button", name="Previous slide", exact=True).click()
@@ -229,7 +246,7 @@ def run(source, out):
             expect(canvas.get_by_role("button", name="Text box: Inserted slide", exact=True)).to_be_visible()
             expect(editor.get_by_label("Rotation", exact=True)).to_be_disabled()
             expect(editor.get_by_role("button", name="Insert PNG image", exact=True)).to_be_disabled()
-            for action in ("Align object left", "Align object center", "Align object right", "Align object top", "Align object middle", "Align object bottom", "Bring forward", "Send backward", "Bring to front", "Send to back", "Undo presentation", "Redo presentation", "Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
+            for action in ("Multi-select objects", "Align object left", "Align object center", "Align object right", "Align object top", "Align object middle", "Align object bottom", "Bring forward", "Send backward", "Bring to front", "Send to back", "Undo presentation", "Redo presentation", "Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
                 expect(editor.get_by_role("button", name=action, exact=True)).to_be_disabled()
             editor.get_by_role("button", name="Close", exact=True).click()
             with page.expect_download(timeout=15000) as info:
