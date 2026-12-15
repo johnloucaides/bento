@@ -311,7 +311,7 @@ func replaceProposalText(data []byte,blockID string,from,to int,replacement stri
   var id,text string
   if json.Unmarshal(b["id"],&id)!=nil{return nil,errRevision}
   if id!=blockID{continue}
-  if b["marks"]!=nil||json.Unmarshal(b["text"],&text)!=nil||!utf8.ValidString(replacement)||len(replacement)>1024{return nil,errRevision}
+  if b["marks"]!=nil||b["textStyles"]!=nil||json.Unmarshal(b["text"],&text)!=nil||!utf8.ValidString(replacement)||len(replacement)>1024{return nil,errRevision}
   units:=utf16.Encode([]rune(text))
   if !anchorBoundary(units,from)||!anchorBoundary(units,to)||from>to{return nil,errRevision}
   next:=string(utf16.Decode(units[:from]))+replacement+string(utf16.Decode(units[to:]))
