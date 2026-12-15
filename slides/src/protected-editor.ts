@@ -8,8 +8,9 @@ export interface EditorDoc {
   title: string
   slides: { id: string; notes: string }[]
 }
+export type HistoryDirection = 'undo' | 'redo'
 export interface EditorSession<D extends EditorDoc> {
-  store: { doc: D; dirty: boolean; readOnly: boolean; commit(change: () => void): void }
+  store: { doc: D; dirty: boolean; readOnly: boolean; commit(change: () => void): void; canHistory?(direction: HistoryDirection): boolean; history?(direction: HistoryDirection): boolean; clearHistory?(): void }
   save(): Promise<SaveState>
   status(): SaveState
   close(): Promise<void>
@@ -22,6 +23,7 @@ export type EditorExtension<D extends EditorDoc> = (root: HTMLElement, ctx: Edit
 export type SlideAction = 'add' | 'duplicate' | 'delete' | 'up' | 'down'
 export interface SlideControls {
   index(): number; writable(): boolean; navigate(index: number): void; manage(action: SlideAction): boolean
+  canHistory(direction: HistoryDirection): boolean; history(direction: HistoryDirection): boolean
 }
 export interface EditorLabels {
   title: string; notes: string; slide: string; save: string; close: string
@@ -93,6 +95,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     if (lifecycle && changedPermission) slide.dispatchEvent(new Event('forge-slide-state'))
   }
   const auto = createProtectedAutosave(session, report, delay)
+  const changed = () => { auto.changed(); if (lifecycle) slide.dispatchEvent(new Event('forge-slide-state')) }
   const refresh = () => {
     title.value = session.store.doc.title
     notes.value = session.store.doc.slides[index]?.notes ?? ''
@@ -108,7 +111,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     try { session.store.commit(() => {
       if (field === 'title') session.store.doc.title = title.value
       else current.notes = notes.value
-    }); auto.changed() } catch { refresh(); status.textContent = 'Edit refused: sample limit' }
+    }); changed() } catch { refresh(); status.textContent = 'Edit refused: sample limit' }
   }
   title.addEventListener('input', () => edit('title'))
   notes.addEventListener('input', () => edit('notes'))
@@ -117,7 +120,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   save.addEventListener('click', () => { void auto.save() })
   const shutdown = async () => {
     if (closed) return
-    closed = true; extra?.close(); title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
+    closed = true; if(lifecycle)session.store.clearHistory?.(); extra?.close(); title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
   }
   // Close can lose unsaved edits; host should provide the explicit discard
   // confirmation. Until then the visible close button cannot discard them.
@@ -127,12 +130,21 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   if (extension) extra = extension(extraRoot, {
     doc: () => session.store.doc, index: () => index,
     writable: () => !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
-    commit: change => session.store.commit(change), changed: auto.changed,
+    commit: change => session.store.commit(change), changed,
   })
   if (session.store.readOnly) status.textContent = labels.readOnly
   const slides: SlideControls = {
     index: () => index,
     writable: () => !!lifecycle && !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    canHistory(direction) { return slides.writable() && !!session.store.canHistory?.(direction) },
+    history(direction) {
+      if (!slides.canHistory(direction)) return false
+      const id = session.store.doc.slides[index]?.id
+      if (!session.store.history?.(direction)) return false
+      const restored = session.store.doc.slides.findIndex(s=>s.id===id)
+      index = restored >= 0 ? restored : Math.min(index,session.store.doc.slides.length-1)
+      refresh(); changed(); return true
+    },
     navigate(target) {
       if (!closed && Number.isInteger(target) && target >= 0 && target < session.store.doc.slides.length && target !== index) { index = target; refresh() }
     },
@@ -145,7 +157,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
           if (!Number.isInteger(target) || target < 0 || target >= session.store.doc.slides.length) throw Error('invalid slide selection')
         })
       } catch { refresh(); status.textContent = 'Slide operation refused: sample limit or invalid selection'; return false }
-      index = target; refresh(); auto.changed(); return true
+      index = target; refresh(); changed(); return true
     }
   }
   return { save: auto.save, close: shutdown, slides }
