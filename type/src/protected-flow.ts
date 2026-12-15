@@ -3,7 +3,7 @@
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
 import {textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
@@ -51,6 +51,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
+  let multi:BlockSpan|null=null;
   let typing:{id:string;at:number;enabled:SafeMark[];values:TextStyleValues}|null=null;
   const inlineControls=new Map<TextStyleKind,HTMLSelectElement>();
   const formatButtons=new Map<SafeMark,HTMLButtonElement>();
@@ -68,17 +69,20 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const redo=button('Redo',()=>{if(!locked()&&store.redo())render();});
   const styles=make('select');styles.setAttribute('aria-label','Paragraph style');
   for(const kind of Object.keys(tags) as Style[]){const o=make('option',({para:'Normal text',h1:'Heading 1',h2:'Heading 2',h3:'Heading 3',quote:'Quotation',ul:'Bulleted list',ol:'Numbered list'})[kind]);o.value=kind;styles.append(o);}
+  const mixedStyle=make('option','Mixed paragraph styles');mixedStyle.value='mixed';mixedStyle.disabled=true;styles.append(mixedStyle);
   bar.append(styles);
   const paragraphControls=new Map<keyof ParagraphFormat,HTMLSelectElement>();
   function paragraphSelect<K extends keyof ParagraphFormat>(key:K,label:string,choices:readonly NonNullable<ParagraphFormat[K]>[],show:(v:NonNullable<ParagraphFormat[K]>)=>string){
     const field=make('select');field.setAttribute('aria-label',label);field.title=label;
     const def=make('option',label+': default');def.value='';field.append(def);
+    const mixed=make('option',label+': mixed');mixed.value='mixed';mixed.disabled=true;field.append(mixed);
     for(const v of choices){const option=make('option',label+': '+show(v));option.value=String(v);field.append(option);}
     field.addEventListener('pointerdown',captureToolbar);field.addEventListener('focus',captureToolbar);
     field.onchange=()=>{
+      const value=choices.find(v=>String(v)===field.value);if(field.value!==''&&value===undefined)return;
+      if(multi){applyMulti({kind:'paragraph',field:key,value});return;}
       const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);if(locked()||!p||!b)return;
       if(b.kind==='cell'&&(key==='sb'||key==='sa'))return;
-      const value=choices.find(v=>String(v)===field.value);if(field.value!==''&&value===undefined)return;
       apply(()=>store.changeBlock(p.id,x=>{const next={...x};if(value===undefined)delete next[key];else Object.assign(next,{[key]:value});return next;}),p);
     };
     paragraphControls.set(key,field);bar.append(field);
@@ -87,6 +91,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   paragraphSelect('lh','Line spacing',LINE_HEIGHTS,String);
   paragraphSelect('sb','Before',PARAGRAPH_SPACING,v=>v+' px');
   paragraphSelect('sa','After',PARAGRAPH_SPACING,v=>v+' px');
+  const selectAll=button('Select all document text',()=>{const first=store.doc.body[0],last=store.doc.body.at(-1)!;restoreSpan({start:{id:first.id,at:0},end:{id:last.id,at:last.text.length}});});
   const add=button('Add paragraph',()=>{if(locked())return;const id=freshID();apply(()=>store.change(d=>d.body.push({id,kind:'para',text:''})),{id,from:0,to:0});});
   const tableRows=make('input'),tableCols=make('input');
   for(const [input,label,max,value] of [[tableRows,'Table rows',TABLE_LIMITS.rows,3],[tableCols,'Table columns',TABLE_LIMITS.columns,3]] as const){
@@ -131,48 +136,79 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function tableControls(){
     const b=store.doc.body.find(x=>x.id===active?.id),cell=b?.kind==='cell';
     styles.disabled=locked()||!b||!!cell;
-    tableRows.disabled=tableCols.disabled=insertTable.disabled=locked();
+    tableRows.disabled=tableCols.disabled=insertTable.disabled=locked()||!!multi;add.disabled=locked()||!!multi;
     addRow.disabled=addCol.disabled=delRow.disabled=delCol.disabled=delTable.disabled=true;
     if(pendingDelete&&(locked()||active?.id!==pendingDelete.id||store.revision!==pendingDelete.revision))cancelDelete();
     if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;}
   }
-  function currentPosition():Position|null {
-    const r=document.getSelection();if(!r||!r.rangeCount)return null;
-    const start=r.getRangeAt(0).startContainer;
-    const owner=(start.nodeType===1?start as Element:start.parentElement)?.closest<HTMLElement>('[data-id]');
-    return owner&&paper.contains(owner)?selection(owner):null;
+  function readSpan():BlockSpan|null{
+    const sel=document.getSelection();if(!sel?.rangeCount)return null;
+    const r=sel.getRangeAt(0);
+    const point=(n:Node,at:number)=>{
+      const owner=(n.nodeType===1?n as Element:n.parentElement)?.closest<HTMLElement>('[data-id]');
+      if(!owner||!paper.contains(owner)||nodes.get(owner.dataset.id!)!==owner)return null;
+      const part=document.createRange();part.selectNodeContents(owner);part.setEnd(n,at);
+      return {id:owner.dataset.id!,at:part.toString().length};
+    };
+    const start=point(r.startContainer,r.startOffset),end=point(r.endContainer,r.endOffset);
+    if(!start||!end)return null;
+    const span={start,end};try{spanRanges(store.doc,span);return span;}catch{return null;}
+  }
+  function setSpan(span:BlockSpan|null){
+    if(span&&span.start.id!==span.end.id){setActive(null);multi=span;return;}
+    setActive(span?{id:span.start.id,from:span.start.at,to:span.end.at}:null);
+  }
+  function restoreSpan(span:BlockSpan){
+    if(locked())return;
+    const first=nodes.get(span.start.id),last=nodes.get(span.end.id);if(!first||!last)return;
+    if(first===last){restore({id:span.start.id,from:span.start.at,to:span.end.at});return;}
+    first.focus();const [a,from]=locate(first,span.start.at),[z,to]=locate(last,span.end.at);
+    const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
+    const sel=document.getSelection();sel?.removeAllRanges();sel?.addRange(r);setSpan(span);tableControls();refreshReviewControls();updateFormatting();
+  }
+  function applyMulti(action:SpanFormat){
+    const span=multi;if(!span||locked())return;
+    try{if(formatSpan(store,span,action)){render();restoreSpan(span);}}
+    catch{render();restoreSpan(span);status.textContent='Formatting refused: document limit or unsupported selection';}
   }
   function setActive(p:Position|null){
+    multi=null;
     if(typing&&(!p||p.id!==typing.id||p.from!==typing.at||p.to!==typing.at))typing=null;
     active=p;
     const b=p&&store.doc.body.find(x=>x.id===p.id);
     if(b&&b.kind!=='cell'&&document.activeElement!==styles)styles.value=b.kind;
   }
-  function captureToolbar(){const p=currentPosition();if(p&&document.activeElement!==title)setActive(p);}
+  function captureToolbar(){const span=readSpan();if(span&&document.activeElement!==title)setSpan(span);}
   function updateFormatting(){
     const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
     const valid=!!p&&!!b&&textBoundary(b.text,p.from)&&textBoundary(b.text,p.to)&&p.from<=p.to;
+    const ranges=multi?spanRanges(store.doc,multi):[],selected=ranges.map(r=>({r,b:store.doc.body.find(x=>x.id===r.id)!})),textRanges=selected.filter(({r})=>r.from<r.to);
+    const multiple=selected.length>0,hasText=textRanges.length>0,hasCells=selected.some(({b})=>b.kind==='cell');
+    const common=<T,>(values:T[]):T|'mixed'|undefined=>values.length?values.every(v=>v===values[0])?values[0]:'mixed':undefined;
+    if(multiple){styles.disabled=locked()||hasCells;if(document.activeElement!==styles)styles.value=String(common(selected.map(({b})=>b.kind))??'');}
+    selectAll.disabled=locked();
     for(const [kind,field] of inlineControls){
-      field.disabled=locked()||!valid;
-      const value=valid&&p&&b?(p.from===p.to&&typing?.id===p.id&&typing.at===p.from?typing.values[kind]:rangeTextStyle(b,p.from,p.to,kind)):undefined;
+      field.disabled=locked()||(!valid&&!hasText);
+      const value=multiple?common(textRanges.map(({r,b})=>rangeTextStyle(b,r.from,r.to,kind))):valid&&p&&b?(p.from===p.to&&typing?.id===p.id&&typing.at===p.from?typing.values[kind]:rangeTextStyle(b,p.from,p.to,kind)):undefined;
       if(document.activeElement!==field)field.value=value===undefined?'':String(value);
     }
-    clearFormat.disabled=locked()||!valid;
+    clearFormat.disabled=locked()||(!valid&&!hasText);
     for(const [key,field] of paragraphControls){
-      field.disabled=locked()||!valid||(b?.kind==='cell'&&(key==='sb'||key==='sa'));
-      if(document.activeElement!==field)field.value=b?.[key]===undefined?'':String(b[key]);
+      field.disabled=locked()||(!valid&&!multiple)||((b?.kind==='cell'||hasCells)&&(key==='sb'||key==='sa'));
+      const value=multiple?common(selected.map(({b})=>b[key])):b?.[key];
+      if(document.activeElement!==field)field.value=value===undefined?'':String(value);
     }
     for(const [kind,control] of formatButtons){
-      control.disabled=locked()||!valid;
-      const on=valid&&p&&b&&(p.from===p.to?(typing?.id===p.id&&typing.at===p.from?typing.enabled:caretMarks(b,p.from)).includes(kind):rangeHasMark(b,p.from,p.to,kind));
+      control.disabled=locked()||(!valid&&!hasText);
+      const on=multiple?hasText&&textRanges.every(({r,b})=>rangeHasMark(b,r.from,r.to,kind)):valid&&p&&b&&(p.from===p.to?(typing?.id===p.id&&typing.at===p.from?typing.enabled:caretMarks(b,p.from)).includes(kind):rangeHasMark(b,p.from,p.to,kind));
       control.setAttribute('aria-pressed',String(!!on));
       control.style.fontWeight=on?'bold':'';
       control.style.background=on?'#b8d5ea':'';
     }
-    formatHelp.textContent=valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text. Select within one paragraph or cell.'):'Place the caret or select text within one paragraph or table cell.';
+    formatHelp.textContent=multiple?('Formatting '+selected.length+' selected blocks/cells. Cross-block text replacement is unavailable.'):valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text.'):'Place the caret or select text across paragraphs or cells.';
   }
   function toggleFormatting(kind:SafeMark){
-    captureToolbar();const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
+    captureToolbar();if(multi){applyMulti({kind:'mark',mark:kind});return;}const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
     if(locked()||!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to))return;
     store.breakRun();
     if(p.from===p.to){
@@ -188,6 +224,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     control.setAttribute('aria-pressed','false');formatButtons.set(kind,control);
   }
   function chooseStyle(kind:TextStyleKind,value:TextStyleValue|undefined){
+    if(multi){applyMulti({kind:'text',attribute:kind,value});return;}
     const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
     if(locked()||!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to))return;
     store.breakRun();
@@ -210,7 +247,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     inlineControls.set(kind,field);bar.append(field);
   }
   const clearFormat=button('Clear text formatting',()=>{
-    captureToolbar();const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);if(!p||!b||locked())return;store.breakRun();
+    captureToolbar();if(multi){applyMulti({kind:'clear'});return;}const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);if(!p||!b||locked())return;store.breakRun();
     if(p.from===p.to){restore(p);typing={id:p.id,at:p.from,enabled:[],values:{}};updateFormatting();}
     else{typing=null;apply(()=>store.changeBlock(p.id,x=>clearInlineFormat(x,p.from,p.to)),p,p.id);}
   });
@@ -364,19 +401,19 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   function selectionChanged(){
     if(closed)return;
-    const p=currentPosition();
-    if(p){
+    const span=readSpan();
+    if(span){
       // A focused dropdown can move or clear the DOM selection. Its cached
       // model position remains the target until the control has applied.
       if(document.activeElement===title)setActive(null);
-      else if(!bar.contains(document.activeElement))setActive(p);
+      else if(!bar.contains(document.activeElement))setSpan(span);
     }else if(!bar.contains(document.activeElement))setActive(null);
     tableControls();refreshReviewControls();updateFormatting();
   }
   function focusChanged(e:FocusEvent){
     if(closed)return;
     const target=e.target;
-    if(target instanceof Node&&paper.contains(target)){const p=currentPosition();if(p)setActive(p);}
+    if(target instanceof Node&&paper.contains(target)){const span=readSpan();if(span)setSpan(span);}
     else if(target===title||!(target instanceof Node)||!bar.contains(target))setActive(null);
     tableControls();refreshReviewControls();updateFormatting();
   }
@@ -385,14 +422,14 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function restore(p:Position){
     const node=nodes.get(p.id);if(!node||locked())return;node.focus();selectRange(node,p);
   }
-  function selectRange(node:HTMLElement,p:Position){
-    const locate=(offset:number):[Node,number]=>{
+  function locate(node:HTMLElement,offset:number):[Node,number]{
       const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);let n:Node|null;
       while((n=walker.nextNode())){const len=n.textContent?.length??0;if(offset<=len)return [n,offset];offset-=len;}
       return [node,node.childNodes.length?0:node.childNodes.length];
-    };
+    }
+  function selectRange(node:HTMLElement,p:Position){
     const len=node.textContent?.length??0;
-    const [a,from]=locate(Math.min(p.from,len)),[z,to]=locate(Math.min(p.to,len));const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
+    const [a,from]=locate(node,Math.min(p.from,len)),[z,to]=locate(node,Math.min(p.to,len));const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
     const s=document.getSelection();s?.removeAllRanges();s?.addRange(r);setActive(p);tableControls();refreshReviewControls();updateFormatting();
   }
   function apply(fn:()=>unknown,p?:Position,only?:string){
@@ -441,7 +478,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     if(ok&&explicit&&inserted){typing={...explicit,id:p.id,at};updateFormatting();}
   }
   function render(){
-    active=null;typing=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    active=null;multi=null;typing=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
     let list:HTMLUListElement|HTMLOListElement|null=null;
     let table:HTMLTableElement|null=null,tr:HTMLTableRowElement|null=null,tid='',cellIndex=0;
     for(const b of store.doc.body){
@@ -478,7 +515,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.addEventListener('blur',()=>{store.breakRun();composing=false;});
       node.addEventListener('keydown',e=>{
         const key=e.key.toLowerCase(),kind=({b:'b',i:'i',u:'u'} as const)[key as 'b'|'i'|'u'];
-        if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&kind){e.preventDefault();const p=selection(node);if(p){setActive(p);toggleFormatting(kind);}return;}
+        if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&key==='a'){e.preventDefault();selectAll.click();return;}
+        if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&kind){e.preventDefault();toggleFormatting(kind);return;}
         if(e.key==='Tab'&&b.kind==='cell'&&!locked()){
         const t=tableRun(store.doc.body,b.id),i=store.doc.body.findIndex(x=>x.id===b.id)+(e.shiftKey?-1:1);
         if(i>=t.start&&i<t.end){e.preventDefault();restore({id:store.doc.body[i].id,from:0,to:0});}return;
@@ -488,7 +526,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     refresh();schedule();
   }
   title.oninput=()=>{if(locked())return;try{store.change(d=>{d.title=title.value;});refresh();}catch{title.value=store.doc.title;status.textContent='Title edit refused';}};
-  styles.onchange=()=>{const p=active;if(!p||locked()||store.doc.body.find(b=>b.id===p.id)?.kind==='cell'||!Object.hasOwn(tags,styles.value))return;const kind=styles.value as Style;apply(()=>store.changeBlock(p.id,b=>({...b,kind})),p);};
+  styles.onchange=()=>{if(multi&&Object.hasOwn(tags,styles.value)){applyMulti({kind:'block',value:styles.value as Style});return;}const p=active;if(!p||locked()||store.doc.body.find(b=>b.id===p.id)?.kind==='cell'||!Object.hasOwn(tags,styles.value))return;const kind=styles.value as Style;apply(()=>store.changeBlock(p.id,b=>({...b,kind})),p);};
   render();
   if(channel.listReview)void loadReview();
   return session;
