@@ -198,8 +198,8 @@ export function mountProtectedCanvas<D extends CanvasDoc>(root:HTMLElement,ctx:C
       const id=factory?.objectId?.();if(!id||!slide||!independent(slide.elements)||slide.elements.length>=100||slide.elements.filter(o=>o.type==='image').length>=SAMPLE_IMAGES_PER_SLIDE)throw Error('capacity')
       const scale=Math.min(1,480/size.width,300/size.height),e:CanvasElement={id,type:'image',x:80,y:80,w:Math.max(1,size.width*scale),h:Math.max(1,size.height*scale),src,fit:'contain'}
       ctx.commit(()=>slide.elements.push(e));selected=id;ctx.changed();refresh()
-    }catch{if(owns())notice.textContent='Image refused: choose a supported PNG, at most 256 KiB and 2048 × 2048, within sample limits'}
-    finally{if(owns()){imageBusy=false;refreshFields()}}
+    }catch{if(!closed&&imageEpoch===epoch&&ctx.index()===index){refresh();notice.textContent='Image refused: choose a supported PNG, at most 256 KiB and 2048 × 2048, within sample limits'}}
+    finally{if(!closed&&imageEpoch===epoch){imageBusy=false;refreshFields()}}
   })()})
   addText.addEventListener('click',()=>{if(factory)add(factory.text)});addShape.addEventListener('click',()=>{if(factory)add(factory.shape)})
   surface.addEventListener('pointermove',event=>{const a=drag;if(!a||a.pointer!==event.pointerId)return;const p=point(event);if(!p)return;const next=dragGeometry(a.start,p.x-a.x,p.y-a.y,a.resize);if(next&&!a.resize)a.node.setAttribute('transform','translate('+next.x+' '+next.y+') rotate('+(ctx.doc().slides[a.index]?.elements.find(e=>e.id===a.id)?.rotation??0)+' '+next.w/2+' '+next.h/2+')')})
