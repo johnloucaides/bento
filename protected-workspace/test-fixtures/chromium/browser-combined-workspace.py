@@ -118,6 +118,10 @@ def run(source, out):
             editor.get_by_role("button", name="Delete object", exact=True).click()
             editor.get_by_role("button", name="Confirm object deletion", exact=True).click()
             expect(canvas.get_by_role("button", name="Text box: Independent duplicate", exact=True)).to_have_count(0)
+            editor.get_by_role("button", name="Undo presentation", exact=True).click()
+            expect(canvas.get_by_role("button", name="Text box: Independent duplicate", exact=True)).to_be_visible()
+            editor.get_by_role("button", name="Redo presentation", exact=True).click()
+            expect(canvas.get_by_role("button", name="Text box: Independent duplicate", exact=True)).to_have_count(0)
             editor.get_by_role("button", name="Add shape", exact=True).click()
             expect(text_field).to_be_disabled()
             png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
@@ -204,7 +208,7 @@ def run(source, out):
             expect(canvas.get_by_role("button", name="Text box: Inserted slide", exact=True)).to_be_visible()
             expect(editor.get_by_label("Rotation", exact=True)).to_be_disabled()
             expect(editor.get_by_role("button", name="Insert PNG image", exact=True)).to_be_disabled()
-            for action in ("Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
+            for action in ("Undo presentation", "Redo presentation", "Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
                 expect(editor.get_by_role("button", name=action, exact=True)).to_be_disabled()
             editor.get_by_role("button", name="Close", exact=True).click()
             with page.expect_download(timeout=15000) as info:
