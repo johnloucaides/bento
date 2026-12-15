@@ -3,7 +3,7 @@
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock, type TextStore } from './protected-type.ts';
+import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock, type TextStore, type TextDoc } from './protected-type.ts';
 
 import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, PAGE_NUMBERING, PAGE_FURNITURE_LIMIT, pageFurniture, paperSize, setPaperSize, type PaperSize, type PageNumbering, textBoundary, scalarText, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
@@ -52,7 +52,38 @@ export function replaceParagraphSpan(store:TextStore,span:BlockSpan,text:string)
   if(!store.change(d=>{d.body.splice(first,last-first+1,joined);}))return null;
   return {id:left.id,from:at+text.length,to:at+text.length};
 }
-export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean}={}){
+// Sample table layout edits operate on a validated flat cell run. The caller
+// publishes the draft through TextStore.change, never through a DOM edit.
+export type TableInsertAxis='row'|'column';
+export type TableInsertSide='before'|'after';
+export function insertAdjacentTableCells(doc:TextDoc,cellID:string,axis:TableInsertAxis,side:TableInsertSide):string{
+  if(doc.readonly||!['row','column'].includes(axis)||!['before','after'].includes(side))throw Error('invalid table insertion');
+  const t=tableRun(doc.body,cellID),offset=side==='after'?1:0;
+  const metadata=(cols:number,head:boolean)=>({table:t.table,cols,...(head?{head:true}:{})});
+  const empty=(cols:number,head:boolean):TextBlock=>({id:freshID(),kind:'cell',text:'',cell:metadata(cols,head)});
+  if(axis==='row'){
+    if(t.rows>=TABLE_LIMITS.rows)throw Error('row limit');
+    const row=t.row+offset,head=t.head&&row===0;
+    const cells=Array.from({length:t.cols},()=>empty(t.cols,head));
+    // A header is always the first row; inserting above it transfers the role.
+    if(head)for(let i=t.start;i<t.start+t.cols;i++){const b=doc.body[i];doc.body[i]={...b,cell:metadata(t.cols,false)};}
+    doc.body.splice(t.start+row*t.cols,0,...cells);return cells[t.col].id;
+  }
+  if(t.cols>=TABLE_LIMITS.columns)throw Error('column limit');
+  const col=t.col+offset,cols=t.cols+1,replacement:TextBlock[]=[];let target='';
+  for(let row=0;row<t.rows;row++){
+    const head=t.head&&row===0,items=doc.body.slice(t.start+row*t.cols,t.start+(row+1)*t.cols).map(b=>({...b,cell:metadata(cols,head)}));
+    const cell=empty(cols,head);items.splice(col,0,cell);replacement.push(...items);if(row===t.row)target=cell.id;
+  }
+  doc.body.splice(t.start,t.end-t.start,...replacement);return target;
+}
+export function setTableHeaderRow(doc:TextDoc,cellID:string,enabled:boolean):boolean{
+  if(doc.readonly||typeof enabled!=='boolean')throw Error('invalid header setting');
+  const t=tableRun(doc.body,cellID);if(t.head===enabled)return false;
+  for(let i=t.start;i<t.start+t.cols;i++){const b=doc.body[i];doc.body[i]={...b,cell:{table:t.table,cols:t.cols,...(enabled?{head:true}:{})}};}
+  return true;
+}
+export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
@@ -198,6 +229,15 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   });
   const addRow=button('Add table row',()=>{const p=active;if(!p||locked())return;let first='';apply(()=>store.change(d=>{first=appendProtectedTableRow(d,p.id);}));if(first)restore({id:first,from:0,to:0});});
   const addCol=button('Add table column',()=>{const p=active;if(!p||locked())return;let first='';apply(()=>store.change(d=>{first=appendProtectedTableColumn(d,p.id);}));if(first)restore({id:first,from:0,to:0});});
+  const adjacent: {axis:TableInsertAxis;b:HTMLButtonElement}[]=[];
+  let headerToggle:HTMLButtonElement|undefined;
+  if(options.advancedTables){
+    for(const [axis,side,name] of [['row','before','Insert row above'],['row','after','Insert row below'],['column','before','Insert column left'],['column','after','Insert column right']] as const){
+      const b=button(name,()=>{const p=active;if(!p||multi||locked()||b.disabled||store.doc.body.find(x=>x.id===p.id)?.kind!=='cell')return;let target='';if(apply(()=>store.change(d=>{target=insertAdjacentTableCells(d,p.id,axis,side);})))restore({id:target,from:0,to:0});});adjacent.push({axis,b});
+    }
+    headerToggle=button('Header row',()=>{const p=active;if(!p||multi||locked()||headerToggle?.disabled||store.doc.body.find(x=>x.id===p.id)?.kind!=='cell')return;const next=!tableRun(store.doc.body,p.id).head;apply(()=>store.change(d=>{setTableHeaderRow(d,p.id,next);}),p);});
+    headerToggle.setAttribute('aria-pressed','false');headerToggle.title='Toggle the first row as a table header';
+  }
   // Arm destructive actions explicitly; cancel by changing selection or
   // clicking Cancel. A second action uses the same selected cell and revision.
   const confirmDelete=make('div'),confirmLabel=make('span'),yes=make('button','Confirm deletion'),no=make('button','Cancel');
@@ -232,8 +272,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     styles.disabled=locked()||!b||!!cell;
     tableRows.disabled=tableCols.disabled=insertTable.disabled=locked()||!!multi;add.disabled=locked()||!!multi;
     addRow.disabled=addCol.disabled=delRow.disabled=delCol.disabled=delTable.disabled=true;
+    for(const {b} of adjacent)b.disabled=true;
+    if(headerToggle){headerToggle.disabled=true;headerToggle.setAttribute('aria-pressed','false');}
     if(pendingDelete&&(locked()||active?.id!==pendingDelete.id||store.revision!==pendingDelete.revision))cancelDelete();
-    if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;}
+    if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;for(const {axis,b} of adjacent)b.disabled=axis==='row'?addRow.disabled:addCol.disabled;if(headerToggle){headerToggle.disabled=false;headerToggle.setAttribute('aria-pressed',String(t.head));}}
   }
   function readSpan():BlockSpan|null{
     const sel=document.getSelection();if(!sel?.rangeCount)return null;
@@ -299,7 +341,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       control.style.fontWeight=on?'bold':'';
       control.style.background=on?'#b8d5ea':'';
     }
-    formatHelp.textContent=multiple?('Formatting '+selected.length+' selected blocks/cells. Cross-block text replacement is unavailable.'):valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text.'):'Place the caret or select text across paragraphs or cells.';
+    formatHelp.textContent=multiple?('Formatting '+selected.length+' selected blocks/cells. '+(options.multiParagraphEdit?'Replacement is available for ordinary paragraphs only.':'Cross-block text replacement is unavailable.')):valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text.'):'Place the caret or select text across paragraphs or cells.';
     bar.dispatchEvent(new Event('forge-format-state'));
   }
   function toggleFormatting(kind:SafeMark){
