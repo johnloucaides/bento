@@ -151,6 +151,15 @@ def run(source, out):
             editor.get_by_role("button", name="Redo presentation", exact=True).click()
             editor.get_by_role("button", name="Bring to front", exact=True).click()
             assert order() == original_order
+            editor.get_by_role("button", name="Align object right", exact=True).click()
+            expect(editor.get_by_label("X", exact=True)).to_have_value("800")
+            editor.get_by_role("button", name="Align object middle", exact=True).click()
+            expect(editor.get_by_label("Y", exact=True)).to_have_value("190")
+            expect(editor.get_by_role("button", name="Align object middle", exact=True)).to_be_disabled()
+            editor.get_by_role("button", name="Undo presentation", exact=True).click()
+            expect(editor.get_by_label("Y", exact=True)).to_have_value("80")
+            editor.get_by_role("button", name="Redo presentation", exact=True).click()
+            expect(editor.get_by_label("Y", exact=True)).to_have_value("190")
 
             editor.get_by_role("button", name="Next slide", exact=True).click()
             expect(text_field).to_have_value("Second slide")
@@ -220,7 +229,7 @@ def run(source, out):
             expect(canvas.get_by_role("button", name="Text box: Inserted slide", exact=True)).to_be_visible()
             expect(editor.get_by_label("Rotation", exact=True)).to_be_disabled()
             expect(editor.get_by_role("button", name="Insert PNG image", exact=True)).to_be_disabled()
-            for action in ("Bring forward", "Send backward", "Bring to front", "Send to back", "Undo presentation", "Redo presentation", "Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
+            for action in ("Align object left", "Align object center", "Align object right", "Align object top", "Align object middle", "Align object bottom", "Bring forward", "Send backward", "Bring to front", "Send to back", "Undo presentation", "Redo presentation", "Duplicate object", "Delete object", "Add slide", "Duplicate slide", "Delete slide", "Move slide up", "Move slide down"):
                 expect(editor.get_by_role("button", name=action, exact=True)).to_be_disabled()
             editor.get_by_role("button", name="Close", exact=True).click()
             with page.expect_download(timeout=15000) as info:
