@@ -1,7 +1,9 @@
 // Standalone sample only. The protected text decoder continues to reject image
 // fields. This is a model/profile checkpoint, not a host authorization boundary.
 import {decodeText,TextStore,type TextBlock,type TextDoc} from '../../type/src/protected-type.ts';
-import {samplePNGSize} from '../../slides/src/protected-canvas-media.ts';
+import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
+import type {DocumentImageAdapter} from '../../type/src/protected-flow.ts';
+import {samplePNGSize,SAMPLE_PNG_BYTES} from '../../slides/src/protected-canvas-media.ts';
 export const DOCUMENT_IMAGE_LIMITS={count:4,minWidth:16,maxWidth:2048,alt:128} as const;
 export type DocumentImage={src:string;width:number;alt:string};
 export type ImageBlock=TextBlock&{image:DocumentImage};
@@ -52,3 +54,20 @@ export class SampleImageTextStore extends TextStore{
     return super.change(d=>{d.body.splice(index,1);if(!d.body.length)d.body.push({id:fresh(),kind:'para',text:''});});
   }
 }
+
+export const sampleDocumentImages:DocumentImageAdapter={
+  open:(channel:WorkspaceChannel)=>openProtectedDocument(channel,decodeSampleImageDocument,d=>new SampleImageTextStore(d),fresh,d=>{const json=JSON.stringify(d);decodeSampleImageDocument(json);return json;}),
+  image:b=>{if(!isImageBlock(b))return null;const size=samplePNGSize(b.image.src);return size?{...b.image,naturalWidth:size.width,naturalHeight:size.height}:null;},
+  async read(file){
+    if(file.size<57||file.size>SAMPLE_PNG_BYTES)throw Error('image size');
+    const bytes=new Uint8Array(await file.arrayBuffer());if(bytes.length!==file.size)throw Error('image length');
+    let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    const src='data:image/png;base64,'+btoa(raw),size=samplePNGSize(src);if(!size)throw Error('PNG profile');
+    const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/png'}));try{if(bitmap.width!==size.width||bitmap.height!==size.height)throw Error('decoded dimensions');}finally{bitmap.close();}
+    return {src,width:Math.max(16,Math.min(480,size.width)),alt:'Document image'};
+  },
+  insert:(store,after,image)=>store instanceof SampleImageTextStore?store.insertImage(after,image):null,
+  resize:(store,id,width)=>store instanceof SampleImageTextStore&&store.resizeImage(id,width),
+  remove:(store,id)=>store instanceof SampleImageTextStore&&store.removeImage(id),
+  capacity:doc=>doc.body.filter(isImageBlock).length<DOCUMENT_IMAGE_LIMITS.count,
+};
