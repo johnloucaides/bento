@@ -24,6 +24,7 @@ export type SlideAction = 'add' | 'duplicate' | 'delete' | 'up' | 'down'
 export interface SlideControls {
   index(): number; writable(): boolean; navigate(index: number): void; manage(action: SlideAction): boolean
   canHistory(direction: HistoryDirection): boolean; history(direction: HistoryDirection): boolean
+  canPresent(): boolean; setPlayback(active: boolean): boolean
 }
 export interface EditorLabels {
   title: string; notes: string; slide: string; save: string; close: string
@@ -81,18 +82,20 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   const notesLabel = make('label'); notesLabel.append(document.createTextNode(labels.notes), notes)
   const previous = button(labels.previous), next = button(labels.next), save = button(labels.save), close = button(labels.close)
   const slide = make('p'), status = make('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite')
-  let index = 0, closed = false
+  let index = 0, closed = false, playing = false
+  let lastReported: SaveState | 'saving' = session.status()
   let extra: ReturnType<EditorExtension<D>> | undefined
   const extraRoot = make('section')
   const report = (state: SaveState | 'saving') => {
     if (closed) return
+    lastReported = state
     status.textContent = state === 'saving' ? labels.saving : labels.states[state]
-    const blocked = session.store.readOnly || state === 'denied' || state === 'closed' || state === 'conflict'
+    const blocked = playing || session.store.readOnly || state === 'denied' || state === 'closed' || state === 'conflict'
     const changedPermission = title.readOnly !== blocked
     title.readOnly = notes.readOnly = blocked
     if (changedPermission) extra?.refresh()
     save.disabled = blocked || state === 'saving'
-    if (lifecycle && changedPermission) slide.dispatchEvent(new Event('forge-slide-state'))
+    if (lifecycle && (changedPermission || playing)) slide.dispatchEvent(new Event('forge-slide-state'))
   }
   const auto = createProtectedAutosave(session, report, delay)
   const changed = () => { auto.changed(); if (lifecycle) slide.dispatchEvent(new Event('forge-slide-state')) }
@@ -105,7 +108,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     if (lifecycle) slide.dispatchEvent(new Event('forge-slide-state'))
   }
   const edit = (field: 'title' | 'notes') => {
-    if (closed || session.store.readOnly || title.readOnly || notes.readOnly) return
+    if (closed || playing || session.store.readOnly || title.readOnly || notes.readOnly) return
     const current = session.store.doc.slides[index]
     if (field === 'notes' && !current) return
     try { session.store.commit(() => {
@@ -115,27 +118,33 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   }
   title.addEventListener('input', () => edit('title'))
   notes.addEventListener('input', () => edit('notes'))
-  previous.addEventListener('click', () => { if (!closed && index > 0) { index--; refresh() } })
-  next.addEventListener('click', () => { if (!closed && index < session.store.doc.slides.length - 1) { index++; refresh() } })
-  save.addEventListener('click', () => { void auto.save() })
+  previous.addEventListener('click', () => { if (!closed && !playing && index > 0) { index--; refresh() } })
+  next.addEventListener('click', () => { if (!closed && !playing && index < session.store.doc.slides.length - 1) { index++; refresh() } })
+  save.addEventListener('click', () => { if (!playing) void auto.save() })
   const shutdown = async () => {
     if (closed) return
     closed = true; if(lifecycle)session.store.clearHistory?.(); extra?.close(); title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
   }
   // Close can lose unsaved edits; host should provide the explicit discard
   // confirmation. Until then the visible close button cannot discard them.
-  close.addEventListener('click', () => { if (!session.store.dirty) void shutdown().catch(() => {}); else status.textContent = 'Save changes before closing' })
+  close.addEventListener('click', () => { if (playing) return; if (!session.store.dirty) void shutdown().catch(() => {}); else status.textContent = 'Save changes before closing' })
   root.replaceChildren(titleLabel, slide, previous, next, extraRoot, notesLabel, save, close, status)
   refresh(); report(session.status())
   if (extension) extra = extension(extraRoot, {
     doc: () => session.store.doc, index: () => index,
-    writable: () => !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
-    commit: change => session.store.commit(change), changed,
+    writable: () => !closed && !playing && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    commit: change => { if (playing) throw Error('playback active'); session.store.commit(change) }, changed,
   })
   if (session.store.readOnly) status.textContent = labels.readOnly
   const slides: SlideControls = {
     index: () => index,
-    writable: () => !!lifecycle && !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    writable: () => !!lifecycle && !closed && !playing && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    canPresent() { return !!lifecycle && !closed && !['conflict','denied','closed'].includes(session.status()) && session.store.doc.slides.length>0 },
+    setPlayback(active) {
+      if (closed || !lifecycle || (active && !slides.canPresent())) return false
+      if (playing === active) return true
+      playing = active; report(lastReported); refresh(); return true
+    },
     canHistory(direction) { return slides.writable() && !!session.store.canHistory?.(direction) },
     history(direction) {
       if (!slides.canHistory(direction)) return false
@@ -146,7 +155,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
       refresh(); changed(); return true
     },
     navigate(target) {
-      if (!closed && Number.isInteger(target) && target >= 0 && target < session.store.doc.slides.length && target !== index) { index = target; refresh() }
+      if (!closed && !playing && Number.isInteger(target) && target >= 0 && target < session.store.doc.slides.length && target !== index) { index = target; refresh() }
     },
     manage(action) {
       if (!lifecycle || !slides.writable()) return false
