@@ -1,0 +1,128 @@
+"""Plaintext sample fixture only: real browser download and reopen, no host admission."""
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import re
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def inspect_html(path):
+    source = path.read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>(.*?)</script>", source, re.S)
+    data = re.findall(r'<template id="workspace-data">(.*?)</template>', source, re.S)
+    assert len(scripts) == len(data) == 1
+    digest = base64.b64encode(hashlib.sha256(scripts[0].encode()).digest()).decode()
+    assert "script-src 'sha256-" + digest + "'" in source
+    assert not re.search(r'<(?:script|link)\b[^>]+(?:src|href)\s*=', source, re.I)
+    return scripts[0], json.loads(data[0])
+
+
+def run(source, out):
+    script, manifest = inspect_html(source)
+    assert manifest is None, "expected pristine synthetic fixture"
+    if os.geteuid() == 0:
+        raise SystemExit("unprivileged test account required")
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="bento-workspace-browser-") as name, sync_playwright() as p:
+        home = pathlib.Path(name)
+        env = {**os.environ, "HOME": name, "XDG_CONFIG_HOME": str(home / "config"), "XDG_RUNTIME_DIR": name}
+        browser = p.chromium.launch(executable_path=os.environ["CHROMIUM"], headless=True,
+                                    chromium_sandbox=True, env=env, timeout=15000)
+        try:
+            def new_context():
+                context = browser.new_context(accept_downloads=True)
+                context.on("request", lambda req: failures.append("unexpected network request") if req.url.startswith(("http:", "https:", "ws:", "wss:")) else None)
+                page = context.new_page()
+                page.on("pageerror", lambda err: failures.append("page exception: " + str(err)))
+                page.on("console", lambda msg: failures.append("CSP failure: " + msg.text) if msg.type == "error" and "Content Security Policy" in msg.text else None)
+                return context, page
+
+            ctx, page = new_context()
+            page.goto(source.as_uri(), timeout=10000)
+            library = page.locator("#library")
+            editor = page.locator("#editor")
+            export = library.get_by_role("button", name="Save workspace HTML", exact=True)
+            expect(library.locator("li")).to_have_count(2)
+            library.locator("li").filter(has_text="Untitled document").get_by_role("button", name="Edit", exact=True).click()
+            expect(export).to_be_disabled()
+            title = "Round-trip <policy> & notes"
+            editor.get_by_label("Document title", exact=True).fill(title)
+            body = editor.get_by_label("Document body", exact=True)
+            para = body.locator('[data-kind="para"]').first
+            expect(para).to_have_attribute("contenteditable", "true")
+            para.click()
+            page.keyboard.press("Control+a")
+            page.keyboard.type("alpha beta")
+            expect(para).to_have_text("alpha beta")
+            editor.get_by_role("button", name="Select all document text", exact=True).click()
+            editor.get_by_role("button", name="Bold", exact=True).click()
+            expect(para.locator("strong")).to_have_text("alpha beta")
+            editor.get_by_role("button", name="Insert table", exact=True).click()
+            expect(body.locator("td,th")).to_have_count(9)
+            editor.get_by_role("button", name="Save revision", exact=True).click()
+            expect(editor.locator("header output").first).to_have_text("saved")
+            editor.get_by_role("button", name="Close", exact=True).click()
+            expect(export).to_be_enabled()
+            library.locator("li").filter(has_text="Untitled presentation").get_by_role("button", name="Edit", exact=True).click()
+            expect(export).to_be_disabled()
+            editor.get_by_label("Presentation title", exact=True).fill("Round-trip slides")
+            editor.get_by_label("Speaker notes", exact=True).fill("Speaker notes saved")
+            editor.get_by_role("button", name="Save revision", exact=True).click()
+            expect(editor.locator('[role="status"]')).to_have_text("Saved")
+            editor.get_by_role("button", name="Close", exact=True).click()
+            expect(export).to_be_enabled()
+            with page.expect_download(timeout=15000) as info:
+                export.click()
+            download = info.value
+            assert download.suggested_filename == "forge-workspace-saved.html"
+            assert download.failure() is None
+            saved = out / "saved-workspace.html"
+            download.save_as(str(saved))
+            saved_script, rows = inspect_html(saved)
+            assert saved_script == script and len(rows["rows"]) == 2
+            assert rows["format"] == "forge/sample-workspace" and rows["version"] == 1
+            assert all(r["count"] >= 1 for r in rows["rows"])
+            ctx.close()
+
+            # A fresh browser context has no in-memory state from the first file.
+            ctx, page = new_context()
+            page.goto(saved.as_uri(), timeout=10000)
+            library = page.locator("#library")
+            editor = page.locator("#editor")
+            expect(library.locator("li")).to_have_count(2)
+            library.locator("li").filter(has_text=title).get_by_role("button", name="View", exact=True).click()
+            expect(editor.get_by_label("Document title", exact=True)).to_have_value(title)
+            expect(editor.locator('[data-kind="para"]').first.locator("strong")).to_have_text("alpha beta")
+            expect(editor.locator("td,th")).to_have_count(9)
+            expect(editor.locator('[data-kind="para"]').first).to_have_attribute("contenteditable", "false")
+            editor.get_by_role("button", name="Close", exact=True).click()
+            library.locator("li").filter(has_text="Round-trip slides").get_by_role("button", name="View", exact=True).click()
+            expect(editor.get_by_label("Speaker notes", exact=True)).to_have_value("Speaker notes saved")
+            expect(editor.get_by_label("Speaker notes", exact=True)).not_to_be_editable()
+            editor.get_by_role("button", name="Close", exact=True).click()
+            with page.expect_download(timeout=15000) as info:
+                library.get_by_role("button", name="Save workspace HTML", exact=True).click()
+            second = out / "resaved-workspace.html"
+            info.value.save_as(str(second))
+            assert inspect_html(second) == (script, rows)
+            ctx.close()
+            # Invalid data must not silently seed a new library.
+            invalid = out / "invalid-workspace.html"
+            invalid.write_text(source.read_text().replace('<template id="workspace-data">null</template>', '<template id="workspace-data">{}</template>', 1))
+            ctx, page = new_context()
+            page.goto(invalid.as_uri(), timeout=10000)
+            expect(page.locator("#status")).to_contain_text("Workspace could not open")
+            expect(page.locator("#library li")).to_have_count(0)
+            ctx.close()
+            assert not failures, failures
+            print("CHROMIUM_COMBINED_WORKSPACE_PASS: download, fresh-context reopen, re-export, invalid manifest refusal")
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    run(pathlib.Path(os.environ["BENTO_COMBINED_HTML"]).resolve(strict=True), pathlib.Path(os.environ["BENTO_COMBINED_EVIDENCE"]).resolve(strict=True))
