@@ -5,7 +5,7 @@ import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, spanRanges, formatSpan, type BlockSpan, type SpanFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
-import {textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
+import {PAPER_SIZES, PAGE_MARGINS, DEFAULT_PAGE, paperSize, setPaperSize, type PaperSize, textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -42,8 +42,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const bar=make('header'),status=make('output'),pages=make('output');
   status.setAttribute('aria-live','polite');pages.setAttribute('aria-label','Page count');
   const shell=make('section'),paper=make('article'),overlay=make('div');
-  shell.style.cssText='position:relative;width:816px;max-width:none;margin:20px auto;color:#181818;background:white;';
-  paper.style.cssText='box-sizing:border-box;width:816px;min-height:1056px;padding:104px;outline:none;font:16px/1.5 serif;overflow-wrap:anywhere;white-space:pre-wrap;';
+  shell.style.cssText='position:relative;max-width:none;flex:none;margin:20px auto;color:#181818;background:white;';
+  paper.style.cssText='box-sizing:border-box;outline:none;font:16px/1.5 serif;overflow-wrap:anywhere;white-space:pre-wrap;';
   overlay.style.cssText='position:absolute;inset:0;pointer-events:none;overflow:hidden;';
   overlay.setAttribute('aria-hidden','true');
   paper.setAttribute('aria-label','Document body');
@@ -71,6 +71,36 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   for(const kind of Object.keys(tags) as Style[]){const o=make('option',({para:'Normal text',h1:'Heading 1',h2:'Heading 2',h3:'Heading 3',quote:'Quotation',ul:'Bulleted list',ol:'Numbered list'})[kind]);o.value=kind;styles.append(o);}
   const mixedStyle=make('option','Mixed paragraph styles');mixedStyle.value='mixed';mixedStyle.disabled=true;styles.append(mixedStyle);
   bar.append(styles);
+  const pageTools=make('details'),pageSummary=make('summary','Page layout');pageTools.append(pageSummary);
+  pageTools.style.cssText='display:inline-block;vertical-align:middle;padding:4px;';
+  const pageFields:HTMLSelectElement[]=[];
+  function pageSelect(label:string,choices:readonly (readonly [string,string])[],change:(d:typeof store.doc,v:string)=>void){
+    const field=make('select');field.setAttribute('aria-label',label);field.title=label;
+    for(const [value,name] of choices){const o=make('option',name);o.value=value;field.append(o);}
+    field.onchange=()=>{if(!locked())apply(()=>store.change(d=>{change(d,field.value);}));};
+    pageTools.append(field);pageFields.push(field);return field;
+  }
+  // All page edits use the same validated document transaction as text edits.
+  const sizeField=pageSelect('Paper size',[['letter','US Letter'],['a4','A4'],['legal','US Legal']],(d,v)=>{
+    if(Object.hasOwn(PAPER_SIZES,v))d.page=setPaperSize(d.page,v as PaperSize,d.page.width>d.page.height);
+  });
+  const orientationField=pageSelect('Orientation',[['portrait','Portrait'],['landscape','Landscape']],(d,v)=>{
+    d.page=setPaperSize(d.page,paperSize(d.page)!,v==='landscape');
+  });
+  const marginFields=(['marginX','marginTop','marginBottom'] as const).map((key,i)=>pageSelect(['Side margins','Top margin','Bottom margin'][i],PAGE_MARGINS.map(v=>[String(v),(['Sides','Top','Bottom'][i])+': '+(v===104?'Legacy 104 px':(v/96)+' in')] as const),(d,v)=>{
+    d.page[key]=Number(v);
+  }));
+  const resetPage=make('button','Reset page layout');resetPage.type='button';resetPage.onclick=()=>{if(!locked())apply(()=>store.change(d=>{d.page={...DEFAULT_PAGE};}));};
+  pageTools.append(resetPage);bar.append(pageTools);
+  const pageInfo=make('small');pageTools.append(pageInfo);
+  function refreshPage(){
+    const p=store.doc.page;sizeField.value=paperSize(p)!;orientationField.value=p.width>p.height?'landscape':'portrait';
+    (['marginX','marginTop','marginBottom'] as const).forEach((key,i)=>{marginFields[i].value=String(p[key]);});
+    for(const field of pageFields)field.disabled=locked();resetPage.disabled=locked();
+    pageInfo.textContent=' Text area: '+(p.width-2*p.marginX)+' × '+(p.height-p.marginTop-p.marginBottom)+' px · continuous layout guides';
+    shell.style.width=p.width+'px';paper.style.width=p.width+'px';paper.style.minHeight=p.height+'px';
+    paper.style.padding=p.marginTop+'px '+p.marginX+'px '+p.marginBottom+'px';
+  }
   const paragraphControls=new Map<keyof ParagraphFormat,HTMLSelectElement>();
   function paragraphSelect<K extends keyof ParagraphFormat>(key:K,label:string,choices:readonly NonNullable<ParagraphFormat[K]>[],show:(v:NonNullable<ParagraphFormat[K]>)=>string){
     const field=make('select');field.setAttribute('aria-label',label);field.title=label;
@@ -388,7 +418,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     title.disabled=styles.disabled=lock;
     for(const b of actions)b.disabled=lock;
     save.disabled=lock||saving;undo.disabled=lock||!store.canUndo;redo.disabled=lock||!store.canRedo;add.disabled=lock;close.disabled=closed||saving;
-    tableControls();
+    refreshPage();tableControls();
     for(const node of nodes.values())node.contentEditable=lock?'false':'true';
     refreshReviewControls();updateFormatting();
   }
