@@ -6,7 +6,11 @@ export const TABLE_LIMITS = {columns: 10, rows: 50} as const;
 export type Kind = typeof kinds[number];
 export const markKinds = ['b','i','u','s','code'] as const;
 export type SafeMark = typeof markKinds[number];
-export type TextBlock = { id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
+export const ALIGNMENTS = ['left','center','right','justify'] as const;
+export const LINE_HEIGHTS = [1,1.15,1.5,2] as const;
+export const PARAGRAPH_SPACING = [0,6,12,18,24,36,48,72,96] as const;
+export type ParagraphFormat = {align?:typeof ALIGNMENTS[number];lh?:typeof LINE_HEIGHTS[number];sb?:typeof PARAGRAPH_SPACING[number];sa?:typeof PARAGRAPH_SPACING[number]};
+export type TextBlock = ParagraphFormat & { id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
 export type TextDoc = {
   format: 'bento/type'; version: 1; docId: string; title: string;
   page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
@@ -46,8 +50,13 @@ export function decodeText(json: string): TextDoc {
       !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
   const seen = new Set<string>();
   for (const b of d.body) {
-    if (!object(b) || !keys(b, ['id','kind','text','marks','cell']) || !validID(b.id) || seen.has(b.id) ||
+    if (!object(b) || !keys(b, ['id','kind','text','marks','cell','align','lh','sb','sa']) || !validID(b.id) || seen.has(b.id) ||
         !kinds.includes(b.kind as Kind) || !validText(b.text, 100_000)) throw new Error('unsupported text block');
+    if ((b.align!==undefined&&!ALIGNMENTS.includes(b.align as typeof ALIGNMENTS[number]))||
+        (b.lh!==undefined&&!LINE_HEIGHTS.includes(b.lh as typeof LINE_HEIGHTS[number]))||
+        (b.sb!==undefined&&!PARAGRAPH_SPACING.includes(b.sb as typeof PARAGRAPH_SPACING[number]))||
+        (b.sa!==undefined&&!PARAGRAPH_SPACING.includes(b.sa as typeof PARAGRAPH_SPACING[number]))||
+        (b.kind==='cell'&&(b.sb!==undefined||b.sa!==undefined)))throw Error('unsupported paragraph formatting');
     if (b.marks !== undefined) {
       if (!Array.isArray(b.marks) || !b.marks.length || b.marks.length > 256) throw Error('unsupported marks');
       for (const m of b.marks) {
