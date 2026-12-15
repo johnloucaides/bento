@@ -10,7 +10,23 @@ export const ALIGNMENTS = ['left','center','right','justify'] as const;
 export const LINE_HEIGHTS = [1,1.15,1.5,2] as const;
 export const PARAGRAPH_SPACING = [0,6,12,18,24,36,48,72,96] as const;
 export type ParagraphFormat = {align?:typeof ALIGNMENTS[number];lh?:typeof LINE_HEIGHTS[number];sb?:typeof PARAGRAPH_SPACING[number];sa?:typeof PARAGRAPH_SPACING[number]};
-export type TextBlock = ParagraphFormat & { id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
+// Restricted range attributes are separate from upstream marks: no external
+// fonts, arbitrary CSS, or unbounded values enter the protected profile.
+export const TEXT_STYLE_CHOICES = {
+  family:['serif','sans-serif','monospace','Arial','Georgia','Verdana'],
+  size:[8,10,12,14,16,18,20,24,28,32,36,48,72],
+  color:['#181818','#444444','#991b1b','#9a3412','#166534','#1d4ed8','#6b21a8','#ffffff'],
+  highlight:['#fef08a','#bbf7d0','#bfdbfe','#fecdd3','#fed7aa','#e9d5ff','#e5e7eb'],
+} as const;
+export type TextStyleKind=keyof typeof TEXT_STYLE_CHOICES;
+export type TextStyleValue=(typeof TEXT_STYLE_CHOICES)[TextStyleKind][number];
+export type TextStyleValues=Partial<{[K in TextStyleKind]:(typeof TEXT_STYLE_CHOICES)[K][number]}>;
+export type TextStyleRun={kind:TextStyleKind;from:number;to:number;value:TextStyleValue};
+export const TEXT_STYLE_KINDS=Object.keys(TEXT_STYLE_CHOICES) as TextStyleKind[];
+export function validStyleValue(kind:TextStyleKind,value:unknown):boolean {
+  return (TEXT_STYLE_CHOICES[kind] as readonly unknown[]).includes(value);
+}
+export type TextBlock = ParagraphFormat & { textStyles?:TextStyleRun[]; id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
 export type TextDoc = {
   format: 'bento/type'; version: 1; docId: string; title: string;
   page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
@@ -50,13 +66,22 @@ export function decodeText(json: string): TextDoc {
       !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
   const seen = new Set<string>();
   for (const b of d.body) {
-    if (!object(b) || !keys(b, ['id','kind','text','marks','cell','align','lh','sb','sa']) || !validID(b.id) || seen.has(b.id) ||
+    if (!object(b) || !keys(b, ['id','kind','text','marks','cell','align','lh','sb','sa','textStyles']) || !validID(b.id) || seen.has(b.id) ||
         !kinds.includes(b.kind as Kind) || !validText(b.text, 100_000)) throw new Error('unsupported text block');
     if ((b.align!==undefined&&!ALIGNMENTS.includes(b.align as typeof ALIGNMENTS[number]))||
         (b.lh!==undefined&&!LINE_HEIGHTS.includes(b.lh as typeof LINE_HEIGHTS[number]))||
         (b.sb!==undefined&&!PARAGRAPH_SPACING.includes(b.sb as typeof PARAGRAPH_SPACING[number]))||
         (b.sa!==undefined&&!PARAGRAPH_SPACING.includes(b.sa as typeof PARAGRAPH_SPACING[number]))||
         (b.kind==='cell'&&(b.sb!==undefined||b.sa!==undefined)))throw Error('unsupported paragraph formatting');
+    if(b.textStyles!==undefined){
+      if(!Array.isArray(b.textStyles)||!b.textStyles.length||b.textStyles.length>256)throw Error('unsupported text styles');
+      const groups=new Map<TextStyleKind,TextStyleRun[]>();
+      for(const r of b.textStyles){
+        if(!object(r)||!keys(r,['kind','from','to','value'])||!TEXT_STYLE_KINDS.includes(r.kind as TextStyleKind)||!validStyleValue(r.kind as TextStyleKind,r.value)||typeof r.from!=='number'||typeof r.to!=='number'||r.from>=r.to||!textBoundary(b.text,r.from)||!textBoundary(b.text,r.to))throw Error('invalid text style');
+        const run=r as TextStyleRun;const group=groups.get(run.kind)??[];group.push(run);groups.set(run.kind,group);
+      }
+      for(const group of groups.values()){group.sort((a,b)=>a.from-b.from);for(let i=1;i<group.length;i++)if(group[i].from<group[i-1].to)throw Error('overlapping text styles');}
+    }
     if (b.marks !== undefined) {
       if (!Array.isArray(b.marks) || !b.marks.length || b.marks.length > 256) throw Error('unsupported marks');
       for (const m of b.marks) {
