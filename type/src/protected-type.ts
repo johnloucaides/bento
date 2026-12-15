@@ -5,7 +5,7 @@ import { openProtectedDocument, type WorkspaceChannel } from '../../slides/src/p
 import { TextStore } from './protected-text-store.ts';
 import { toggleMark, shift, coversAll, removeMark, addMark } from './mark-ranges.ts';
 
-import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc } from './protected-text-profile.ts';
+import { decodeText, id, markKinds, validID, textBoundary, scalarText, TABLE_LIMITS, type Kind, type SafeMark, type TextBlock, type TextDoc, TEXT_STYLE_KINDS, validStyleValue, type TextStyleKind, type TextStyleRun, type TextStyleValue, type TextStyleValues } from './protected-text-profile.ts';
 export { decodeText, blankText, TABLE_LIMITS, type TextBlock, type TextDoc } from './protected-text-profile.ts';
 
 export { TextStore } from './protected-text-store.ts';
@@ -16,7 +16,46 @@ function spliceText(block:TextBlock,at:number,removed:number,added:string):TextB
   const text=block.text.slice(0,at)+added+block.text.slice(at+removed);
   const next={...block,text};
   if(block.marks?.length){const m=shift(block.marks,at,removed,added.length,text.length);if(m.length)next.marks=m;else delete next.marks;}
-  return next;
+  const runs=block.textStyles??[],end=at+removed,delta=added.length-removed;
+  const pieces:TextStyleRun[]=[];
+  for(const r of runs){
+    if(r.from<at)pieces.push({...r,to:Math.min(r.to,at)});
+    if(r.to>end)pieces.push({...r,from:Math.max(r.from,end)+delta,to:r.to+delta});
+  }
+  if(added.length){const values=caretTextStyles(block,at);for(const kind of TEXT_STYLE_KINDS){const value=values[kind];if(value!==undefined)pieces.push({kind,value,from:at,to:at+added.length});}}
+  return withTextStyles(next,pieces);
+}
+
+function withTextStyles(block:TextBlock,runs:TextStyleRun[]):TextBlock{
+  const sorted=runs.filter(r=>r.from<r.to).sort((a,b)=>a.kind.localeCompare(b.kind)||a.from-b.from||a.to-b.to);
+  const merged:TextStyleRun[]=[];
+  for(const r of sorted){const last=merged.at(-1);if(last&&last.kind===r.kind&&last.value===r.value&&last.to===r.from)last.to=r.to;else merged.push({...r});}
+  const next={...block};if(merged.length)next.textStyles=merged;else delete next.textStyles;return next;
+}
+export function caretTextStyles(block:TextBlock,at:number):TextStyleValues{
+  const values:TextStyleValues={};if(!textBoundary(block.text,at))return values;
+  for(const r of block.textStyles??[])if(r.from<at&&r.to>=at)Object.assign(values,{[r.kind]:r.value});
+  return values;
+}
+export function rangeTextStyle(block:TextBlock,from:number,to:number,kind:TextStyleKind):TextStyleValue|'mixed'|undefined{
+  if(from===to)return caretTextStyles(block,from)[kind];
+  const runs=(block.textStyles??[]).filter(r=>r.kind===kind&&r.from<to&&r.to>from).sort((a,b)=>a.from-b.from);
+  if(!runs.length)return undefined;
+  let at=from;const value=runs[0].value;
+  for(const r of runs){if(r.from>at||r.value!==value)return 'mixed';at=Math.max(at,r.to);}
+  return at>=to?value:'mixed';
+}
+export function setTextStyle(block:TextBlock,from:number,to:number,kind:TextStyleKind,value:TextStyleValue|undefined):TextBlock{
+  if(!TEXT_STYLE_KINDS.includes(kind)||!textBoundary(block.text,from)||!textBoundary(block.text,to)||from>=to||(value!==undefined&&!validStyleValue(kind,value)))throw Error('invalid text style range');
+  const runs:TextStyleRun[]=[];
+  for(const r of block.textStyles??[]){if(r.kind!==kind||r.to<=from||r.from>=to){runs.push(r);continue;}if(r.from<from)runs.push({...r,to:from});if(r.to>to)runs.push({...r,from:to});}
+  if(value!==undefined)runs.push({kind,from,to,value});return withTextStyles(block,runs);
+}
+export function clearInlineFormat(block:TextBlock,from:number,to:number):TextBlock{
+  if(!textBoundary(block.text,from)||!textBoundary(block.text,to)||from>=to)throw Error('invalid clear range');
+  let marks=block.marks??[];for(const t of markKinds)marks=removeMark(marks,block.text.length,from,to,t);
+  let next={...block};if(marks.length)next.marks=marks;else delete next.marks;
+  for(const kind of TEXT_STYLE_KINDS)next=setTextStyle(next,from,to,kind,undefined);return next;
 }
 
 // Reuse the shared Type mark range-shifting logic. The minimal changed
@@ -46,7 +85,7 @@ export function caretMarks(block:TextBlock,at:number):SafeMark[] {
 export function rangeHasMark(block:TextBlock,from:number,to:number,kind:SafeMark):boolean {
   return textBoundary(block.text,from)&&textBoundary(block.text,to)&&coversAll(block.marks??[],from,to,kind);
 }
-export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text:string,enabled:readonly SafeMark[]):TextBlock {
+export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text:string,enabled:readonly SafeMark[],styles?:TextStyleValues):TextBlock {
   const next=replaceProtectedRange(block,from,to,text);
   if(!text.length)return next;
   let m=next.marks??[];
@@ -55,7 +94,8 @@ export function insertWithTypingMarks(block:TextBlock,from:number,to:number,text
     if(enabled.includes(t))m=addMark(m,next.text.length,{t,from,to:from+text.length});
   }
   if(m.length)next.marks=m;else delete next.marks;
-  return next;
+  let result=next;if(styles)for(const kind of TEXT_STYLE_KINDS)result=setTextStyle(result,from,from+text.length,kind,styles[kind]);
+  return result;
 }
 
 // Copy only admitted paragraph properties when splitting or joining.
@@ -71,7 +111,7 @@ export function splitProtectedBlock(block:TextBlock, from:number, to:number, new
     const part:TextBlock={...paragraphFormat(block),id,kind,text:block.text.slice(a,z)};
     const marks=(block.marks??[]).filter(m=>m.from<z&&m.to>a).map(m=>({t:m.t,from:Math.max(m.from,a)-a,to:Math.min(m.to,z)-a}));
     if(marks.length)part.marks=marks;
-    return part;
+    return withTextStyles(part,(block.textStyles??[]).filter(r=>r.from<z&&r.to>a).map(r=>({...r,from:Math.max(r.from,a)-a,to:Math.min(r.to,z)-a})));
   };
   return [portion(0,from,block.id,block.kind),portion(to,block.text.length,newID,block.kind==='ul'||block.kind==='ol'?block.kind:'para')];
 }
@@ -80,7 +120,7 @@ export function joinProtectedBlocks(left:TextBlock,right:TextBlock):TextBlock {
   const joined:TextBlock={...paragraphFormat(left),id:left.id,kind:left.kind,text:left.text+right.text};
   const marks=[...(left.marks??[]),...(right.marks??[]).map(m=>({t:m.t,from:m.from+left.text.length,to:m.to+left.text.length}))];
   if(marks.length)joined.marks=marks;
-  return joined;
+  return withTextStyles(joined,[...(left.textStyles??[]),...(right.textStyles??[]).map(r=>({...r,from:r.from+left.text.length,to:r.to+left.text.length}))]);
 }
 export function replaceProtectedRange(block:TextBlock,from:number,to:number,text:string):TextBlock {
   if(!textBoundary(block.text,from)||!textBoundary(block.text,to)||to<from)throw Error('invalid range');
