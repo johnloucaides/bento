@@ -3,7 +3,9 @@
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+
+import {textBoundary, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -19,7 +21,7 @@ function paint(node:HTMLElement,b:TextBlock){
     let n:Node=document.createTextNode(b.text.slice(cuts[i],cuts[i+1]));
     for(const kind of Object.keys(marks) as (keyof typeof marks)[]){
       if(!ranges.some(m=>m.t===kind&&m.from<=cuts[i]&&m.to>=cuts[i+1]))continue;
-      const e=make(marks[kind]);e.append(n);n=e;
+      const e=make(marks[kind]);e.style.cssText=({b:'font-weight:700',i:'font-style:italic',u:'text-decoration:underline',s:'text-decoration:line-through',code:'font-family:monospace;background:#eef1f4'})[kind];e.append(n);n=e;
     }
     out.append(n);
   }
@@ -41,6 +43,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
+  let typing:{id:string;at:number;enabled:SafeMark[]}|null=null;
+  const formatButtons=new Map<SafeMark,HTMLButtonElement>();
+  const formatHelp=make('small','Select text to format, or place the caret and toggle a style before typing.');
+  formatHelp.setAttribute('aria-live','polite');
   let reviewBusy=false,reviewThreads:Thread[]=[],proposals:ChangeProposal[]=[],reviewRevision='',reviewMessage='';
   let reviewSelection:Position|null=null,reviewSelectionRevision='';
   let proposalSelection:Position|null=null,proposalSelectionRevision='';
@@ -52,7 +58,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const undo=button('Undo',()=>{if(!locked()&&store.undo())render();});
   const redo=button('Redo',()=>{if(!locked()&&store.redo())render();});
   const styles=make('select');styles.setAttribute('aria-label','Paragraph style');
-  for(const kind of Object.keys(tags) as Style[]){const o=make('option',kind);o.value=kind;styles.append(o);}
+  for(const kind of Object.keys(tags) as Style[]){const o=make('option',({para:'Normal text',h1:'Heading 1',h2:'Heading 2',h3:'Heading 3',quote:'Quotation',ul:'Bulleted list',ol:'Numbered list'})[kind]);o.value=kind;styles.append(o);}
   bar.append(styles);
   const add=button('Add paragraph',()=>{if(locked())return;const id=freshID();apply(()=>store.change(d=>d.body.push({id,kind:'para',text:''})),{id,from:0,to:0});});
   const tableRows=make('input'),tableCols=make('input');
@@ -97,16 +103,56 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const delTable=button('Delete table',()=>armDelete('table'));
   function tableControls(){
     const b=store.doc.body.find(x=>x.id===active?.id),cell=b?.kind==='cell';
-    styles.disabled=locked()||!!cell;
+    styles.disabled=locked()||!b||!!cell;
     tableRows.disabled=tableCols.disabled=insertTable.disabled=locked();
     addRow.disabled=addCol.disabled=delRow.disabled=delCol.disabled=delTable.disabled=true;
     if(pendingDelete&&(locked()||active?.id!==pendingDelete.id||store.revision!==pendingDelete.revision))cancelDelete();
     if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;}
   }
-  for(const [kind,label] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
-    button(label,()=>{const p=active;if(!p||p.from===p.to||locked())return;store.breakRun();apply(()=>store.changeBlock(p.id,b=>formatBlock(b,p.from,p.to,kind)),p,p.id);});
+  function currentPosition():Position|null {
+    const r=document.getSelection();if(!r||!r.rangeCount)return null;
+    const start=r.getRangeAt(0).startContainer;
+    const owner=(start.nodeType===1?start as Element:start.parentElement)?.closest<HTMLElement>('[data-id]');
+    return owner&&paper.contains(owner)?selection(owner):null;
   }
-  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if(store.dirty&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  function setActive(p:Position|null){
+    if(typing&&(!p||p.id!==typing.id||p.from!==typing.at||p.to!==typing.at))typing=null;
+    active=p;
+    const b=p&&store.doc.body.find(x=>x.id===p.id);
+    if(b&&b.kind!=='cell'&&document.activeElement!==styles)styles.value=b.kind;
+  }
+  function captureToolbar(){const p=currentPosition();if(p&&document.activeElement!==title)setActive(p);}
+  function updateFormatting(){
+    const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
+    const valid=!!p&&!!b&&textBoundary(b.text,p.from)&&textBoundary(b.text,p.to)&&p.from<=p.to;
+    for(const [kind,control] of formatButtons){
+      control.disabled=locked()||!valid;
+      const on=valid&&p&&b&&(p.from===p.to?(typing?.id===p.id&&typing.at===p.from?typing.enabled:caretMarks(b,p.from)).includes(kind):rangeHasMark(b,p.from,p.to,kind));
+      control.setAttribute('aria-pressed',String(!!on));
+      control.style.fontWeight=on?'bold':'';
+      control.style.background=on?'#b8d5ea':'';
+    }
+    formatHelp.textContent=valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text. Select within one paragraph or cell.'):'Place the caret or select text within one paragraph or table cell.';
+  }
+  function toggleFormatting(kind:SafeMark){
+    captureToolbar();const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
+    if(locked()||!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to))return;
+    store.breakRun();
+    if(p.from===p.to){
+      const enabled=typing?.id===p.id&&typing.at===p.from?[...typing.enabled]:caretMarks(b,p.from);
+      const next=enabled.includes(kind)?enabled.filter(t=>t!==kind):[...enabled,kind];
+      restore(p);typing={id:p.id,at:p.from,enabled:next};updateFormatting();return;
+    }
+    typing=null;apply(()=>store.changeBlock(p.id,x=>formatBlock(x,p.from,p.to,kind)),p,p.id);
+  }
+  for(const [kind,label] of [['b','Bold'],['i','Italic'],['u','Underline'],['s','Strike'],['code','Code']] as const){
+    const control=button(label,()=>toggleFormatting(kind));control.onmousedown=e=>{captureToolbar();e.preventDefault();};
+    control.setAttribute('aria-pressed','false');formatButtons.set(kind,control);
+  }
+  styles.addEventListener('pointerdown',captureToolbar);
+  styles.addEventListener('focus',captureToolbar);
+  bar.append(formatHelp);
+  const close=button('Close',()=>{if(closed||saving||reviewBusy)return;if(store.dirty&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -241,7 +287,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     save.disabled=lock||saving;undo.disabled=lock||!store.canUndo;redo.disabled=lock||!store.canRedo;add.disabled=lock;close.disabled=closed||saving;
     tableControls();
     for(const node of nodes.values())node.contentEditable=lock?'false':'true';
-    refreshReviewControls();
+    refreshReviewControls();updateFormatting();
   }
   function selection(node:HTMLElement):Position|null{
     const s=document.getSelection();if(!s||!s.rangeCount)return null;
@@ -251,13 +297,25 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     return {id:node.dataset.id!,from:offset(r.startContainer,r.startOffset),to:offset(r.endContainer,r.endOffset)};
   }
   function selectionChanged(){
-    if(closed)return;const sel=document.getSelection();const anchor=sel?.anchorNode;
-    const owner=anchor&&(anchor.nodeType===1?anchor as Element:anchor.parentElement)?.closest<HTMLElement>('[data-id]');
-    if(owner&&paper.contains(owner)){const p=selection(owner);if(p){active=p;styles.value=store.doc.body.find(b=>b.id===p.id)?.kind??'para';tableControls();refreshReviewControls();return;}active=null;}
-    else if(document.activeElement===title)active=null;
-    tableControls();refreshReviewControls();
+    if(closed)return;
+    const p=currentPosition();
+    if(p){
+      // A focused dropdown can move or clear the DOM selection. Its cached
+      // model position remains the target until the control has applied.
+      if(document.activeElement===title)setActive(null);
+      else if(!bar.contains(document.activeElement))setActive(p);
+    }else if(!bar.contains(document.activeElement))setActive(null);
+    tableControls();refreshReviewControls();updateFormatting();
+  }
+  function focusChanged(e:FocusEvent){
+    if(closed)return;
+    const target=e.target;
+    if(target instanceof Node&&paper.contains(target)){const p=currentPosition();if(p)setActive(p);}
+    else if(target===title||!(target instanceof Node)||!bar.contains(target))setActive(null);
+    tableControls();refreshReviewControls();updateFormatting();
   }
   document.addEventListener('selectionchange',selectionChanged);
+  document.addEventListener('focusin',focusChanged);
   function restore(p:Position){
     const node=nodes.get(p.id);if(!node||locked())return;node.focus();selectRange(node,p);
   }
@@ -269,14 +327,14 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     };
     const len=node.textContent?.length??0;
     const [a,from]=locate(Math.min(p.from,len)),[z,to]=locate(Math.min(p.to,len));const r=document.createRange();r.setStart(a,from);r.setEnd(z,to);
-    const s=document.getSelection();s?.removeAllRanges();s?.addRange(r);active=p;tableControls();
+    const s=document.getSelection();s?.removeAllRanges();s?.addRange(r);setActive(p);tableControls();refreshReviewControls();updateFormatting();
   }
   function apply(fn:()=>unknown,p?:Position,only?:string){
-    if(locked())return;
+    if(locked())return false;
     try{fn();const b=only?store.doc.body.find(x=>x.id===only):undefined;const node=only?nodes.get(only):undefined;
       if(b&&node){paint(node,b);refresh();schedule();}else render();
-      if(p)restore(p);
-    }catch{render();if(p)restore(p);status.textContent='Edit refused: document limit or profile';}
+      if(p)restore(p);return true;
+    }catch{render();if(p)restore(p);status.textContent='Edit refused: document limit or profile';return false;}
   }
   function before(e:InputEvent,node:HTMLElement){
     // Never admit arbitrary DOM markup. Unsupported composition/clipboard/
@@ -309,10 +367,15 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     }
     if(from===to&&!inserted)return;
     const at=from+inserted.length;
-    apply(()=>store.changeBlock(p.id,x=>replaceProtectedRange(x,from,to,inserted),'flow:'+p.id),{id:p.id,from:at,to:at},p.id);
+    const explicit=typing&&typing.id===p.id&&typing.at===p.from&&p.from===p.to?typing.enabled:null;
+    // Keep the pending style through consecutive text insertions, but not
+    // through deletions or cursor movement. Do not persist a zero-length mark.
+    typing=null;
+    const ok=apply(()=>store.changeBlock(p.id,x=>explicit&&inserted?insertWithTypingMarks(x,from,to,inserted,explicit):replaceProtectedRange(x,from,to,inserted),'flow:'+p.id),{id:p.id,from:at,to:at},p.id);
+    if(ok&&explicit&&inserted){typing={id:p.id,at,enabled:explicit};updateFormatting();}
   }
   function render(){
-    active=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    active=null;typing=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
     let list:HTMLUListElement|HTMLOListElement|null=null;
     let table:HTMLTableElement|null=null,tr:HTMLTableRowElement|null=null,tid='',cellIndex=0;
     for(const b of store.doc.body){
@@ -329,15 +392,24 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.style.cssText='min-height:1.5em;margin:0 0 0.7em;white-space:pre-wrap;';
       if(b.kind==='cell')node.style.cssText='border:1px solid #999;padding:6px;vertical-align:top;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;';
       if(b.kind==='ul'||b.kind==='ol')node.style.display='list-item';
-      if(b.kind==='quote')node.style.borderLeft='3px solid #888';
+      // Explicit document styles prevent shell headings and reset CSS from
+      // overriding the author-visible hierarchy in either workspace.
+      if(b.kind==='h1')node.style.cssText+=';font-size:2em;font-weight:700;line-height:1.2;';
+      if(b.kind==='h2')node.style.cssText+=';font-size:1.5em;font-weight:700;line-height:1.25;';
+      if(b.kind==='h3')node.style.cssText+=';font-size:1.2em;font-weight:700;line-height:1.3;';
+      if(b.kind==='quote')node.style.cssText+=';border-left:3px solid #888;padding-left:1em;font-style:italic;';
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
+      node.addEventListener('pointerup',selectionChanged);node.addEventListener('keyup',selectionChanged);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
       node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);schedule();});
       for(const event of ['paste','drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
       node.addEventListener('compositionstart',()=>{composing=true;});
       node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
       node.addEventListener('blur',()=>{store.breakRun();composing=false;});
-      node.addEventListener('keydown',e=>{if(e.key==='Tab'&&b.kind==='cell'&&!locked()){
+      node.addEventListener('keydown',e=>{
+        const key=e.key.toLowerCase(),kind=({b:'b',i:'i',u:'u'} as const)[key as 'b'|'i'|'u'];
+        if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&kind){e.preventDefault();const p=selection(node);if(p){setActive(p);toggleFormatting(kind);}return;}
+        if(e.key==='Tab'&&b.kind==='cell'&&!locked()){
         const t=tableRun(store.doc.body,b.id),i=store.doc.body.findIndex(x=>x.id===b.id)+(e.shiftKey?-1:1);
         if(i>=t.start&&i<t.end){e.preventDefault();restore({id:store.doc.body[i].id,from:0,to:0});}return;
       }if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(!locked()&&(e.shiftKey?store.redo():store.undo()))render();}});
