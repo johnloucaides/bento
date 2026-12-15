@@ -19,7 +19,7 @@ function freeze<T>(v:T):T{
   }
   return v;
 }
-const validated=(d:TextDoc)=>freeze(decodeText(JSON.stringify(d)));
+const validated=(d:TextDoc,decode:(json:string)=>TextDoc)=>freeze(decode(JSON.stringify(d)));
 const metadata=(d:TextDoc)=>{const {title,body,page,...rest}=d;void title;void body;void page;return JSON.stringify(rest);};
 
 export class TextStore {
@@ -27,10 +27,11 @@ export class TextStore {
   dirty=false;
   #readOnly=false;
   #doc:TextDoc;
+  readonly #decode:(json:string)=>TextDoc;
   #undo=journal();
   #redo=journal();
   #run:{block:string;name:string}|null=null;
-  constructor(doc:TextDoc){this.#doc=validated(doc);this.#readOnly=doc.readonly===true;}
+  constructor(doc:TextDoc,decode:(json:string)=>TextDoc=decodeText){this.#decode=decode;this.#doc=validated(doc,decode);this.#readOnly=doc.readonly===true;}
   get doc():TextDoc{return this.#doc;}
   get readOnly(){return this.#readOnly||this.#doc.readonly===true;}
   set readOnly(value:boolean){
@@ -52,7 +53,7 @@ export class TextStore {
   change(fn:(d:TextDoc)=>void){
     if(this.readOnly)return false;
     const draft=structuredClone(this.doc);fn(draft);
-    const next=validated(draft);
+    const next=validated(draft,this.#decode);
     if(metadata(next)!==metadata(this.doc))throw Error('non-editable metadata changed');
     push(this.#undo,this.#snapshot(null));this.#redo=journal();this.#run=null;
     this.#publish(next);return true;
@@ -64,7 +65,7 @@ export class TextStore {
     if(next.id!==id)throw Error('identity changed');
     if((prev.kind==='cell')!==(next.kind==='cell')||JSON.stringify(prev.cell)!==JSON.stringify(next.cell))throw Error('table structure requires document scope');
     const body=this.doc.body.slice();body[i]=next;
-    const valid=validated({...this.doc,body});
+    const valid=validated({...this.doc,body},this.#decode);
     if(run===undefined||this.#run?.block!==id||this.#run.name!==run)push(this.#undo,this.#snapshot(id));
     this.#redo=journal();this.#run=run===undefined?null:{block:id,name:run};
     this.#publish(valid);return true;
@@ -82,7 +83,7 @@ export class TextStore {
       const b=JSON.parse(s.json) as TextBlock;if(b.id!==s.block)throw Error('undo identity mismatch');
       body[i]=b;draft={...this.doc,body};
     }
-    const next=validated(draft),inverse=this.#snapshot(s.block);
+    const next=validated(draft,this.#decode),inverse=this.#snapshot(s.block);
     pop(source);push(target,inverse);this.#run=null;this.#publish(next);return true;
   }
   undo(){return this.#travel(this.#undo,this.#redo);}
