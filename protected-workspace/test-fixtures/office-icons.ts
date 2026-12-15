@@ -36,6 +36,8 @@ const paths={
  back:'<path d="m14 6-6 6 6 6M8 12h13"/>',next:'<path d="m9 6 6 6-6 6"/>',prev:'<path d="m15 6-6 6 6 6"/>',
  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
  deck:'<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3M7 8h10M7 12h6"/>',
+ copy:'<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+ up:'<path d="m6 10 6-6 6 6M12 4v16"/>',down:'<path d="m6 14 6 6 6-6M12 4v16"/>',
  check:'<path d="m5 12 4 4L19 6"/>',
  rowAdd:'<rect x="3" y="4" width="18" height="13" rx="1"/><path d="M3 10h18M9 4v13M15 4v13M12 19v4M10 21h4"/>',
  colAdd:'<rect x="3" y="4" width="13" height="16" rx="1"/><path d="M9 4v16M3 12h13M20 9v6M17 12h6"/>',
