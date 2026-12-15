@@ -5,7 +5,7 @@ import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-
 import { paginate, drawPages } from './paginate.ts';
 import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
-import {textBoundary, type SafeMark} from './protected-text-profile.ts';
+import {textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -60,6 +60,24 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const styles=make('select');styles.setAttribute('aria-label','Paragraph style');
   for(const kind of Object.keys(tags) as Style[]){const o=make('option',({para:'Normal text',h1:'Heading 1',h2:'Heading 2',h3:'Heading 3',quote:'Quotation',ul:'Bulleted list',ol:'Numbered list'})[kind]);o.value=kind;styles.append(o);}
   bar.append(styles);
+  const paragraphControls=new Map<keyof ParagraphFormat,HTMLSelectElement>();
+  function paragraphSelect<K extends keyof ParagraphFormat>(key:K,label:string,choices:readonly NonNullable<ParagraphFormat[K]>[],show:(v:NonNullable<ParagraphFormat[K]>)=>string){
+    const field=make('select');field.setAttribute('aria-label',label);field.title=label;
+    const def=make('option',label+': default');def.value='';field.append(def);
+    for(const v of choices){const option=make('option',label+': '+show(v));option.value=String(v);field.append(option);}
+    field.addEventListener('pointerdown',captureToolbar);field.addEventListener('focus',captureToolbar);
+    field.onchange=()=>{
+      const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);if(locked()||!p||!b)return;
+      if(b.kind==='cell'&&(key==='sb'||key==='sa'))return;
+      const value=choices.find(v=>String(v)===field.value);if(field.value!==''&&value===undefined)return;
+      apply(()=>store.changeBlock(p.id,x=>{const next={...x};if(value===undefined)delete next[key];else Object.assign(next,{[key]:value});return next;}),p);
+    };
+    paragraphControls.set(key,field);bar.append(field);
+  }
+  paragraphSelect('align','Align',ALIGNMENTS,v=>v[0].toUpperCase()+v.slice(1));
+  paragraphSelect('lh','Line spacing',LINE_HEIGHTS,String);
+  paragraphSelect('sb','Before',PARAGRAPH_SPACING,v=>v+' px');
+  paragraphSelect('sa','After',PARAGRAPH_SPACING,v=>v+' px');
   const add=button('Add paragraph',()=>{if(locked())return;const id=freshID();apply(()=>store.change(d=>d.body.push({id,kind:'para',text:''})),{id,from:0,to:0});});
   const tableRows=make('input'),tableCols=make('input');
   for(const [input,label,max,value] of [[tableRows,'Table rows',TABLE_LIMITS.rows,3],[tableCols,'Table columns',TABLE_LIMITS.columns,3]] as const){
@@ -125,6 +143,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function updateFormatting(){
     const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
     const valid=!!p&&!!b&&textBoundary(b.text,p.from)&&textBoundary(b.text,p.to)&&p.from<=p.to;
+    for(const [key,field] of paragraphControls){
+      field.disabled=locked()||!valid||(b?.kind==='cell'&&(key==='sb'||key==='sa'));
+      if(document.activeElement!==field)field.value=b?.[key]===undefined?'':String(b[key]);
+    }
     for(const [kind,control] of formatButtons){
       control.disabled=locked()||!valid;
       const on=valid&&p&&b&&(p.from===p.to?(typing?.id===p.id&&typing.at===p.from?typing.enabled:caretMarks(b,p.from)).includes(kind):rangeHasMark(b,p.from,p.to,kind));
@@ -398,6 +420,10 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       if(b.kind==='h2')node.style.cssText+=';font-size:1.5em;font-weight:700;line-height:1.25;';
       if(b.kind==='h3')node.style.cssText+=';font-size:1.2em;font-weight:700;line-height:1.3;';
       if(b.kind==='quote')node.style.cssText+=';border-left:3px solid #888;padding-left:1em;font-style:italic;';
+      if(b.align!==undefined)node.style.textAlign=b.align;
+      if(b.lh!==undefined)node.style.lineHeight=String(b.lh);
+      if(b.sb!==undefined)node.style.marginTop=b.sb+'px';
+      if(b.sa!==undefined)node.style.marginBottom=b.sa+'px';
       node.spellcheck=false;node.tabIndex=0;paint(node,b);
       node.addEventListener('pointerup',selectionChanged);node.addEventListener('keyup',selectionChanged);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
