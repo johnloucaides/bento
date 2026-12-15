@@ -75,9 +75,14 @@ func textProfile(data []byte) (string, bool, error) {
 	id,ok:=textString(m["docId"],128); if !ok || !textID.MatchString(id) { return bad() }
 	if _,ok=textString(m["title"],256); !ok { return bad() }
 	p,ok:=textObject(m["page"],"width","height","marginX","marginTop","marginBottom"); if !ok { return bad() }
-	for k,want:=range map[string]int{"width":816,"height":1056,"marginX":104,"marginTop":104,"marginBottom":104} {
+	var width,height int
+	if json.Unmarshal(p["width"],&width)!=nil||json.Unmarshal(p["height"],&height)!=nil{return bad()}
+	if width>height{width,height=height,width}
+	if !(width==816&&(height==1056||height==1344)||width==794&&height==1123){return bad()}
+	for _,key:=range []string{"marginX","marginTop","marginBottom"}{
 		var n int
-		if json.Unmarshal(p[k],&n)!=nil || n!=want { return bad() }
+		if json.Unmarshal(p[key],&n)!=nil{return bad()}
+		switch n{case 24,48,72,96,104,120,144:default:return bad()}
 	}
 	for _,k:=range []string{"footnotes","signatures"} { if _,ok=textObject(m[k]); !ok { return bad() } }
 	var revisions []json.RawMessage
