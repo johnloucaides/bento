@@ -36,7 +36,7 @@ function paint(node:HTMLElement,b:TextBlock){
   if(!b.text)out.append(make('br'));
   node.replaceChildren(out);
 }
-export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel){
+export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
@@ -523,6 +523,23 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       if(p)restore(p);return true;
     }catch{render();if(p)restore(p);status.textContent='Edit refused: document limit or profile';return false;}
   }
+  // Opt-in standalone sample only. The host-mounted default continues to
+  // deny paste; no asynchronous clipboard access or HTML parsing is used.
+  function pastePlain(e:ClipboardEvent,node:HTMLElement){
+    e.preventDefault();
+    if(!options.plainTextPaste||locked()||composing||!paper.contains(node)||nodes.get(node.dataset.id!)!==node||document.activeElement!==node)return;
+    const p=selection(node),b=p&&store.doc.body.find(x=>x.id===p.id);
+    if(!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to)||p.to<p.from)return;
+    let raw:string;
+    try{if(!e.clipboardData||!Array.from(e.clipboardData.types).includes('text/plain'))return;raw=e.clipboardData.getData('text/plain');}catch{return;}
+    if(!raw||raw.length>65536||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)){status.textContent='Paste refused: invalid or oversized plain text';return;}
+    const inserted=raw.replace(/\r\n?/g,'\n'),at=p.from+inserted.length;
+    const explicit=typing&&typing.id===p.id&&typing.at===p.from&&p.from===p.to?typing:null;
+    typing=null;store.breakRun();
+    const ok=apply(()=>store.changeBlock(p.id,x=>explicit?insertWithTypingMarks(x,p.from,p.to,inserted,explicit.enabled,explicit.values):replaceProtectedRange(x,p.from,p.to,inserted)),{id:p.id,from:at,to:at},p.id);
+    store.breakRun();
+    if(ok&&explicit){typing={...explicit,id:p.id,at};updateFormatting();}
+  }
   function before(e:InputEvent,node:HTMLElement){
     // Never admit arbitrary DOM markup. Unsupported composition/clipboard/
     // drop operations are refused; noncancelable mutations are reconciled.
@@ -593,7 +610,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.addEventListener('pointerup',selectionChanged);node.addEventListener('keyup',selectionChanged);
       node.addEventListener('beforeinput',e=>before(e as InputEvent,node));
       node.addEventListener('input',()=>{const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);schedule();});
-      for(const event of ['paste','drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
+      node.addEventListener('paste',e=>pastePlain(e,node));
+      for(const event of ['drop','dragover','cut'])node.addEventListener(event,e=>e.preventDefault());
       node.addEventListener('compositionstart',()=>{composing=true;});
       node.addEventListener('compositionend',()=>{composing=false;const current=store.doc.body.find(x=>x.id===b.id);if(current)paint(node,current);status.textContent='Composition input is not supported in this preview';});
       node.addEventListener('blur',()=>{store.breakRun();composing=false;});
