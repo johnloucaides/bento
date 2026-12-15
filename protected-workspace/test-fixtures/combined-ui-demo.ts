@@ -120,7 +120,7 @@ export class SampleSlideStore {
 }
 export const openSampleSlides=(channel:WorkspaceChannel)=>openProtectedDocument(channel,decodeSampleDeck,d=>new SampleSlideStore(d),fresh,d=>{const json=JSON.stringify(d);decodeSampleDeck(json);return json;});
 const labels:EditorLabels={title:'Presentation title',notes:'Speaker notes',slide:'Slide',save:'Save revision',close:'Close',previous:'Previous slide',next:'Next slide',readOnly:'Read only',saving:'Saving',states:{saved:'Saved',dirty:'Unsaved',retry:'Retry required',conflict:'Conflict',denied:'Denied',closed:'Closed'}};
-const canvas:CanvasLabels={heading:'Slide canvas',approximate:'Restricted sample canvas',unsupported:'Unsupported',select:'Object',apply:'Apply geometry',applyText:'Apply text',text:'Text',geometry:['X','Y','Width','Height'],addText:'Add text',addShape:'Add shape',resize:'Resize'};
+const canvas:CanvasLabels={heading:'Slide canvas',approximate:'Restricted sample canvas',unsupported:'Unsupported',select:'Object',apply:'Apply geometry',applyText:'Apply text',text:'Text',geometry:['X','Y','Width','Height'],addText:'Add text',addShape:'Add shape',resize:'Resize',inlineText:'Edit text on slide'};
 export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,status:HTMLElement,snapshot?:string,saveHTML?:(snapshot:string)=>void){
  const lib=new SampleLibrary(snapshot);if(snapshot===undefined){lib.create('bento/type');lib.create('bento/slides');}
  let launching=false,message='';
