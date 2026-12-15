@@ -19,7 +19,7 @@ Scope: the standalone synthetic plaintext Forge Workspace fixture, not the full 
 | Document | Clipboard cut/copy/paste, IME, images, table resize, print/PDF | Not qualified or not implemented | Explicit bounded support and tests |
 | Presentation | Text-box selection, live field typing, add text/shape, geometry, slide navigation, notes | Local mounted-event pass; exact core fix committed | Required Chromium regression |
 | Presentation | Pointer drag/resize and double-click focus, thumbnails | Simulated DOM handlers pass; not native mouse/layout qualification | Chromium interaction and layout |
-| Presentation | Direct inline on-canvas editing | Not implemented; field in properties panel | UI-3/4 |
+| Presentation | Direct inline on-canvas editing | v8.4 opt-in native textarea; mounted-event PASS | Actual Chromium double-click/typing and layout |
 | Presentation | Add/delete/duplicate/reorder slides, copy/delete/rotate objects | Pending | UI-3/4 with protected model validation |
 | Presentation | Image insertion, broader shapes, presentation mode | Pending in combined sample | Safe subset of mature Bento components |
 | Performance | Large-deck thumbnails, media, edits and memory | Not qualified for v8.3; sample limits remain | Measure bounded workloads against baseline |
@@ -56,3 +56,17 @@ No merge, deployment, protected enablement, or new artifact version in this slic
 ## UI-1 closure
 
 All seven outstanding files are now committed at the original overlay blob hashes. Strict TypeScript compile, 58/58 model/mounted-event tests (no skips), Python browser-test syntax and byte-identical HTML rebuild repeated successfully on the reconstructed local source. Fleet gate includes both new test files. Browser test adjusted to include the hidden library export button in disabled-state checks and open the collapsed Insert / table menu before using it; native execution remains NOT RUN. UI-1 source transfer complete; UI-2 full fleet Chromium execution and result review required before any graphical qualification claim. No new HTML version, merge, deployment or protected enablement.
+
+
+## UI-2 handoff and UI-3a — direct on-slide editing (v8.4)
+
+No combined status or PR fleet evidence was posted for v8.3 head 73739698abe8c8a6b12c6f2487624a6951007581 when checked. No host-execution connection in this session; administrator policy continues to block local Chromium navigation. UI-2 remains open and no browser PASS is claimed. Use the existing protected-workspace/qualify-fleet.sh on an authorized, unprivileged eligible fleet host with clean, exact pinned Bento and Forge checkouts, locked dependencies, approved Chromium and a fresh evidence directory outside both checkouts. Retain identity.log, results.tsv and browser/combined-fixture logs; report actual blocked/failed gates, no policy bypass or displacement of running fleet work.
+
+UI-3a implemented locally and transferred exactly. The combined preview opts into a static native textarea inside a bounded SVG foreignObject; other callers without inlineText keep the existing properties-field path. No document-provided HTML or new network/CSP capability. Supported plain text only; same canEditCanvas/editCanvas and sample model validation. Double-click/captured double tap or keyboard Enter activates; accepted input commits immediately, stable node while typing, property field synchronized. Escape/Ctrl-Enter or blur finishes (not discard). Navigation, permission changes and close retire the active editor; stale event cannot write another slide. Existing add-text field behavior preserved. Not full upstream rich text, browser layout, IME or native selection qualification; no new production renderer enablement. Actual local strict TS 5.8.3, Node 22.16.0, 60/60 model and mounted-control tests PASS, including two new tests covering stable field, escaping, invalid input, stale navigation, view denial, captured double tap, save while active and blur. Browser regression now explicitly checks native double-click, direct typing, Escape and reopened value; Python syntax PASS, native execution NOT RUN. CSP script hash verified; network policy unchanged. HTML 217608 bytes SHA256 ffb0a9c8e6a5002b7e89edd801e310515130d8efd0466ee32fe3caf281113eaf. Exact tested source blobs:
+- slides/src/protected-canvas.ts ac91700631ec2849755ff200768abafa658b7ebd
+- protected-workspace/test-fixtures/combined-ui-demo.ts 2e8f44b38184503b2667fe348a67e1e26713dc6f
+- protected-workspace/test-fixtures/office-shell.ts 6e29d9d90eedb5819ea716050204af91e2d7b397
+- protected-workspace/test-fixtures/test-office-actions.cjs c6b7033131e66be62a82e3bab44dbd142356a322
+- protected-workspace/test-fixtures/chromium/browser-combined-workspace.py e982c3110350123256825e27c3ab9bba9c34befd
+
+Next UI-2 fleet qualification and UI-3b bounded slide lifecycle (add/duplicate/delete/reorder), preserving stable identities, current selection and save/reopen. No protected persistence, merge or deployment.
