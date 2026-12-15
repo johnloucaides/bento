@@ -29,7 +29,7 @@ export function validStyleValue(kind:TextStyleKind,value:unknown):boolean {
 export type TextBlock = ParagraphFormat & { textStyles?:TextStyleRun[]; id: string; kind: Kind; text: string; marks?: Mark[]; cell?: {table:string;cols:number;head?:boolean} };
 export type TextDoc = {
   format: 'bento/type'; version: 1; docId: string; title: string;
-  page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number };
+  page: { width: number; height: number; marginX: number; marginTop: number; marginBottom: number; header?:string; footer?:string; numbering?:PageNumbering };
   body: TextBlock[]; footnotes: Record<string, never>; revisions: never[];
   signatures: Record<string, never>; readonly?: boolean;
 };
@@ -39,7 +39,18 @@ export const PAPER_SIZES = {letter:[816,1056],a4:[794,1123],legal:[816,1344]} as
 export type PaperSize=keyof typeof PAPER_SIZES;
 export const PAGE_MARGINS=[24,48,72,96,104,120,144] as const;
 export type PageMargin=typeof PAGE_MARGINS[number];
+export const PAGE_NUMBERING=['none','number','total'] as const;
+export type PageNumbering=typeof PAGE_NUMBERING[number];
+export const PAGE_FURNITURE_LIMIT=128;
 export type PageLayout=TextDoc['page'];
+// Single-line plain text; exclude control characters, including bidi overrides.
+export function validFurniture(v:unknown):v is string{
+  return typeof v==='string'&&v.length<=PAGE_FURNITURE_LIMIT&&scalarText(v)&&!/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(v);
+}
+export function pageFurniture(p:PageLayout,n:number,count:number,complete=true){
+  if(!Number.isInteger(n)||!Number.isInteger(count)||n<1||n>count||count>2000)throw Error('invalid page index');
+  return {header:p.header??'',footer:p.footer??'',number:p.numbering==='number'?String(n):p.numbering==='total'?`Page ${n} of ${count}${complete?'':'+'}`:''};
+}
 export const DEFAULT_PAGE:Readonly<PageLayout>=Object.freeze({width:816,height:1056,marginX:104,marginTop:104,marginBottom:104});
 export function paperSize(p:PageLayout):PaperSize|undefined{
   return (Object.keys(PAPER_SIZES) as PaperSize[]).find(k=>{const [w,h]=PAPER_SIZES[k];return p.width===w&&p.height===h||p.width===h&&p.height===w;});
@@ -49,9 +60,9 @@ export function setPaperSize(p:PageLayout,size:PaperSize,landscape:boolean):Page
   const [w,h]=PAPER_SIZES[size];return {...p,width:landscape?h:w,height:landscape?w:h};
 }
 function validPage(p:unknown):p is PageLayout{
-  if(!object(p)||!keys(p,Object.keys(DEFAULT_PAGE)))return false;
+  if(!object(p)||!keys(p,[...Object.keys(DEFAULT_PAGE),'header','footer','numbering']))return false;
   const v=p as unknown as PageLayout;
-  return paperSize(v)!==undefined&&[v.marginX,v.marginTop,v.marginBottom].every(n=>PAGE_MARGINS.includes(n as PageMargin));
+  return (v.header===undefined||validFurniture(v.header))&&(v.footer===undefined||validFurniture(v.footer))&&(v.numbering===undefined||PAGE_NUMBERING.includes(v.numbering))&&paperSize(v)!==undefined&&[v.marginX,v.marginTop,v.marginBottom].every(n=>PAGE_MARGINS.includes(n as PageMargin));
 }
 export const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
