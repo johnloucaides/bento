@@ -19,6 +19,10 @@ export interface EditorExtensionContext<D extends EditorDoc> {
   commit: (change: () => void) => void; changed: () => void
 }
 export type EditorExtension<D extends EditorDoc> = (root: HTMLElement, ctx: EditorExtensionContext<D>) => { refresh(): void; close(): void }
+export type SlideAction = 'add' | 'duplicate' | 'delete' | 'up' | 'down'
+export interface SlideControls {
+  index(): number; writable(): boolean; navigate(index: number): void; manage(action: SlideAction): boolean
+}
 export interface EditorLabels {
   title: string; notes: string; slide: string; save: string; close: string
   previous: string; next: string; readOnly: string; saving: string
@@ -65,12 +69,12 @@ export function createProtectedAutosave(session: Pick<EditorSession<EditorDoc>, 
 // Limited first surface: title and speaker notes. Other slide content is kept
 // in the real Store unchanged. Do not render document HTML or active objects.
 // Host supplies localized labels and controls access to the session channel.
-export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, session: EditorSession<D>, labels: EditorLabels, delay = 2500, extension?: EditorExtension<D>) {
+export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, session: EditorSession<D>, labels: EditorLabels, delay = 2500, extension?: EditorExtension<D>, lifecycle?: (doc: D, index: number, action: SlideAction) => number) {
   const document = root.ownerDocument
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K) => document.createElement(tag)
   const button = (text: string) => { const b = make('button'); b.type = 'button'; b.textContent = text; return b }
-  const title = make('input'); title.type = 'text'; title.autocomplete = 'off'; title.spellcheck = false
-  const notes = make('textarea'); notes.autocomplete = 'off'; notes.spellcheck = false; notes.rows = 12
+  const title = make('input'); title.type = 'text'; title.setAttribute('aria-label',labels.title); title.maxLength=256; title.autocomplete = 'off'; title.spellcheck = false
+  const notes = make('textarea'); notes.setAttribute('aria-label',labels.notes); notes.autocomplete = 'off'; notes.spellcheck = false; notes.rows = 12; notes.maxLength=100000
   const titleLabel = make('label'); titleLabel.append(document.createTextNode(labels.title), title)
   const notesLabel = make('label'); notesLabel.append(document.createTextNode(labels.notes), notes)
   const previous = button(labels.previous), next = button(labels.next), save = button(labels.save), close = button(labels.close)
@@ -86,6 +90,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     title.readOnly = notes.readOnly = blocked
     if (changedPermission) extra?.refresh()
     save.disabled = blocked || state === 'saving'
+    if (lifecycle && changedPermission) slide.dispatchEvent(new Event('forge-slide-state'))
   }
   const auto = createProtectedAutosave(session, report, delay)
   const refresh = () => {
@@ -94,16 +99,16 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     slide.textContent = labels.slide + ' ' + (index + 1) + ' / ' + session.store.doc.slides.length
     previous.disabled = index === 0; next.disabled = index >= session.store.doc.slides.length - 1
     extra?.refresh()
+    if (lifecycle) slide.dispatchEvent(new Event('forge-slide-state'))
   }
   const edit = (field: 'title' | 'notes') => {
     if (closed || session.store.readOnly || title.readOnly || notes.readOnly) return
     const current = session.store.doc.slides[index]
     if (field === 'notes' && !current) return
-    session.store.commit(() => {
+    try { session.store.commit(() => {
       if (field === 'title') session.store.doc.title = title.value
       else current.notes = notes.value
-    })
-    auto.changed()
+    }); auto.changed() } catch { refresh(); status.textContent = 'Edit refused: sample limit' }
   }
   title.addEventListener('input', () => edit('title'))
   notes.addEventListener('input', () => edit('notes'))
@@ -116,7 +121,7 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
   }
   // Close can lose unsaved edits; host should provide the explicit discard
   // confirmation. Until then the visible close button cannot discard them.
-  close.addEventListener('click', () => { if (!session.store.dirty) void shutdown().catch(() => {}) })
+  close.addEventListener('click', () => { if (!session.store.dirty) void shutdown().catch(() => {}); else status.textContent = 'Save changes before closing' })
   root.replaceChildren(titleLabel, slide, previous, next, extraRoot, notesLabel, save, close, status)
   refresh(); report(session.status())
   if (extension) extra = extension(extraRoot, {
@@ -125,5 +130,23 @@ export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, ses
     commit: change => session.store.commit(change), changed: auto.changed,
   })
   if (session.store.readOnly) status.textContent = labels.readOnly
-  return { save: auto.save, close: shutdown }
+  const slides: SlideControls = {
+    index: () => index,
+    writable: () => !!lifecycle && !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    navigate(target) {
+      if (!closed && Number.isInteger(target) && target >= 0 && target < session.store.doc.slides.length && target !== index) { index = target; refresh() }
+    },
+    manage(action) {
+      if (!lifecycle || !slides.writable()) return false
+      let target = index
+      try {
+        session.store.commit(() => {
+          target = lifecycle(session.store.doc, index, action)
+          if (!Number.isInteger(target) || target < 0 || target >= session.store.doc.slides.length) throw Error('invalid slide selection')
+        })
+      } catch { refresh(); status.textContent = 'Slide operation refused: sample limit or invalid selection'; return false }
+      index = target; refresh(); auto.changed(); return true
+    }
+  }
+  return { save: auto.save, close: shutdown, slides }
 }
