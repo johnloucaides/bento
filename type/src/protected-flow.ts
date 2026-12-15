@@ -83,6 +83,25 @@ export function setTableHeaderRow(doc:TextDoc,cellID:string,enabled:boolean):boo
   for(let i=t.start;i<t.start+t.cols;i++){const b=doc.body[i];doc.body[i]={...b,cell:{table:t.table,cols:t.cols,...(enabled?{head:true}:{})}};}
   return true;
 }
+export type TableCellDirection='left'|'right'|'up'|'down'|'next'|'previous';
+export function tableCellTarget(doc:TextDoc,cellID:string,direction:TableCellDirection):string|null{
+  try{
+    const t=tableRun(doc.body,cellID);let row=t.row,col=t.col;
+    switch(direction){case 'left':col--;break;case 'right':col++;break;case 'up':row--;break;case 'down':row++;break;
+      case 'next':case 'previous':{const at=t.row*t.cols+t.col+(direction==='next'?1:-1);if(at<0||at>=t.rows*t.cols)return null;row=Math.floor(at/t.cols);col=at%t.cols;break;}
+      default:return null;}
+    return row>=0&&row<t.rows&&col>=0&&col<t.cols?doc.body[t.start+row*t.cols+col].id:null;
+  }catch{return null;}
+}
+export function rectangularTableSelection(doc:TextDoc,anchor:string,extent:string):{table:string;rows:number;cols:number;ids:string[]}|null{
+  try{
+    const a=tableRun(doc.body,anchor),b=tableRun(doc.body,extent);
+    if(a.table!==b.table||a.start!==b.start||a.end!==b.end||a.cols!==b.cols||a.rows>TABLE_LIMITS.rows||a.cols>TABLE_LIMITS.columns)return null;
+    const top=Math.min(a.row,b.row),bottom=Math.max(a.row,b.row),left=Math.min(a.col,b.col),right=Math.max(a.col,b.col),ids:string[]=[];
+    for(let r=top;r<=bottom;r++)for(let c=left;c<=right;c++)ids.push(doc.body[a.start+r*a.cols+c].id);
+    return {table:a.table,rows:bottom-top+1,cols:right-left+1,ids};
+  }catch{return null;}
+}
 export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
@@ -121,6 +140,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   let compositionNode:HTMLElement|null=null;
   let compositionTail:{node:HTMLElement;position:Position;revision:number}|null=null;
   let multi:BlockSpan|null=null;
+  let cellRange:{anchor:string;extent:string;revision:number}|null=null;
+  let paintedRange=new Set<string>();
   let typing:{id:string;at:number;enabled:SafeMark[];values:TextStyleValues}|null=null;
   const inlineControls=new Map<TextStyleKind,HTMLSelectElement>();
   const formatButtons=new Map<SafeMark,HTMLButtonElement>();
@@ -130,7 +151,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   let reviewSelection:Position|null=null,reviewSelectionRevision='';
   let proposalSelection:Position|null=null,proposalSelectionRevision='';
   const baseLocked=()=>closed||reviewBusy||session.reviewBlocked()||store.readOnly||session.status()==='conflict'||session.status()==='denied'||session.status()==='closed';
-  const locked=()=>baseLocked()||!!options.imeComposition&&composing;
+  const locked=()=>baseLocked()||!!options.imeComposition&&composing||!!cellRange;
   const actions:HTMLButtonElement[]=[];
   const button=(name:string,fn:()=>void)=>{const b=make('button',name);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=fn;bar.append(b);actions.push(b);return b;};
   bar.append(title);
@@ -238,6 +259,31 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     headerToggle=button('Header row',()=>{const p=active;if(!p||multi||locked()||headerToggle?.disabled||store.doc.body.find(x=>x.id===p.id)?.kind!=='cell')return;const next=!tableRun(store.doc.body,p.id).head;apply(()=>store.change(d=>{setTableHeaderRow(d,p.id,next);}),p);});
     headerToggle.setAttribute('aria-pressed','false');headerToggle.title='Toggle the first row as a table header';
   }
+  const cellNav:{direction:TableCellDirection;b:HTMLButtonElement}[]=[];
+  let rangeToggle:HTMLButtonElement|undefined,rangeStatus:HTMLElement|undefined;
+  function currentRectangle(){return cellRange&&cellRange.revision===store.revision?rectangularTableSelection(store.doc,cellRange.anchor,cellRange.extent):null;}
+  function endCellRange(focus=true){const prior=cellRange;cellRange=null;setActive(null);refresh();if(focus&&prior&&!locked())restore({id:prior.extent,from:0,to:0});}
+  function extendCellRange(id:string){
+    if(!cellRange||baseLocked()||!currentRectangle()||!rectangularTableSelection(store.doc,cellRange.anchor,id))return false;
+    cellRange.extent=id;refresh();nodes.get(id)?.focus();return true;
+  }
+  function navigateCell(direction:TableCellDirection){
+    if(!options.advancedTables||baseLocked()||composing||saving)return;
+    const id=cellRange?.extent??active?.id;if(!id)return;
+    const next=tableCellTarget(store.doc,id,direction);if(!next)return;
+    if(cellRange)extendCellRange(next);else if(!locked())restore({id:next,from:0,to:0});
+  }
+  if(options.advancedTables){
+    for(const [direction,name] of [['left','Cell left'],['right','Cell right'],['up','Cell above'],['down','Cell below']] as const){const b=button(name,()=>{if(!b.disabled)navigateCell(direction);});cellNav.push({direction,b});}
+    rangeToggle=button('Select cell range',()=>{
+      if(rangeToggle?.disabled||baseLocked()||composing||saving)return;
+      if(cellRange){endCellRange();return;}
+      const p=active;if(!p||multi||!rectangularTableSelection(store.doc,p.id,p.id))return;
+      cellRange={anchor:p.id,extent:p.id,revision:store.revision};store.breakRun();setActive(null);document.getSelection()?.removeAllRanges();refresh();nodes.get(p.id)?.focus();
+    });rangeToggle.setAttribute('aria-pressed','false');rangeToggle.title='Select a rectangle of table cells using arrows or click; Escape exits';
+    rangeStatus=make('small');rangeStatus.setAttribute('aria-label','Cell selection status');rangeStatus.setAttribute('aria-live','polite');rangeStatus.hidden=true;bar.append(rangeStatus);
+    bar.addEventListener('keydown',e=>{if(cellRange&&e.key==='Escape'&&!e.isComposing){e.preventDefault();endCellRange();}});
+  }
   // Arm destructive actions explicitly; cancel by changing selection or
   // clicking Cancel. A second action uses the same selected cell and revision.
   const confirmDelete=make('div'),confirmLabel=make('span'),yes=make('button','Confirm deletion'),no=make('button','Cancel');
@@ -275,6 +321,13 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     for(const {b} of adjacent)b.disabled=true;
     if(headerToggle){headerToggle.disabled=true;headerToggle.setAttribute('aria-pressed','false');}
     if(pendingDelete&&(locked()||active?.id!==pendingDelete.id||store.revision!==pendingDelete.revision))cancelDelete();
+    if(rangeToggle){const rect=currentRectangle(),id=cellRange?.extent??active?.id,allowed=!baseLocked()&&!composing&&!saving&&!!id&&(!!rect||!multi&&!!cell);
+      rangeToggle.disabled=!allowed;rangeToggle.setAttribute('aria-pressed',String(!!rect));
+      if(rangeStatus){rangeStatus.hidden=!rect;rangeStatus.textContent=rect?rect.rows+' × '+rect.cols+' cells selected · arrows or click · Esc to exit':'';}
+      for(const {direction,b} of cellNav)b.disabled=!allowed||!id||!tableCellTarget(store.doc,id,direction);
+      const selected=new Set(rect?.ids??[]);
+      for(const id of new Set([...paintedRange,...selected])){const on=selected.has(id);if(on===paintedRange.has(id))continue;const node=nodes.get(id);if(node){node.setAttribute('data-cell-range',String(on));node.style.outline=on?'2px solid #1769aa':'';node.style.outlineOffset=on?'-2px':'';}}paintedRange=selected;
+    }
     if(cell&&!locked()){const t=tableRun(store.doc.body,b.id);addRow.disabled=t.rows>=TABLE_LIMITS.rows;addCol.disabled=t.cols>=TABLE_LIMITS.columns;delRow.disabled=t.rows<=1;delCol.disabled=t.cols<=1;delTable.disabled=false;for(const {axis,b} of adjacent)b.disabled=axis==='row'?addRow.disabled:addCol.disabled;if(headerToggle){headerToggle.disabled=false;headerToggle.setAttribute('aria-pressed',String(t.head));}}
   }
   function readSpan():BlockSpan|null{
@@ -392,7 +445,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
-  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
+  const close=button('Close',()=>{if(closed||saving||reviewBusy||options.imeComposition&&composing)return;if((store.dirty||furnitureTextPending())&&!store.readOnly){status.textContent='Save changes or ask host to discard';return;}closed=true;cellRange=null;cancelAnimationFrame(raf);document.removeEventListener('selectionchange',selectionChanged);document.removeEventListener('focusin',focusChanged);observer.disconnect();root.replaceChildren(make('p','Closed'));void session.close().catch(()=>{});});
   bar.append(status,pages);
   const sidebar=make('aside'),reviewStatus=make('output'),threadList=make('section');
   sidebar.setAttribute('aria-label','Document review');sidebar.style.cssText='width:280px;min-width:240px;overflow-wrap:anywhere;padding:12px;border-left:1px solid #aaa;';
@@ -417,7 +470,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell,furniturePanel);
   if(channel.listReview&&channel.review)main.append(sidebar);
   root.replaceChildren(bar,main);
-  function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!(options.imeComposition&&composing)&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
+  function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!cellRange&&!(options.imeComposition&&composing)&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
   function refreshReviewControls(){
     const ready=canReview();
     if(reviewSelectionRevision!==session.revision()||store.dirty){reviewSelection=null;reviewSelectionRevision='';}
@@ -500,7 +553,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     finally{reviewBusy=false;if(!closed)refresh();}
   }
   async function mutateReview(intent?:ReviewIntent){
-    if(reviewBusy||closed||options.imeComposition&&composing||(!intent&&!session.reviewRetry())||(intent&&!canReview()))return;
+    if(reviewBusy||closed||cellRange||options.imeComposition&&composing||(!intent&&!session.reviewRetry())||(intent&&!canReview()))return;
     reviewBusy=true;reviewMessage='Submitting review action…';refresh();
     let outcome:Awaited<ReturnType<typeof session.review>>;
     try{outcome=await session.review(intent);}
@@ -531,6 +584,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   const observer=new ResizeObserver(schedule);observer.observe(paper);
   function refresh(){
+    if(cellRange&&(baseLocked()||!currentRectangle())){cellRange=null;setActive(null);}
     const lock=locked();status.textContent=saving?'Saving…':session.status();
     title.disabled=styles.disabled=lock;
     for(const b of actions)b.disabled=lock;
@@ -547,7 +601,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     return {id:node.dataset.id!,from:offset(r.startContainer,r.startOffset),to:offset(r.endContainer,r.endOffset)};
   }
   function selectionChanged(){
-    if(closed||options.imeComposition&&composing)return;
+    if(closed||cellRange||options.imeComposition&&composing)return;
     const span=readSpan();
     if(span){
       // A focused dropdown can move or clear the DOM selection. Its cached
@@ -560,6 +614,12 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function focusChanged(e:FocusEvent){
     if(closed||options.imeComposition&&composing)return;
     const target=e.target;
+    if(cellRange){
+      if(target instanceof Node&&bar.contains(target))return;
+      const owner=target instanceof Node?(target.nodeType===1?target as Element:target.parentElement)?.closest<HTMLElement>('[data-id]'):null;
+      if(owner&&paper.contains(owner)&&nodes.get(owner.dataset.id!)===owner&&rectangularTableSelection(store.doc,cellRange.anchor,owner.dataset.id!))return;
+      endCellRange(false);
+    }
     if(target instanceof Node&&paper.contains(target)){const span=readSpan();if(span)setSpan(span);}
     else if(target===title||!(target instanceof Node)||!bar.contains(target))setActive(null);
     tableControls();refreshReviewControls();updateFormatting();
@@ -626,7 +686,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   // final string comes from compositionend, never from DOM HTML or text.
   function startComposition(node:HTMLElement){
     if(!options.imeComposition){composing=true;return;}
-    if(composing||!paper.contains(node)||nodes.get(node.dataset.id!)!==node)return;
+    if(cellRange||composing||!paper.contains(node)||nodes.get(node.dataset.id!)!==node)return;
     compositionTail=null;
     let p:Position|null=null;try{p=selection(node);}catch{}
     const b=p&&store.doc.body.find(x=>x.id===p.id);
@@ -703,7 +763,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     if(ok&&explicit&&inserted){typing={...explicit,id:p.id,at};updateFormatting();}
   }
   function render(){
-    active=null;multi=null;typing=null;compositionTail=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
+    cellRange=null;paintedRange.clear();active=null;multi=null;typing=null;compositionTail=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
     let list:HTMLUListElement|HTMLOListElement|null=null;
     let table:HTMLTableElement|null=null,tr:HTMLTableRowElement|null=null,tid='',cellIndex=0;
     for(const b of store.doc.body){
@@ -743,7 +803,15 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       node.addEventListener('compositionstart',()=>startComposition(node));
       node.addEventListener('compositionend',e=>finishComposition(node,e.data));
       node.addEventListener('blur',()=>{store.breakRun();if(options.imeComposition){if(compositionNode===node)finishComposition(node,'',true);if(compositionTail?.node===node)compositionTail=null;}else composing=false;});
+      if(options.advancedTables&&b.kind==='cell')node.addEventListener('click',()=>{if(cellRange&&nodes.get(b.id)===node)extendCellRange(b.id);});
       node.addEventListener('keydown',e=>{
+        if(cellRange){
+          if(e.isComposing||e.keyCode===229||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||nodes.get(b.id)!==node)return;
+          if(e.key==='Escape'){e.preventDefault();endCellRange();return;}
+          if(e.key==='Tab'){endCellRange(false);return;}
+          const direction=({'ArrowLeft':'left','ArrowRight':'right','ArrowUp':'up','ArrowDown':'down'} as const)[e.key as 'ArrowLeft'|'ArrowRight'|'ArrowUp'|'ArrowDown'];
+          if(direction){e.preventDefault();navigateCell(direction);}return;
+        }
         if(options.imeComposition&&(composing||e.isComposing||e.keyCode===229))return;
         if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&(e.key==='Backspace'||e.key==='Delete')){const cross=liveCrossSpan(node);if(cross){e.preventDefault();replaceAcross(cross,'');return;}}
         const key=e.key.toLowerCase(),kind=({b:'b',i:'i',u:'u'} as const)[key as 'b'|'i'|'u'];
