@@ -1,4 +1,4 @@
-// Synthetic sample library, NOT a native host, security boundary or durable store.
+// Synthetic sample library, NOT a native host or security boundary. Explicit plaintext HTML snapshots only.
 import {blankText,decodeText} from '../../type/src/protected-type.ts';
 import {mountProtectedFlow} from '../../type/src/protected-flow.ts';
 import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
@@ -38,19 +38,59 @@ const newShape=():CanvasElement=>({id:fresh(),type:'shape',x:100,y:180,w:260,h:1
 const newSlide=(heading='New slide')=>({id:fresh(),notes:'',background:'#ffffff',elements:[newText(heading)]});
 const decode=(format:Format,json:string)=>format==='bento/type'?decodeText(json):decodeSampleDeck(json);
 type Row={id:string;format:Format;head:string;json:string;count:number};
+export const SAMPLE_LIMITS={items:64,snapshotUnits:16_000_000} as const;
+const SNAPSHOT_FORMAT='forge/sample-workspace';
+// No HTML interpretation. Encode data characters before placing JSON into
+// the inert template, not into the executable script or any attribute.
+export function encodeWorkspaceData(snapshot:string):string{
+ return snapshot.replace(/[<>&]/g,c=>({ '<':'\\u003c','>':'\\u003e','&':'\\u0026' })[c]!);
+}
+function readSnapshot(snapshot:string):Map<string,Row>{
+ if(snapshot.length>SAMPLE_LIMITS.snapshotUnits)throw Error('workspace snapshot too large');
+ const value:unknown=JSON.parse(snapshot);
+ if(!object(value)||!keys(value,['format','version','rows'])||value.format!==SNAPSHOT_FORMAT||value.version!==1||!Array.isArray(value.rows)||value.rows.length>SAMPLE_LIMITS.items)throw Error('unsupported workspace snapshot');
+ const rows=new Map<string,Row>(),heads=new Set<string>();
+ for(const r of value.rows){
+  if(!object(r)||!keys(r,['id','format','head','json','count'])||!identifier(r.id)||rows.has(r.id)||!identifier(r.head)||heads.has(r.head)||(r.format!=='bento/type'&&r.format!=='bento/slides')||typeof r.json!=='string'||typeof r.count!=='number'||!Number.isSafeInteger(r.count)||r.count<0)throw Error('invalid workspace item');
+  const format=r.format as Format,d=decode(format,r.json);if(d.docId!==r.id||d.readonly)throw Error('workspace identity or mode mismatch');
+  rows.set(r.id,{id:r.id,format,head:r.head,json:r.json,count:r.count});heads.add(r.head);
+ }
+ return rows;
+}
+// The shell is the pristine, trusted build, captured before mounting any UI.
+// The exact inert data element is replaced; executable bytes are unchanged.
+export function serializeWorkspaceHTML(shell:string,snapshot:string):string{
+ readSnapshot(snapshot);
+ const start='<template'+' id="workspace-data">',end='</'+'template>';
+ const a=shell.indexOf(start),b=shell.indexOf(end,a+start.length);
+ if(a<0||b<0||shell.indexOf(start,a+start.length)!==-1)throw Error('invalid workspace shell');
+ const encoded=encodeWorkspaceData(snapshot);
+ if(encoded.length>SAMPLE_LIMITS.snapshotUnits)throw Error('workspace snapshot too large');
+ return shell.slice(0,a+start.length)+encoded+shell.slice(b);
+}
+
 export class SampleLibrary {
- #rows=new Map<string,Row>();#active:object|null=null;
+ #rows=new Map<string,Row>();#active:object|null=null;#generation=0;
+ get generation(){return this.#generation;}
+ constructor(snapshot?:string){if(snapshot!==undefined)this.#rows=readSnapshot(snapshot);}
  get busy(){return this.#active!==null;}
+ exportSnapshot():string{
+  if(this.busy)throw Error('close editor before exporting');
+  const data=JSON.stringify({format:SNAPSHOT_FORMAT,version:1,rows:[...this.#rows.values()]});
+  if(encodeWorkspaceData(data).length>SAMPLE_LIMITS.snapshotUnits)throw Error('workspace snapshot too large');
+  return data;
+ }
  list(){return [...this.#rows.values()].map(r=>({id:r.id,format:r.format,title:decode(r.format,r.json).title,head:r.head,count:r.count}));}
  create(format:Format){
   if(this.busy)throw Error('close editor first');
-  const id=fresh();let json:string;
+  if(this.#rows.size>=SAMPLE_LIMITS.items)throw Error('workspace item limit');
+  const id=fresh();if(this.#rows.has(id))throw Error('workspace ID collision');let json:string;
   if(format==='bento/type'){
    const d=blankText(id);d.title='Untitled document';d.body[0].text='Write your document here.';json=JSON.stringify(d);
   }else if(format==='bento/slides'){
    json=JSON.stringify({format,docId:id,title:'Untitled presentation',size:{width:960,height:540},slides:[newSlide('Presentation title'),newSlide('Second slide')]});
   }else throw Error('unsupported sample format');
-  decode(format,json);this.#rows.set(id,{id,format,head:fresh(),json,count:0});return id;
+  decode(format,json);this.#rows.set(id,{id,format,head:fresh(),json,count:0});this.#generation++;return id;
  }
  channel(id:string,mode:'view'|'edit',changed:()=>void=()=>{}):WorkspaceChannel{
   const row=this.#rows.get(id);if(!row||this.busy||!['view','edit'].includes(mode))throw Error('unavailable sample');
@@ -62,9 +102,9 @@ export class SampleLibrary {
    commit:async q=>{
     if(!owns()||mode!=='edit'||!identifier(q.operation))return {kind:'denied'};
     if(last?.operation===q.operation)return last.base===q.base&&last.json===q.json?{kind:'committed',revision:last.revision,operation:q.operation}:{kind:'conflict'};
-    if(q.base!==row.head)return {kind:'conflict'};
+    if(q.base!==row.head||row.count>=Number.MAX_SAFE_INTEGER)return {kind:'conflict'};
     try{const d=decode(row.format,q.json);if(d.docId!==id||d.readonly)return {kind:'denied'};}catch{return {kind:'denied'};}
-    const revision=fresh();row.head=revision;row.json=q.json;row.count++;last={...q,revision};changed();return {kind:'committed',revision,operation:q.operation};
+    const revision=fresh();row.head=revision;row.json=q.json;row.count++;this.#generation++;last={...q,revision};changed();return {kind:'committed',revision,operation:q.operation};
    },
    close:async()=>{if(state==='closed')return;const release=owns();state='closed';last=undefined;if(release){this.#active=null;changed();}}
   };
@@ -79,9 +119,10 @@ export class SampleSlideStore {
 export const openSampleSlides=(channel:WorkspaceChannel)=>openProtectedDocument(channel,decodeSampleDeck,d=>new SampleSlideStore(d),fresh,d=>{const json=JSON.stringify(d);decodeSampleDeck(json);return json;});
 const labels:EditorLabels={title:'Presentation title',notes:'Speaker notes',slide:'Slide',save:'Save revision',close:'Close',previous:'Previous slide',next:'Next slide',readOnly:'Read only',saving:'Saving',states:{saved:'Saved',dirty:'Unsaved',retry:'Retry required',conflict:'Conflict',denied:'Denied',closed:'Closed'}};
 const canvas:CanvasLabels={heading:'Slide canvas',approximate:'Restricted sample canvas',unsupported:'Unsupported',select:'Object',apply:'Apply geometry',text:'Text',geometry:['X','Y','Width','Height'],addText:'Add text',addShape:'Add shape',resize:'Resize'};
-export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,status:HTMLElement){
- const lib=new SampleLibrary();lib.create('bento/type');lib.create('bento/slides');
- let launching=false;
+export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,status:HTMLElement,snapshot?:string,saveHTML?:(snapshot:string)=>void){
+ const lib=new SampleLibrary(snapshot);if(snapshot===undefined){lib.create('bento/type');lib.create('bento/slides');}
+ let launching=false,message='';
+ let lastExport=lib.generation;
  const el=<K extends keyof HTMLElementTagNameMap>(tag:K,value='')=>{const n=document.createElement(tag);n.textContent=value;return n;};
  const button=(name:string,fn:()=>void,disabled=false)=>{const b=el('button',name);b.type='button';b.disabled=disabled;b.onclick=fn;return b;};
  function render(){
@@ -90,11 +131,15 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
   for(const r of lib.list()){
    const item=el('li'),name=el('strong',r.title||'Untitled');item.append(name,el('span',(r.format==='bento/type'?'Document':'Presentation')+' · '+r.count+' saved revisions'),button('View',()=>void launch(r.id,r.format,'view'),disabled),button('Edit',()=>void launch(r.id,r.format,'edit'),disabled));list.append(item);
   }
-  libraryRoot.replaceChildren(el('h2','Workspace library'),button('New document',()=>{lib.create('bento/type');render();},disabled),button('New presentation',()=>{lib.create('bento/slides');render();},disabled),list);
-  status.textContent=lib.busy?'Editor open · save and close to return to library':launching?'Opening sample…':'Library ready · saved revisions are held only in memory';
+  function create(format:Format){try{lib.create(format);message='';}catch{message='Could not create sample: workspace item limit or invalid state.';}render();}
+  function save(){try{const data=lib.exportSnapshot();if(!saveHTML)throw Error('export unavailable');saveHTML(data);lastExport=lib.generation;message='Download requested. Open the downloaded HTML to recover this snapshot.';}catch{message='Workspace export refused: close the editor or reduce the snapshot size.';}render();}
+  const atLimit=lib.list().length>=SAMPLE_LIMITS.items;
+  libraryRoot.replaceChildren(el('h2','Workspace library'),button('New document',()=>create('bento/type'),disabled||atLimit),button('New presentation',()=>create('bento/slides'),disabled||atLimit),...(saveHTML?[button('Save workspace HTML',save,disabled)]:[]),list);
+  const changed=lib.generation!==lastExport;
+  status.textContent=lib.busy?'Editor open · save revision and close before saving workspace HTML':launching?'Opening sample…':message||(changed?'Library changed · save workspace HTML to keep your changes':'Library ready · export HTML to retain saved content');
  }
  async function launch(id:string,format:Format,mode:'view'|'edit'){
-  if(lib.busy||launching)return;launching=true;render();let channel:WorkspaceChannel|undefined;
+  if(lib.busy||launching)return;message='';launching=true;render();let channel:WorkspaceChannel|undefined;
   try{
    channel=lib.channel(id,mode,render);
    if(format==='bento/type')await mountProtectedFlow(root,channel);
