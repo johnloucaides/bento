@@ -122,7 +122,54 @@ export function replaceTableRectangle(store:TextStore,anchor:string,extent:strin
   return store.change(d=>{d.body=d.body.map(b=>{const text=map.get(b.id);if(text===undefined||text===b.text)return b;
     const next={...b,text};delete next.marks;delete next.textStyles;return next;});});
 }
-export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean}={}){
+// Bounded continuous-flow geometry for the sample preview only. A table row
+// is one indivisible unit; an oversized row is reported, never silently split.
+export type LayoutUnit={top:number;bottom:number};
+export type LogicalPage={start:number;end:number;overflow:boolean};
+export const SAMPLE_LAYOUT_LIMITS={units:20000,pages:2000} as const;
+export function logicalPages(units:readonly LayoutUnit[],height:number,complete=true):{pages:LogicalPage[];complete:boolean}{
+  if(!Number.isFinite(height)||height<=0)throw Error('invalid page height');
+  if(units.length>SAMPLE_LAYOUT_LIMITS.units)throw Error('measurement limit');
+  const sorted=units.map(u=>{if(!Number.isFinite(u.top)||!Number.isFinite(u.bottom)||u.bottom<u.top)throw Error('invalid geometry');return {top:Math.max(0,u.top),bottom:Math.max(0,u.bottom)};}).sort((a,b)=>a.top-b.top||a.bottom-b.bottom);
+  // Text runs sharing vertical space must not become separate break points.
+  const merged:LayoutUnit[]=[];
+  for(const u of sorted){const last=merged.at(-1);if(last&&u.top<last.bottom-0.5)last.bottom=Math.max(last.bottom,u.bottom);else merged.push(u);}
+  const pages:LogicalPage[]=[];let start=0,bottom=0,used=false,overflow=false;
+  for(const u of merged){
+    if(used&&u.top>start+0.5&&(overflow||u.bottom-start>height+0.5)){
+      pages.push({start,end:u.top,overflow});if(pages.length>=SAMPLE_LAYOUT_LIMITS.pages)return {pages,complete:false};
+      start=u.top;bottom=start;used=false;overflow=false;
+    }
+    // Leading blank space can be part of the first logical page. Report a
+    // genuinely oversized unit rather than generating empty pages.
+    used=true;bottom=Math.max(bottom,u.bottom);overflow=bottom-start>height+0.5;
+  }
+  pages.push({start,end:complete?Infinity:Math.max(start,bottom),overflow});return {pages,complete};
+}
+export function measureSampleLayout(host:HTMLElement,body:readonly TextBlock[],nodes:ReadonlyMap<string,HTMLElement>,marginTop:number,height:number){
+  const origin=host.getBoundingClientRect().top+marginTop,units:LayoutUnit[]=[];let complete=true;
+  if(!Number.isFinite(origin))throw Error('invalid origin');
+  const push=(r:{top:number;bottom:number})=>{if(!Number.isFinite(r.top)||!Number.isFinite(r.bottom)||r.bottom<r.top)throw Error('invalid geometry');if(units.length>=SAMPLE_LAYOUT_LIMITS.units){complete=false;return false;}units.push({top:r.top-origin,bottom:r.bottom-origin});return true;};
+  for(let i=0;i<body.length&&complete;i++){
+    const b=body[i],node=nodes.get(b.id);if(!node||!host.contains(node))throw Error('missing layout block');
+    if(b.kind==='cell'){
+      const row=node.parentElement;if(!row||row.localName!=='tr'||!host.contains(row))throw Error('missing table row');
+      if(!push(row.getBoundingClientRect()))break;i+=b.cell!.cols-1;continue;
+    }
+    const box=node.getBoundingClientRect(),walker=host.ownerDocument.createTreeWalker(node,NodeFilter.SHOW_TEXT),range=host.ownerDocument.createRange();
+    const first=units.length;let n:Node|null;
+    while(complete&&(n=walker.nextNode())){range.selectNodeContents(n);for(const r of Array.from(range.getClientRects())){if(r.height>0&&!push(r))break;}}
+    if(!complete)break;
+    if(units.length===first){if(!push(box))break;}else{
+      // Include the actual block's top and bottom, even for whitespace or
+      // paragraphs with unusually large line spacing.
+      let top=first,bottom=first;for(let j=first+1;j<units.length;j++){if(units[j].top<units[top].top)top=j;if(units[j].bottom>units[bottom].bottom)bottom=j;}
+      units[top].top=Math.min(units[top].top,box.top-origin);units[bottom].bottom=Math.max(units[bottom].bottom,box.bottom-origin);
+    }
+  }
+  return logicalPages(units,height,complete);
+}
+export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChannel,options:{plainTextPaste?:boolean;multiParagraphEdit?:boolean;imeComposition?:boolean;advancedTables?:boolean;samplePagination?:boolean}={}){
   const session=await openProtectedType(channel);let store=session.store;
   const title=make('input');title.setAttribute('aria-label','Document title');title.maxLength=256;
   const bar=make('header'),status=make('output'),pages=make('output');
@@ -144,14 +191,28 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   furniturePanel.append(make('h2','Header and footer preview'),make('p','Repeated furniture for the selected logical page. Continuous view, not print layout.'),previewPage,previewCount,make('h3','Header'),previewHeader,make('h3','Footer'),previewFooter,previewNumber);
   furniturePanel.hidden=true;
   let measuredPages=1,measurementComplete=true;
+  let layout:ReturnType<typeof logicalPages>|null=null;
+  const pageBack=make('button','Previous page'),pageNext=make('button','Next page'),pageGo=make('button','Go to page'),layoutStatus=make('small');
+  for(const b of [pageBack,pageNext,pageGo])b.type='button';
+  layoutStatus.setAttribute('aria-live','polite');
+  if(options.samplePagination){furniturePanel.append(pageBack,pageNext,pageGo,layoutStatus);pageBack.onclick=()=>navigatePage(Number(previewPage.value)-1);pageNext.onclick=()=>navigatePage(Number(previewPage.value)+1);pageGo.onclick=()=>navigatePage(Number(previewPage.value));}
+  function navigatePage(n:number){
+    if(closed||!layout||!Number.isInteger(n)||n<1||n>layout.pages.length)return;
+    previewPage.value=String(n);updateFurniturePreview();
+    const y=layout.pages[n-1].start+store.doc.page.marginTop;
+    // The scroll container owns the continuous paper. Do not change the
+    // model selection or focus an editable block on navigation.
+    main.scrollTop=Math.max(0,main.scrollTop+paper.getBoundingClientRect().top-main.getBoundingClientRect().top+y);
+  }
   function updateFurniturePreview(){
     const p=store.doc.page;const n=Math.max(1,Math.min(measuredPages,Math.trunc(previewPage.valueAsNumber)||1));
     previewPage.max=String(measuredPages);previewPage.value=String(n);previewCount.textContent=' of '+measuredPages+(measurementComplete?'':'+');
     const f=pageFurniture(p,n,measuredPages,measurementComplete);
     previewHeader.textContent=f.header||'(none)';previewFooter.textContent=f.footer||'(none)';previewNumber.textContent=f.number;
-    furniturePanel.hidden=!p.header&&!p.footer&&(!p.numbering||p.numbering==='none');
+    furniturePanel.hidden=!options.samplePagination&&!p.header&&!p.footer&&(!p.numbering||p.numbering==='none');
+    if(options.samplePagination){pageBack.disabled=!layout||n<=1;pageNext.disabled=!layout||n>=measuredPages;pageGo.disabled=!layout;previewPage.disabled=!layout;layoutStatus.textContent=!layout?'Measuring layout…':(layout.pages[n-1]?.overflow?'Oversized content: page height exceeded. ':'')+(measurementComplete?'Logical page guides, not print layout.':'Partial measurement: layout limit reached.');}
   }
-  previewPage.onchange=updateFurniturePreview;
+  previewPage.onchange=()=>{if(options.samplePagination){const n=Math.max(1,Math.min(measuredPages,Math.trunc(previewPage.valueAsNumber)||1));navigatePage(n);}else updateFurniturePreview();};
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
@@ -513,6 +574,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   replacement.oninput=refreshReviewControls;
   sidebar.append(make('h2','Comments'),reviewRefresh,capture,comment,submitComment,retryReview,reviewStatus,threadList,make('h2','Suggested changes'),captureProposal,replacement,submitProposal,proposalList);
   const main=make('div');main.style.cssText='display:flex;align-items:flex-start;gap:12px;overflow:auto;';main.append(shell,furniturePanel);
+  if(options.samplePagination){main.style.maxHeight='70vh';main.style.minHeight='0';furniturePanel.style.position='sticky';furniturePanel.style.top='0';}
   if(channel.listReview&&channel.review)main.append(sidebar);
   root.replaceChildren(bar,main);
   function canReview(){return !!channel.review&&!closed&&!reviewBusy&&!saving&&!cellRange&&!(options.imeComposition&&composing)&&!store.readOnly&&!store.dirty&&!session.reviewBlocked()&&session.status()==='saved';}
@@ -610,11 +672,16 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   }
   function schedule(){
     cancelAnimationFrame(raf);
+    if(options.samplePagination){layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=true;layoutStatus.textContent='Measuring layout…';}
     raf=requestAnimationFrame(()=>{if(closed)return;try{
-      const doc=store.doc,metrics=paginate(doc,paper);drawPages(doc,paper,overlay,metrics);
+      const doc=store.doc;
+      if(options.samplePagination){
+        const p=doc.page;layout=measureSampleLayout(paper,doc.body,nodes,p.marginTop,p.height-p.marginTop-p.marginBottom);
+        const metrics={pages:layout.pages.map((pg,i)=>({n:i+1,start:pg.start,end:pg.end,notes:[],reserved:0})),ms:0};drawPages(doc,paper,overlay,metrics);
+        measuredPages=layout.pages.length;measurementComplete=layout.complete;
+      }else{const metrics=paginate(doc,paper);drawPages(doc,paper,overlay,metrics);measuredPages=metrics.pages.length;measurementComplete=metrics.pages.at(-1)?.end===Infinity;}
       for(const line of overlay.querySelectorAll<HTMLElement>('.rule'))line.style.cssText+=';position:absolute;left:0;right:0;border-top:1px dashed #aaa;';
       for(const e of overlay.querySelectorAll<HTMLElement>('.tick,.num'))e.style.position='absolute';
-      measuredPages=metrics.pages.length;measurementComplete=metrics.pages.at(-1)?.end===Infinity;
       updateFurniturePreview();
       const p=doc.page,first=pageFurniture(p,1,measuredPages,measurementComplete),last=pageFurniture(p,measuredPages,measuredPages,measurementComplete);
       const marginText=(value:string,edge:'top'|'bottom',margin:number)=>{
@@ -623,9 +690,9 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
         const label=make('span',value);label.style.cssText='white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;';e.replaceChildren(label);overlay.append(e);
       };
       marginText(first.header,'top',p.marginTop);
-      marginText([last.footer,last.number].filter(Boolean).join(' · '),'bottom',p.marginBottom);
+      if(measurementComplete)marginText([last.footer,last.number].filter(Boolean).join(' · '),'bottom',p.marginBottom);
       pages.textContent=measuredPages+(measurementComplete?'':' +')+' pages'+(measurementComplete?'':' (layout limit)');
-    }catch{overlay.replaceChildren();furniturePanel.hidden=true;pages.textContent='Pagination unavailable';}});
+    }catch{overlay.replaceChildren();layout=null;pageBack.disabled=pageNext.disabled=pageGo.disabled=previewPage.disabled=true;layoutStatus.textContent='Pagination unavailable';furniturePanel.hidden=!options.samplePagination;pages.textContent='Pagination unavailable';}});
   }
   const observer=new ResizeObserver(schedule);observer.observe(paper);
   function refresh(){
