@@ -53,6 +53,9 @@ if [[ -x slides/node_modules/.bin/tsc && -d slides/node_modules/vite ]]; then
 else
   record receipt-validation 'NOT RUN'; record fixture-bootstrap 'NOT RUN'; record model-slides 'NOT RUN'; record model-canvas 'NOT RUN'; record page-breaks 'NOT RUN'; record text-profile 'NOT RUN'; record model-store 'NOT RUN'; record model-type 'NOT RUN'; record review-controller 'NOT RUN'; record transport-build 'NOT RUN'; record combined-ui-fixture 'NOT RUN'; record document-graph 'NOT RUN'; record graphical-build 'NOT RUN'
 fi
+if passed combined-ui-fixture; then
+  run browser-combined-workspace 180 env BENTO_COMBINED_HTML="$evidence/combined-ui.html" BENTO_COMBINED_EVIDENCE="$evidence" python3 protected-workspace/test-fixtures/chromium/browser-combined-workspace.py
+else record browser-combined-workspace 'NOT RUN'; fi
 run classical-boundary 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v classical_boundary_test.go'
 run pq-wrap-shape 120 bash -c 'cd protected-workspace/opentdfbridge && go test -v pq_wrap_shape.go pq_wrap_shape_test.go'
 run native-build 300 bash -c 'cd protected-workspace/opentdfbridge && go test -c -o "$1" chromium_messaging.go chromium_roles_fixture_test.go graphical_bridge.go published_host.go published_host_test.go workspace_creation.go revision_persistence.go document_review.go text_profile.go host_catalog.go inventory.go inventory_snapshot.go scoped_channel.go stream_channel.go stream_transfer.go' _ "$evidence/native-roles"
@@ -80,7 +83,7 @@ else record headless-build 'NOT RUN'; record headless-isolation 'NOT RUN'; fi
 # A successful synthetic run still does not qualify real KAS, PQ-only
 # cryptography, installed GUI confinement, or an image/release.
 record live-KAS 'NOT RUN'; record PQ-only 'NOT RUN'; record production-display 'NOT RUN'; record preview-admission 'NOT RUN'
-for gate in receipt-validation fixture-bootstrap model-slides model-canvas page-breaks text-profile model-store model-type review-controller native-documents transport-build node-native-transport browser-transport combined-ui-fixture document-graph graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
+for gate in receipt-validation fixture-bootstrap model-slides model-canvas page-breaks text-profile model-store model-type review-controller native-documents transport-build node-native-transport browser-transport combined-ui-fixture browser-combined-workspace document-graph graphical-build classical-boundary pq-wrap-shape native-build inspector-build native-roles browser-roles headless-build headless-isolation; do
   passed "$gate" || fail "synthetic component gates incomplete; see $summary"
 done
 printf 'Synthetic component gates PASS; NOT a release or preview admission.\n'
