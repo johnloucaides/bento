@@ -7,6 +7,8 @@ import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/prot
 import {mountProtectedEditor,type EditorLabels,type SlideAction} from '../../slides/src/protected-editor.ts';
 import {mountProtectedCanvas,plainText,type CanvasElement,type CanvasDoc,type CanvasLabels} from '../../slides/src/protected-canvas.ts';
 
+import {samplePNGSize,SAMPLE_IMAGES_PER_SLIDE} from '../../slides/src/protected-canvas-media.ts';
+
 type Format='bento/type'|'bento/slides';
 type SampleDeck=CanvasDoc&{format:'bento/slides';docId:string;title:string;readonly?:boolean;slides:{id:string;notes:string;background:string;elements:CanvasElement[]}[]};
 const fresh=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -25,12 +27,14 @@ export function decodeSampleDeck(json:string):SampleDeck {
  const unique=(id:unknown)=>{if(!identifier(id)||seen.has(id))return false;seen.add(id);return true;};
  for(const s of d.slides){
   if(!object(s)||!keys(s,['id','notes','background','elements'])||!unique(s.id)||!text(s.notes,100000)||!hex(s.background)||!Array.isArray(s.elements)||s.elements.length>100)throw Error('unsupported sample slide');
+  let images=0;
   for(const e of s.elements){
    if(!object(e)||!unique(e.id)||!geom(e.x)||!geom(e.y)||!geom(e.w)||!geom(e.h)||e.w<=0||e.h<=0)throw Error('invalid sample geometry');
    const base=['id','type','x','y','w','h','rotation'];
    if(Object.hasOwn(e,'rotation')&&(!geom(e.rotation)||Math.abs(e.rotation)>360))throw Error('invalid sample rotation');
    if(e.type==='text'){if(!keys(e,[...base,'html','fontSize','color'])||plainText(e.html)===null||!geom(e.fontSize)||e.fontSize<8||e.fontSize>96||!hex(e.color))throw Error('unsupported sample text');}
    else if(e.type==='shape'){if(!keys(e,[...base,'shape','fill'])||e.shape!=='rect'||!hex(e.fill))throw Error('unsupported sample shape');}
+   else if(e.type==='image'){if(++images>SAMPLE_IMAGES_PER_SLIDE||!keys(e,[...base,'src','fit'])||e.fit!=='contain'||!samplePNGSize(e.src))throw Error('unsupported sample image');}
    else throw Error('unsupported sample element');
   }
  }
@@ -166,7 +170,7 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
    if(format==='bento/type'){await mountProtectedFlow(root,channel);arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
-    const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape,objectId:fresh}),changeSampleSlides);
+    const editor=mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape,objectId:fresh,localPNG:true}),changeSampleSlides);
     arrangePresentation(root,()=>session.store.doc,editor.slides);
    }
   }catch{await channel?.close();message='Editor could not open.';root.replaceChildren();}
