@@ -1,4 +1,6 @@
 // Synthetic sample library, NOT a native host or security boundary. Explicit plaintext HTML snapshots only.
+import {decorateTool} from './office-icons.ts';
+import {arrangeDocument,arrangePresentation} from './office-shell.ts';
 import {blankText,decodeText} from '../../type/src/protected-type.ts';
 import {mountProtectedFlow} from '../../type/src/protected-flow.ts';
 import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
@@ -118,13 +120,13 @@ export class SampleSlideStore {
 }
 export const openSampleSlides=(channel:WorkspaceChannel)=>openProtectedDocument(channel,decodeSampleDeck,d=>new SampleSlideStore(d),fresh,d=>{const json=JSON.stringify(d);decodeSampleDeck(json);return json;});
 const labels:EditorLabels={title:'Presentation title',notes:'Speaker notes',slide:'Slide',save:'Save revision',close:'Close',previous:'Previous slide',next:'Next slide',readOnly:'Read only',saving:'Saving',states:{saved:'Saved',dirty:'Unsaved',retry:'Retry required',conflict:'Conflict',denied:'Denied',closed:'Closed'}};
-const canvas:CanvasLabels={heading:'Slide canvas',approximate:'Restricted sample canvas',unsupported:'Unsupported',select:'Object',apply:'Apply geometry',text:'Text',geometry:['X','Y','Width','Height'],addText:'Add text',addShape:'Add shape',resize:'Resize'};
+const canvas:CanvasLabels={heading:'Slide canvas',approximate:'Restricted sample canvas',unsupported:'Unsupported',select:'Object',apply:'Apply geometry',applyText:'Apply text',text:'Text',geometry:['X','Y','Width','Height'],addText:'Add text',addShape:'Add shape',resize:'Resize'};
 export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,status:HTMLElement,snapshot?:string,saveHTML?:(snapshot:string)=>void){
  const lib=new SampleLibrary(snapshot);if(snapshot===undefined){lib.create('bento/type');lib.create('bento/slides');}
  let launching=false,message='';
  let lastExport=lib.generation;
  const el=<K extends keyof HTMLElementTagNameMap>(tag:K,value='')=>{const n=document.createElement(tag);n.textContent=value;return n;};
- const button=(name:string,fn:()=>void,disabled=false)=>{const b=el('button',name);b.type='button';b.disabled=disabled;b.onclick=fn;return b;};
+ const button=(name:string,fn:()=>void,disabled=false)=>{const b=el('button',name);b.type='button';b.disabled=disabled;b.onclick=fn;decorateTool(b);return b;};
  function render(){
   const disabled=lib.busy||launching;
   const list=el('ul');
@@ -134,7 +136,10 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
   function create(format:Format){try{lib.create(format);message='';}catch{message='Could not create sample: workspace item limit or invalid state.';}render();}
   function save(){try{const data=lib.exportSnapshot();if(!saveHTML)throw Error('export unavailable');saveHTML(data);lastExport=lib.generation;message='Download requested. Open the downloaded HTML to recover this snapshot.';}catch{message='Workspace export refused: close the editor or reduce the snapshot size.';}render();}
   const atLimit=lib.list().length>=SAMPLE_LIMITS.items;
-  libraryRoot.replaceChildren(el('h2','Workspace library'),button('New document',()=>create('bento/type'),disabled||atLimit),button('New presentation',()=>create('bento/slides'),disabled||atLimit),...(saveHTML?[button('Save workspace HTML',save,disabled)]:[]),list);
+  const tools=el('div');tools.className='library-tools';tools.append(button('New document',()=>create('bento/type'),disabled||atLimit),button('New presentation',()=>create('bento/slides'),disabled||atLimit),...(saveHTML?[button('Save workspace HTML',save,disabled)]:[]));
+  libraryRoot.replaceChildren(el('h2','Workspace library'),tools,list);
+  libraryRoot.hidden=disabled;root.hidden=!disabled;document.body.classList.toggle('editing',disabled);
+  if(!disabled)root.className='';
   const changed=lib.generation!==lastExport;
   status.textContent=lib.busy?'Editor open · save revision and close before saving workspace HTML':launching?'Opening sample…':message||(changed?'Library changed · save workspace HTML to keep your changes':'Library ready · export HTML to retain saved content');
  }
@@ -142,12 +147,13 @@ export function mountCombinedDemo(libraryRoot:HTMLElement,root:HTMLElement,statu
   if(lib.busy||launching)return;message='';launching=true;render();let channel:WorkspaceChannel|undefined;
   try{
    channel=lib.channel(id,mode,render);
-   if(format==='bento/type')await mountProtectedFlow(root,channel);
+   if(format==='bento/type'){await mountProtectedFlow(root,channel);arrangeDocument(root);}
    else{
     const session=await openSampleSlides(channel);
     mountProtectedEditor(root,session,labels,2500,(target,ctx)=>mountProtectedCanvas(target,ctx,canvas,{text:()=>newText(),shape:newShape}));
+    arrangePresentation(root,()=>session.store.doc);
    }
-  }catch{await channel?.close();root.textContent='Sample editor could not open.';}
+  }catch{await channel?.close();message='Editor could not open.';root.replaceChildren();}
   finally{launching=false;render();}
  }
  render();return lib;
