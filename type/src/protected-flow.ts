@@ -279,6 +279,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
       control.style.background=on?'#b8d5ea':'';
     }
     formatHelp.textContent=multiple?('Formatting '+selected.length+' selected blocks/cells. Cross-block text replacement is unavailable.'):valid?(p!.from===p!.to?'Caret formatting applies to newly typed text.':'Formatting applies to the selected text.'):'Place the caret or select text across paragraphs or cells.';
+    bar.dispatchEvent(new Event('forge-format-state'));
   }
   function toggleFormatting(kind:SafeMark){
     captureToolbar();if(multi){applyMulti({kind:'mark',mark:kind});return;}const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
