@@ -45,9 +45,10 @@ def run(source, out):
             page.goto(source.as_uri(), timeout=10000)
             library = page.locator("#library")
             editor = page.locator("#editor")
-            export = library.get_by_role("button", name="Save workspace HTML", exact=True)
+            export = library.get_by_role("button", name="Save workspace HTML", exact=True, include_hidden=True)
             expect(library.locator("li")).to_have_count(2)
             library.locator("li").filter(has_text="Untitled document").get_by_role("button", name="Edit", exact=True).click()
+            expect(library).to_be_hidden()
             expect(export).to_be_disabled()
             title = "Round-trip <policy> & notes"
             editor.get_by_label("Document title", exact=True).fill(title)
@@ -61,6 +62,7 @@ def run(source, out):
             editor.get_by_role("button", name="Select all document text", exact=True).click()
             editor.get_by_role("button", name="Bold", exact=True).click()
             expect(para.locator("strong")).to_have_text("alpha beta")
+            editor.locator("summary").filter(has_text="Insert / table").click()
             editor.get_by_role("button", name="Insert table", exact=True).click()
             expect(body.locator("td,th")).to_have_count(9)
             editor.get_by_role("button", name="Save revision", exact=True).click()
@@ -68,6 +70,7 @@ def run(source, out):
             editor.get_by_role("button", name="Close", exact=True).click()
             expect(export).to_be_enabled()
             library.locator("li").filter(has_text="Untitled presentation").get_by_role("button", name="Edit", exact=True).click()
+            expect(library).to_be_hidden()
             expect(export).to_be_disabled()
             editor.get_by_label("Presentation title", exact=True).fill("Round-trip slides")
             # Exercise native pointer selection and input, not just model changes.
