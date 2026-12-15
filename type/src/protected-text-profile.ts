@@ -33,7 +33,26 @@ export type TextDoc = {
   body: TextBlock[]; footnotes: Record<string, never>; revisions: never[];
   signatures: Record<string, never>; readonly?: boolean;
 };
-const page = { width: 816, height: 1056, marginX: 104, marginTop: 104, marginBottom: 104 };
+// CSS pixels at 96 dpi; A4 is rounded to integer pixels. The legacy
+// Letter page remains the default, including its 104px margins.
+export const PAPER_SIZES = {letter:[816,1056],a4:[794,1123],legal:[816,1344]} as const;
+export type PaperSize=keyof typeof PAPER_SIZES;
+export const PAGE_MARGINS=[24,48,72,96,104,120,144] as const;
+export type PageMargin=typeof PAGE_MARGINS[number];
+export type PageLayout=TextDoc['page'];
+export const DEFAULT_PAGE:Readonly<PageLayout>=Object.freeze({width:816,height:1056,marginX:104,marginTop:104,marginBottom:104});
+export function paperSize(p:PageLayout):PaperSize|undefined{
+  return (Object.keys(PAPER_SIZES) as PaperSize[]).find(k=>{const [w,h]=PAPER_SIZES[k];return p.width===w&&p.height===h||p.width===h&&p.height===w;});
+}
+export function setPaperSize(p:PageLayout,size:PaperSize,landscape:boolean):PageLayout{
+  if(!Object.hasOwn(PAPER_SIZES,size))throw Error('unsupported paper size');
+  const [w,h]=PAPER_SIZES[size];return {...p,width:landscape?h:w,height:landscape?w:h};
+}
+function validPage(p:unknown):p is PageLayout{
+  if(!object(p)||!keys(p,Object.keys(DEFAULT_PAGE)))return false;
+  const v=p as unknown as PageLayout;
+  return paperSize(v)!==undefined&&[v.marginX,v.marginTop,v.marginBottom].every(n=>PAGE_MARGINS.includes(n as PageMargin));
+}
 export const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const keys = (x: Record<string, unknown>, allowed: string[]) => Object.keys(x).every(k => allowed.includes(k));
@@ -60,8 +79,7 @@ export function decodeText(json: string): TextDoc {
   if (!object(d) || !keys(d, ['format','version','docId','title','page','body','footnotes','revisions','signatures','readonly']) ||
       d.format !== 'bento/type' || d.version !== 1 || !validID(d.docId) || !validText(d.title, 256) ||
       (d.readonly !== undefined && typeof d.readonly !== 'boolean') ||
-      !object(d.page) || !keys(d.page, Object.keys(page)) ||
-      !Object.entries(page).every(([k,v]) => (d.page as Record<string, unknown>)[k] === v) ||
+      !validPage(d.page) ||
       !empty(d.footnotes) || !empty(d.signatures) || !Array.isArray(d.revisions) || d.revisions.length ||
       !Array.isArray(d.body) || !d.body.length || d.body.length > 1000) throw new Error('unsupported text document profile');
   const seen = new Set<string>();
@@ -114,6 +132,6 @@ export function decodeText(json: string): TextDoc {
   return doc;
 }
 export function blankText(docId: string): TextDoc {
-  return decodeText(JSON.stringify({format:'bento/type', version:1, docId, title:'Untitled', page,
+  return decodeText(JSON.stringify({format:'bento/type', version:1, docId, title:'Untitled', page:DEFAULT_PAGE,
     body:[{id:id(),kind:'para',text:''}],footnotes:{},revisions:[],signatures:{}}));
 }
