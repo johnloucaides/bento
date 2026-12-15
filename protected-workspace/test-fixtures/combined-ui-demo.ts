@@ -132,11 +132,53 @@ export class SampleLibrary {
   };
  }
 }
+type HistoryDirection='undo'|'redo';
+type SlideCut={title:string;order:string[];changed:[string,string|null][]};
+type SlideHistory={before:SlideCut;after:SlideCut;units:number};
+export const SAMPLE_HISTORY_LIMITS={entries:64,units:4_000_000} as const;
+// Retain only changed slide JSON and order/title metadata, not whole decks.
+// Existing whole-deck transaction validation remains; per-object history is future work.
+function historyDelta(before:SampleDeck,after:SampleDeck):SlideHistory|null{
+ const a=new Map(before.slides.map(s=>[s.id,JSON.stringify(s)])),b=new Map(after.slides.map(s=>[s.id,JSON.stringify(s)]));
+ const left:SlideCut={title:before.title,order:[...a.keys()],changed:[]},right:SlideCut={title:after.title,order:[...b.keys()],changed:[]};
+ for(const id of new Set([...a.keys(),...b.keys()])){const x=a.get(id)??null,y=b.get(id)??null;if(x!==y){left.changed.push([id,x]);right.changed.push([id,y]);}}
+ if(!left.changed.length&&left.title===right.title&&left.order.join()===right.order.join())return null;
+ return {before:left,after:right,units:JSON.stringify([left,right]).length};
+}
 export class SampleSlideStore {
  revision=0;dirty=false;readOnly=false;
+ #undo:SlideHistory[]=[];#redo:SlideHistory[]=[];
  constructor(public doc:SampleDeck){}
  setDirty(dirty:boolean){this.dirty=dirty;}
- commit(change:()=>void){if(this.readOnly)return;const before=JSON.stringify(this.doc);try{change();decodeSampleDeck(JSON.stringify(this.doc));}catch(e){this.doc=decodeSampleDeck(before);throw e;}this.revision++;this.dirty=true;}
+ clearHistory(){this.#undo=[];this.#redo=[];}
+ historyStats(){return {undo:this.#undo.length,redo:this.#redo.length,units:[...this.#undo,...this.#redo].reduce((n,e)=>n+e.units,0)};}
+ canHistory(direction:HistoryDirection){return !this.readOnly&&(direction==='undo'?this.#undo:this.#redo).length>0;}
+ commit(change:()=>void){
+  if(this.readOnly)return;const before=JSON.stringify(this.doc);
+  try{
+   change();const after=JSON.stringify(this.doc),validated=decodeSampleDeck(after);
+   if(after===before)return;
+   const entry=historyDelta(decodeSampleDeck(before),validated);
+   if(!entry)throw Error('unsupported history mutation');
+   this.#redo=[];
+   if(entry.units>SAMPLE_HISTORY_LIMITS.units)this.clearHistory();
+   else{this.#undo.push(entry);while(this.#undo.length>SAMPLE_HISTORY_LIMITS.entries||this.historyStats().units>SAMPLE_HISTORY_LIMITS.units)this.#undo.shift();}
+  }catch(e){this.doc=decodeSampleDeck(before);throw e;}
+  this.revision++;this.dirty=true;
+ }
+ history(direction:HistoryDirection):boolean{
+  if(!this.canHistory(direction))return false;
+  const source=direction==='undo'?this.#undo:this.#redo,target=direction==='undo'?this.#redo:this.#undo,entry=source.at(-1)!;
+  const current=direction==='undo'?entry.after:entry.before,next=direction==='undo'?entry.before:entry.after;
+  try{
+   const byId=new Map(this.doc.slides.map(s=>[s.id,JSON.stringify(s)]));
+   if(this.doc.title!==current.title||[...byId.keys()].join()!==current.order.join()||current.changed.some(([id,json])=>(byId.get(id)??null)!==json))return false;
+   for(const [id,json] of next.changed){if(json===null)byId.delete(id);else byId.set(id,json);}
+   if(byId.size!==next.order.length||next.order.some(id=>!byId.has(id)))return false;
+   const candidate=decodeSampleDeck(JSON.stringify({...this.doc,title:next.title,slides:next.order.map(id=>JSON.parse(byId.get(id)!))}));
+   this.doc=candidate;source.pop();target.push(entry);this.revision++;this.dirty=true;return true;
+  }catch{return false;}
+ }
 }
 export const openSampleSlides=(channel:WorkspaceChannel)=>openProtectedDocument(channel,decodeSampleDeck,d=>new SampleSlideStore(d),fresh,d=>{const json=JSON.stringify(d);decodeSampleDeck(json);return json;});
 const labels:EditorLabels={title:'Presentation title',notes:'Speaker notes',slide:'Slide',save:'Save revision',close:'Close',previous:'Previous slide',next:'Next slide',readOnly:'Read only',saving:'Saving',states:{saved:'Saved',dirty:'Unsaved',retry:'Retry required',conflict:'Conflict',denied:'Denied',closed:'Closed'}};
