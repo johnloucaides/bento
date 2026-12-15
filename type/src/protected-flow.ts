@@ -3,9 +3,9 @@
 import { decodeReviewSnapshot, decodeChangeProposals, type Thread, type ChangeProposal } from './protected-review-channel.ts';
 import type { WorkspaceChannel, ReviewIntent } from '../../slides/src/protected-document.ts';
 import { paginate, drawPages } from './paginate.ts';
-import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
+import { openProtectedType, formatBlock, caretMarks, rangeHasMark, insertWithTypingMarks, caretTextStyles, rangeTextStyle, setTextStyle, clearInlineFormat, splitProtectedBlock, joinProtectedBlocks, replaceProtectedRange, tableRun, insertProtectedTable, appendProtectedTableRow, appendProtectedTableColumn, deleteProtectedTableRow, deleteProtectedTableColumn, deleteProtectedTable, TABLE_LIMITS, type TextBlock } from './protected-type.ts';
 
-import {textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
+import {textBoundary, ALIGNMENTS, LINE_HEIGHTS, PARAGRAPH_SPACING, TEXT_STYLE_CHOICES, TEXT_STYLE_KINDS, type TextStyleKind, type TextStyleValue, type TextStyleValues, type ParagraphFormat, type SafeMark} from './protected-text-profile.ts';
 
 const tags = {para:'p',h1:'h1',h2:'h2',h3:'h3',quote:'blockquote',ul:'li',ol:'li'} as const;
 const marks = {b:'strong',i:'em',u:'u',s:'s',code:'code'} as const;
@@ -15,7 +15,8 @@ const freshID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toS
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,text='')=>{const e=document.createElement(tag);e.textContent=text;return e;};
 function paint(node:HTMLElement,b:TextBlock){
   const ranges=b.marks??[];
-  const cuts=[...new Set([0,b.text.length,...ranges.flatMap(m=>[m.from,m.to])])].sort((a,z)=>a-z);
+  const styles=b.textStyles??[];
+  const cuts=[...new Set([0,b.text.length,...ranges.flatMap(m=>[m.from,m.to]),...styles.flatMap(m=>[m.from,m.to])])].sort((a,z)=>a-z);
   const out=document.createDocumentFragment();
   for(let i=0;i<cuts.length-1;i++){
     let n:Node=document.createTextNode(b.text.slice(cuts[i],cuts[i+1]));
@@ -23,6 +24,13 @@ function paint(node:HTMLElement,b:TextBlock){
       if(!ranges.some(m=>m.t===kind&&m.from<=cuts[i]&&m.to>=cuts[i+1]))continue;
       const e=make(marks[kind]);e.style.cssText=({b:'font-weight:700',i:'font-style:italic',u:'text-decoration:underline',s:'text-decoration:line-through',code:'font-family:monospace;background:#eef1f4'})[kind];e.append(n);n=e;
     }
+    const selected=styles.filter(r=>r.from<=cuts[i]&&r.to>=cuts[i+1]);
+    if(selected.length){const e=make('span');for(const r of selected){
+      if(r.kind==='family')e.style.fontFamily=String(r.value);
+      if(r.kind==='size')e.style.fontSize=r.value+'pt';
+      if(r.kind==='color')e.style.color=String(r.value);
+      if(r.kind==='highlight')e.style.backgroundColor=String(r.value);
+    }e.append(n);n=e;}
     out.append(n);
   }
   if(!b.text)out.append(make('br'));
@@ -43,7 +51,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const nodes=new Map<string,HTMLElement>();
   let closed=false,saving=false,raf=0,active:Position|null=null;
   let composing=false;
-  let typing:{id:string;at:number;enabled:SafeMark[]}|null=null;
+  let typing:{id:string;at:number;enabled:SafeMark[];values:TextStyleValues}|null=null;
+  const inlineControls=new Map<TextStyleKind,HTMLSelectElement>();
   const formatButtons=new Map<SafeMark,HTMLButtonElement>();
   const formatHelp=make('small','Select text to format, or place the caret and toggle a style before typing.');
   formatHelp.setAttribute('aria-live','polite');
@@ -143,6 +152,12 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   function updateFormatting(){
     const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
     const valid=!!p&&!!b&&textBoundary(b.text,p.from)&&textBoundary(b.text,p.to)&&p.from<=p.to;
+    for(const [kind,field] of inlineControls){
+      field.disabled=locked()||!valid;
+      const value=valid&&p&&b?(p.from===p.to&&typing?.id===p.id&&typing.at===p.from?typing.values[kind]:rangeTextStyle(b,p.from,p.to,kind)):undefined;
+      if(document.activeElement!==field)field.value=value===undefined?'':String(value);
+    }
+    clearFormat.disabled=locked()||!valid;
     for(const [key,field] of paragraphControls){
       field.disabled=locked()||!valid||(b?.kind==='cell'&&(key==='sb'||key==='sa'));
       if(document.activeElement!==field)field.value=b?.[key]===undefined?'':String(b[key]);
@@ -163,7 +178,8 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     if(p.from===p.to){
       const enabled=typing?.id===p.id&&typing.at===p.from?[...typing.enabled]:caretMarks(b,p.from);
       const next=enabled.includes(kind)?enabled.filter(t=>t!==kind):[...enabled,kind];
-      restore(p);typing={id:p.id,at:p.from,enabled:next};updateFormatting();return;
+      const values=typing?.id===p.id&&typing.at===p.from?typing.values:caretTextStyles(b,p.from);
+      restore(p);typing={id:p.id,at:p.from,enabled:next,values};updateFormatting();return;
     }
     typing=null;apply(()=>store.changeBlock(p.id,x=>formatBlock(x,p.from,p.to,kind)),p,p.id);
   }
@@ -171,6 +187,34 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     const control=button(label,()=>toggleFormatting(kind));control.onmousedown=e=>{captureToolbar();e.preventDefault();};
     control.setAttribute('aria-pressed','false');formatButtons.set(kind,control);
   }
+  function chooseStyle(kind:TextStyleKind,value:TextStyleValue|undefined){
+    const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);
+    if(locked()||!p||!b||!textBoundary(b.text,p.from)||!textBoundary(b.text,p.to))return;
+    store.breakRun();
+    if(p.from===p.to){
+      const prior=typing?.id===p.id&&typing.at===p.from?typing:null;
+      const values={...(prior?.values??caretTextStyles(b,p.from))};if(value===undefined)delete values[kind];else Object.assign(values,{[kind]:value});
+      const enabled=prior?.enabled??caretMarks(b,p.from);restore(p);typing={id:p.id,at:p.from,enabled,values};updateFormatting();return;
+    }
+    typing=null;apply(()=>store.changeBlock(p.id,x=>setTextStyle(x,p.from,p.to,kind,value)),p,p.id);
+  }
+  const styleLabels={family:'Font',size:'Size',color:'Text color',highlight:'Highlight'};
+  const colorLabels:Record<string,string>={'#181818':'Black','#444444':'Gray','#991b1b':'Red','#9a3412':'Orange','#166534':'Green','#1d4ed8':'Blue','#6b21a8':'Purple','#ffffff':'White','#fef08a':'Yellow','#bbf7d0':'Green','#bfdbfe':'Blue','#fecdd3':'Pink','#fed7aa':'Orange','#e9d5ff':'Purple','#e5e7eb':'Gray'};
+  for(const kind of TEXT_STYLE_KINDS){
+    const field=make('select'),label=styleLabels[kind];field.setAttribute('aria-label',label);field.title=label;
+    const def=make('option',label+': default');def.value='';field.append(def);
+    const mixed=make('option',label+': mixed');mixed.value='mixed';mixed.disabled=true;field.append(mixed);
+    for(const value of TEXT_STYLE_CHOICES[kind]){const option=make('option',label+': '+(kind==='size'?value+' pt':colorLabels[String(value)]??String(value)));option.value=String(value);field.append(option);}
+    field.addEventListener('pointerdown',captureToolbar);field.addEventListener('focus',captureToolbar);
+    field.onchange=()=>{const value=TEXT_STYLE_CHOICES[kind].find(v=>String(v)===field.value);if(field.value===''||value!==undefined)chooseStyle(kind,value);};
+    inlineControls.set(kind,field);bar.append(field);
+  }
+  const clearFormat=button('Clear text formatting',()=>{
+    captureToolbar();const p=active,b=p&&store.doc.body.find(x=>x.id===p.id);if(!p||!b||locked())return;store.breakRun();
+    if(p.from===p.to){restore(p);typing={id:p.id,at:p.from,enabled:[],values:{}};updateFormatting();}
+    else{typing=null;apply(()=>store.changeBlock(p.id,x=>clearInlineFormat(x,p.from,p.to)),p,p.id);}
+  });
+  clearFormat.onmousedown=e=>{captureToolbar();e.preventDefault();};
   styles.addEventListener('pointerdown',captureToolbar);
   styles.addEventListener('focus',captureToolbar);
   bar.append(formatHelp);
@@ -191,7 +235,7 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
   const captureProposal=make('button','Suggest change at selection'),submitProposal=make('button','Submit suggestion'),replacement=make('textarea'),proposalList=make('section');
   captureProposal.type=submitProposal.type='button';captureProposal.onmousedown=e=>e.preventDefault();
   replacement.maxLength=1024;replacement.rows=3;replacement.setAttribute('aria-label','Suggested replacement (empty means deletion)');
-  function eligibleProposal(p:Position|null){const b=p&&store.doc.body.find(x=>x.id===p.id);return !!b&&!b.marks?.length&&!!p&&p.from>=0&&p.to>=p.from&&p.to<=b.text.length;}
+  function eligibleProposal(p:Position|null){const b=p&&store.doc.body.find(x=>x.id===p.id);return !!b&&!b.marks?.length&&!b.textStyles?.length&&!!p&&p.from>=0&&p.to>=p.from&&p.to<=b.text.length;}
   captureProposal.onclick=()=>{if(!canReview()||!active||!eligibleProposal(active))return;proposalSelection={...active};proposalSelectionRevision=session.revision();replacement.value='';replacement.focus();refreshReviewControls();};
   submitProposal.onclick=()=>{const p=proposalSelection;if(!canReview()||!p||proposalSelectionRevision!==session.revision()||!eligibleProposal(p)||(p.from===p.to&&!replacement.value))return;void mutateReview({kind:'change.propose',blockId:p.id,from:p.from,to:p.to,text:replacement.value});};
   replacement.oninput=refreshReviewControls;
@@ -389,12 +433,12 @@ export async function mountProtectedFlow(root:HTMLElement,channel:WorkspaceChann
     }
     if(from===to&&!inserted)return;
     const at=from+inserted.length;
-    const explicit=typing&&typing.id===p.id&&typing.at===p.from&&p.from===p.to?typing.enabled:null;
+    const explicit=typing&&typing.id===p.id&&typing.at===p.from&&p.from===p.to?typing:null;
     // Keep the pending style through consecutive text insertions, but not
     // through deletions or cursor movement. Do not persist a zero-length mark.
     typing=null;
-    const ok=apply(()=>store.changeBlock(p.id,x=>explicit&&inserted?insertWithTypingMarks(x,from,to,inserted,explicit):replaceProtectedRange(x,from,to,inserted),'flow:'+p.id),{id:p.id,from:at,to:at},p.id);
-    if(ok&&explicit&&inserted){typing={id:p.id,at,enabled:explicit};updateFormatting();}
+    const ok=apply(()=>store.changeBlock(p.id,x=>explicit&&inserted?insertWithTypingMarks(x,from,to,inserted,explicit.enabled,explicit.values):replaceProtectedRange(x,from,to,inserted),'flow:'+p.id),{id:p.id,from:at,to:at},p.id);
+    if(ok&&explicit&&inserted){typing={...explicit,id:p.id,at};updateFormatting();}
   }
   function render(){
     active=null;typing=null;nodes.clear();title.value=store.doc.title;paper.replaceChildren();
