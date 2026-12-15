@@ -88,7 +88,7 @@ func textProfile(data []byte) (string, bool, error) {
  tables:=map[string]bool{};table:="";cols,count:=0,0;head:=false
  finish:=func()bool{return table==""||(count%cols==0&&count/cols<=50)}
 	for _,raw:=range blocks {
-		b,ok:=textObject(raw,"id","kind","text","marks","cell"); if !ok { return bad() }
+		b,ok:=textObject(raw,"id","kind","text","marks","cell","align","lh","sb","sa"); if !ok { return bad() }
 		bid,ok:=textString(b["id"],128); if !ok || !textID.MatchString(bid) || seen[bid] { return bad() };seen[bid]=true
 		k,ok:=textString(b["kind"],8); if !ok { return bad() }
 		switch k { case "para","h1","h2","h3","quote","ul","ol","cell": default:return bad() }
@@ -100,6 +100,13 @@ func textProfile(data []byte) (string, bool, error) {
    if tid!=table{if !finish()||tables[tid]{return bad()};tables[tid]=true;table=tid;cols=n;count=0;head=h}
    if n!=cols||h!=(head&&count<cols){return bad()};count++
   }else{if b["cell"]!=nil||!finish(){return bad()};table="";cols,count=0,0}
+  if raw:=b["align"];raw!=nil{a,ok:=textString(raw,8);if !ok{return bad()};switch a{case "left","center","right","justify":default:return bad()}}
+  for key,choices:=range map[string][]float64{"lh":{1,1.15,1.5,2},"sb":{0,6,12,18,24,36,48,72,96},"sa":{0,6,12,18,24,36,48,72,96}}{
+   if raw:=b[key];raw!=nil{
+    if k=="cell"&&key!="lh"{return bad()}
+    var n *float64;if json.Unmarshal(raw,&n)!=nil||n==nil{return bad()};found:=false;for _,v:=range choices{if *n==v{found=true;break}};if !found{return bad()}
+   }
+  }
   text,ok:=textString(b["text"],100_000); if !ok { return bad() }
 		if raw:=b["marks"];raw!=nil {
 			var marks []json.RawMessage
