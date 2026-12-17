@@ -49,6 +49,10 @@ company keeps its servers on. Bento takes the other path:
 | **Signed self-updates** | Releases are ECDSA-signed and offered in-app. Updating writes a *new* file — the old one stays as your rollback. No server ever touches your documents. |
 | **Everything else** | Speaker view, comments, layouts, hidden interactive states, hover reveals, motion paths, PDF export, page sizes, 8 UI languages — in a ~560 KB shell. |
 
+## Optional Linux in Bento build
+
+A separate [Linux in Bento build profile](linux-bento/README.md) imports the existing client-side Linux lab implementation for qualification against this fork. It is not part of the standard release; see the build instructions and limitations before distributing artifacts.
+
 ## Use it with AI
 
 Because the document is plain JSON living in one plaintext block near the top
