@@ -233,6 +233,34 @@ row('ids with SEP: a removal before a re-add of the same first part', () => {
   ok(deltaJ(got.inverse) === deltaJ(want.inverse) && got.kept === want.kept && got.skipped === want.skipped, 'the inverse, kept, skipped')
 })
 
+// Found in review: an own "__proto__" key (JSON.parse makes one) stays a
+// value in every undo, an array hole is null as JSON makes it, and a property
+// name with SEP that splits as `id` (or `elements`) renames what later places
+// of the same step still find, as find() did.
+row('applyBack: __proto__, holes, a place that renames', () => {
+  const run = (prevJ: string, nextJ: string) => {
+    const prev = JSON.parse(prevJ) as BentoDoc, next = JSON.parse(nextJ) as BentoDoc
+    const d = emptyDelta(); fold(d, indexDoc(prev), indexDoc(next))
+    const rd = ref.emptyDelta(); ref.fold(rd, ref.indexDoc(prev), ref.indexDoc(next))
+    const got = applyBack(next, d), want = ref.applyBack(JSON.parse(nextJ) as BentoDoc, rd)
+    return { got, want, same: JSON.stringify(got.doc) === JSON.stringify(want.doc) && deltaJ(got.inverse) === deltaJ(want.inverse) }
+  }
+  const base = (e2x: number, meta = '{"__proto__":{"admin":true},"k":1}') =>
+    `{"slides":[{"id":"s1","elements":[{"id":"e1","meta":${meta}},{"id":"e2","x":${e2x}}]}]}`
+  const p = run(base(5), base(99))
+  const meta = (p.got.doc.slides[0].elements[0] as unknown as { meta: Record<string, unknown> }).meta
+  ok(p.same && Object.keys(meta).includes('__proto__') && meta.admin === undefined, 'an own __proto__ stays an own value, and is not in the inverse')
+  const holes = newDoc() as unknown as { slides: unknown[] }
+  // eslint-disable-next-line no-sparse-arrays
+  holes.slides = [{ id: 's', elements: [{ id: 'e', list: [1, , 3] }] }]
+  const h = applyBack(holes as unknown as BentoDoc, emptyDelta())
+  ok(1 in ((h.doc.slides[0].elements[0] as unknown as { list: unknown[] }).list), 'a hole is copied as null')
+  const r1 = run(`{"slides":[{"id":"s1","elements":[{"id":"e","id\\u001fk":"z","x":1}]}]}`, `{"slides":[{"id":"s1","elements":[{"id":"e","id\\u001fk":"w","x":2}]}]}`)
+  ok(r1.same, `an element place that renames: ${JSON.stringify(r1.got.doc.slides)}`)
+  const r2 = run(`{"slides":[{"id":"s1","id\\u001fk":"z","bg":1,"elements":[{"id":"e","x":1}]}]}`, `{"slides":[{"id":"s1","id\\u001fk":"w","bg":2,"elements":[{"id":"e","x":2}]}]}`)
+  ok(r2.same, `a slide place that renames: ${JSON.stringify(r2.got.doc.slides)}`)
+})
+
 // -------------------------------------------------------------- the bounds
 
 row('one change re-indexes one unit', () => {

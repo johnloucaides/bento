@@ -403,10 +403,21 @@ function jsonCopy(v: unknown): unknown {
     if (typeof v === 'bigint') return JSON.stringify(v) // throws, as the round trip did
     return typeof v === 'string' || typeof v === 'boolean' ? v : undefined
   }
-  if (Array.isArray(v)) return v.map((x) => { const c = jsonCopy(x); return c === undefined ? null : c })
+  if (Array.isArray(v)) {
+    // a hole is null too, as JSON makes it (map would keep the hole)
+    const a = new Array<unknown>(v.length)
+    for (let i = 0; i < v.length; i++) { const c = jsonCopy(v[i]); a[i] = c === undefined ? null : c }
+    return a
+  }
   if (!plain(v) || typeof (v as Rec).toJSON === 'function') return JSON.parse(JSON.stringify(v)) as unknown
   const o: Rec = {}
-  for (const k of Object.keys(v)) { const c = jsonCopy((v as Rec)[k]); if (c !== undefined) o[k] = c }
+  for (const k of Object.keys(v)) {
+    const c = jsonCopy((v as Rec)[k])
+    if (c === undefined) continue
+    // an own "__proto__" (JSON.parse makes one) stays a value, never the prototype
+    if (k === '__proto__') Object.defineProperty(o, k, { value: c, enumerable: true, writable: true, configurable: true })
+    else o[k] = c
+  }
   return o
 }
 
@@ -494,9 +505,13 @@ export function applyBack(live: BentoDoc, d: Delta, finish?: (doc: BentoDoc) => 
     }
   }
   dropSlides()
-  const slides = new Map<string, SlideT>()
-  for (const s of doc.slides) if (!slides.has(s.id)) slides.set(s.id, s)
-  const slideOf = (id: string) => slides.get(id)
+  // lookups by id, as find() would answer; a value written to a place named
+  // `id` or `elements` (a name with SEP in it splits that way) drops them
+  let slides: Map<string, SlideT> | null = null
+  const slideOf = (id: string) => {
+    if (!slides) { slides = new Map(); for (const s of doc.slides) if (!slides.has(s.id)) slides.set(s.id, s) }
+    return slides.get(id)
+  }
   // 2. elements that come or go
   const elsOf = new Map<SlideT, Set<string>>()
   const goneEls = new Map<SlideT, Set<string>>()
@@ -526,12 +541,19 @@ export function applyBack(live: BentoDoc, d: Delta, finish?: (doc: BentoDoc) => 
     const p = parts(k)
     if (p[0] === 'D') { const r = doc as unknown as Rec; if (v === undefined) delete r[p[1]]; else r[p[1]] = dec(v); continue }
     if (p[0] === 'M') { const r = doc as unknown as Rec; const m = (isObj(r[p[1]]) ? r[p[1]] : (r[p[1]] = {})) as Rec; if (v === undefined) delete m[p[2]]; else m[p[2]] = dec(v); continue }
-    if (p[0] === 's') { const s = slideOf(p[1]) as unknown as Rec | undefined; if (!s) continue; if (v === undefined) delete s[p[2]]; else s[p[2]] = dec(v); continue }
+    if (p[0] === 's') {
+      const s = slideOf(p[1]) as unknown as Rec | undefined
+      if (!s) continue
+      if (v === undefined) delete s[p[2]]; else s[p[2]] = dec(v)
+      if (p[2] === 'id' || p[2] === 'elements') { slides = null; els.clear() }
+      continue
+    }
     if (p[0] === 'P') {
       const s = slideOf(p[1])
       const e = (s && elOf(s, p[2])) as unknown as Rec | undefined
       if (!e) continue
       if (v === undefined) delete e[p[3]]; else e[p[3]] = dec(v)
+      if (p[3] === 'id') els.delete(s!)
     }
   }
   // 4. orders: what the step moved goes back unless someone reordered since;
