@@ -560,6 +560,19 @@ runs:
           --outfile="$RUNNER_TEMP/test-slide-store.mjs"
         node "$RUNNER_TEMP/test-slide-store.mjs"
 
+    - name: Slides undo index against the reference
+      # The undo index is kept incrementally and applyBack copies without a
+      # JSON round trip (#87); on random decks and steps, with others'
+      # changes between, it must index, fold and undo exactly as the frozen
+      # upstream module (scripts/lib/undodelta-reference.ts) does. Then the
+      # bounds: one change re-indexes one unit, and the undo and redo stacks
+      # keep to their byte budget. Bundled for the store rig's reason.
+      shell: bento-step {0}
+      run: |
+        slides/node_modules/.bin/esbuild scripts/test-undodelta-incremental.ts --bundle --platform=node --format=esm \
+          --outfile="$RUNNER_TEMP/test-undodelta-incremental.mjs"
+        node "$RUNNER_TEMP/test-undodelta-incremental.mjs"
+
     - name: Slides share-copy rig
       # The view-only and editor copies (slides/src/share.ts) carry only the
       # kernel allowlist — no private key, a fresh invite, no sync on a reader —
