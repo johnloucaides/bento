@@ -117,8 +117,8 @@ deep dive: [docs/architecture.md](docs/architecture.md).
 
 ## Build from source
 
-Node 20+ and npm are all you need — the app is a single-page build with no
-backend to stand up.
+Use the Node.js version pinned in [`.nvmrc`](.nvmrc) and npm. The app is a
+single-page build with no backend to stand up.
 
 ```bash
 cd slides
@@ -127,8 +127,10 @@ npm run dev            # dev server (http://localhost:5173)
 npm run build:single   # → dist-single/Bento_Slides.bento.html (the product)
 ```
 
-`node scripts/test-sync.ts` runs the CRDT convergence rig. Releases are cut
-locally so the signing key never leaves the maintainer's machine — see
+From the repository root, `node scripts/test-sync.ts` runs the CRDT convergence
+rig. If you are still in `slides/`, use `node ../scripts/test-sync.ts` instead.
+Releases are cut locally so the signing key never leaves the maintainer's
+machine — see
 [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Where to read more
@@ -183,14 +185,14 @@ existing file through the signed update channel.
 jlbento is [johnloucaides/bento](https://github.com/johnloucaides/bento), a
 fork of upstream [nyblnet/bento](https://github.com/nyblnet/bento) modified by
 John Loucaides since December 2026. It last merged upstream `main` at
-`41b0fcd2` (2026-12-07). Its changes are large-deck performance and
+`2fffc69` (2026-12-14, slides 1.3.2). Its changes are large-deck performance and
 crash-recovery work, aimed at decks of about 1,500 slides and 141 MB:
 
-- **Undo and editing:** bento/slides undo/redo shares unchanged slide records
-  and embedded media instead of copying them per checkpoint, bounds the
-  history payload, and invalidates only changed thumbnails
-  (`slides/src/history.ts`, `slides/src/editor/thumbchanges.ts`; see
-  [docs/slides-undo-performance.md](docs/slides-undo-performance.md)).
+- **Undo and editing:** bento/slides uses upstream's per-value undo
+  (`slides/src/undodelta.ts`, slides 1.3.2), and invalidates only changed
+  thumbnails (`slides/src/editor/thumbchanges.ts`). jlbento's earlier
+  snapshot-sharing undo history was retired in favour of upstream's; see
+  [docs/slides-undo-performance.md](docs/slides-undo-performance.md).
 - **Saving:** bounded plaintext document body parts and streamed native and
   portable-HTML saves, so a save does not build the whole document as one
   string (`kernel/src/save-body-parts.ts`; see

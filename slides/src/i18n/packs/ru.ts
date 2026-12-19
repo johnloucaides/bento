@@ -1337,6 +1337,8 @@ export const strings: Catalog = {
   "Save without password": "Сохранить без пароля",
   "Save with password…": "Сохранить с паролем…",
   "Print or save as PDF…": "Печать или сохранение в PDF…",
+  "Print with click steps…": "Печать с шагами щелчка…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Каждый слайд на отдельной странице плюс страница для каждого шага щелчка — диалог печати браузера сохраняет PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Каждый слайд на отдельной странице — окно печати браузера сохраняет PDF.",
   "Document properties…": "Свойства документа…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Название, автор, компания, тема, событие и ключевые слова — {{author}} и прочие заполняются отсюда.",
@@ -1381,4 +1383,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Для всей презентации. Показывается в верхней панели редактора вместо bento/slides. Оставьте пустым, чтобы показывать только логотип.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Для всей презентации. Изображение в верхней панели редактора вместо знака bento/slides. Хранится в файле.",
   "Optional. Used instead of Logo when the editor is dark.": "Необязательно. Используется вместо логотипа, когда редактор тёмный.",
+  "Kept because someone else changed it": "Оставлено, потому что это изменил кто-то другой",
 }

@@ -1221,6 +1221,8 @@ export const zhHans: Catalog = {
   "Save without password": "不带密码保存",
   "Save with password…": "带密码保存…",
   "Print or save as PDF…": "打印或存为 PDF…",
+  "Print with click steps…": "按点击步骤打印…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "每张幻灯片一页，每个点击步骤再增加一页 — 浏览器的打印对话框可保存 PDF。",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "每张幻灯片单独一页 — 浏览器的打印对话框可保存 PDF。",
   "Document properties…": "文档属性…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "标题、作者、公司、主题、活动和关键词 — {{author}} 等由此填入。",
@@ -1316,4 +1318,5 @@ export const zhHans: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "整个演示文稿适用。在编辑器顶栏中代替 bento/slides 显示。留空则只显示标志。",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "整个演示文稿适用。在编辑器顶栏中代替 bento/slides 标志显示的图片，保存在文件中。",
   "Optional. Used instead of Logo when the editor is dark.": "可选。编辑器为深色时代替“标志”使用。",
+  "Kept because someone else changed it": "已保留，因为其他人更改了它",
 }

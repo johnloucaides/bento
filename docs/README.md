@@ -29,6 +29,6 @@ repository.
 
 | Document | What it covers |
 |---|---|
-| [slides-undo-performance.md](slides-undo-performance.md) | Large-deck undo/redo: sharing unchanged slides and embedded media across checkpoints. |
+| [slides-undo-performance.md](slides-undo-performance.md) | Large-deck editing measurements; its snapshot-undo phases are superseded by upstream's per-value undo (1.3.2). |
 | [save-body-parts.md](save-body-parts.md) | Bounded plaintext document body parts for streamed saves. |
 | [incremental-recovery.md](incremental-recovery.md) | The staged rollout of incremental crash recovery. |

@@ -1355,6 +1355,8 @@ export const strings: Catalog = {
   "Save without password": "پاس ورڈ کے بغیر محفوظ کریں",
   "Save with password…": "پاس ورڈ کے ساتھ محفوظ کریں…",
   "Print or save as PDF…": "پرنٹ کریں یا PDF کے طور پر محفوظ کریں…",
+  "Print with click steps…": "کلک مراحل کے ساتھ پرنٹ کریں…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "ہر سلائیڈ اپنے صفحے پر، اور ہر کلک مرحلے کے لیے ایک اضافی صفحہ — براؤزر کا پرنٹ ڈائیلاگ PDF محفوظ کرتا ہے۔",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "ہر سلائیڈ اپنے صفحے پر — براؤزر کا پرنٹ ڈائیلاگ PDF محفوظ کرتا ہے۔",
   "Document properties…": "دستاویز کی خصوصیات…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "عنوان، مصنف، کمپنی، موضوع، تقریب اور کلیدی الفاظ — {{author}} وغیرہ یہیں سے بھرتے ہیں۔",
@@ -1399,4 +1401,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "پورے ڈیک کے لیے۔ ایڈیٹر کی اوپری پٹی میں bento/slides کی جگہ دکھایا جاتا ہے۔ صرف لوگو دکھانے کے لیے خالی چھوڑ دیں۔",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "پورے ڈیک کے لیے۔ ایڈیٹر کی اوپری پٹی میں bento/slides کے نشان کی جگہ دکھائی جانے والی تصویر۔ یہ فائل میں محفوظ رہتی ہے۔",
   "Optional. Used instead of Logo when the editor is dark.": "اختیاری۔ ایڈیٹر گہرا ہونے پر لوگو کی جگہ استعمال ہوتا ہے۔",
+  "Kept because someone else changed it": "رکھا گیا، کیونکہ کسی اور نے اسے تبدیل کیا ہے",
 }

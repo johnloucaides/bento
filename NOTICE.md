@@ -23,7 +23,7 @@ upstream project and is not endorsed by the bento authors.
 ## What was modified, and when
 
 The changes were made from 2026-12-06 onward. jlbento last merged upstream
-`main` at `41b0fcd2` (2026-12-07). `git diff 41b0fcd2 HEAD` shows every
+`main` at `2fffc69` (2026-12-14). `git diff 2fffc69 HEAD` shows every
 change relative to upstream, and `git log --author=Loucaides` lists the
 commits. The changed areas are:
 
@@ -33,10 +33,10 @@ commits. The changed areas are:
   bounded document body parts for saving (`save-body-parts.ts`), and changes
   to `autosave.ts`, `docstore.ts`, `save.ts`, `sync/crdt.ts` and
   `sync/session.ts`.
-- **bento/slides** (`slides/src/`): undo history that shares unchanged slides
-  and media (`history.ts`), thumbnail invalidation (`editor/thumbchanges.ts`),
-  and changes to `autosave.ts`, `editor/editor.ts`, `render.ts`, `save.ts`
-  and `store.ts`.
+- **bento/slides** (`slides/src/`): thumbnail invalidation
+  (`editor/thumbchanges.ts`), and changes to `autosave.ts`, `editor/editor.ts`,
+  `render.ts` and `save.ts`. (jlbento's snapshot undo history, `history.ts`,
+  was retired for upstream's per-value undo when slides 1.3.2 was merged.)
 - **browser extension** (`home/webext/src/`): recovery storage, relay and
   save-as changes in `background.js`, `relay.js`, `saveas.js` and `store.js`.
 - **checks and tooling**: new benchmark and qualification rigs under
