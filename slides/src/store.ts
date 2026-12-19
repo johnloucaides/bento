@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bento authors
 import { inLinearFlow } from './model'
 import type { BentoDoc, Slide, SlideElement } from './model'
-import { applyBack, emptyDelta, fold, indexDoc, type Delta, type Index } from './undodelta'
+import { applyBack, emptyDelta, fold, HistoryBudget, indexDoc, type Delta, type Index } from './undodelta'
 
 export type StoreEvent =
   | 'doc'        // any document mutation
@@ -25,6 +25,10 @@ export type ViewSnapshot = {
 type HistoryEntry = Delta & { view: ViewSnapshot }
 
 const MAX_UNDO = 100
+/** What the undo and redo stacks may hold together, in bytes (HistoryBudget's
+ *  estimate). The oldest steps go first; the newest undo step (and the newest
+ *  redo step) always stays, however large. */
+export const DEFAULT_HISTORY_BYTES = 384 * 1024 * 1024
 
 const fieldKey = (slideId: string, elId: string) => `${slideId}\u001f${elId}`
 
@@ -100,9 +104,24 @@ export class Store {
    *  flow, so a live viewer sees updates but can never author them. */
   readOnly = false
 
-  constructor(doc: BentoDoc) {
+  private readonly budget = new HistoryBudget()
+  private readonly historyLimit: number
+
+  constructor(doc: BentoDoc, historyLimit = DEFAULT_HISTORY_BYTES) {
     this.doc = doc
+    this.historyLimit = historyLimit
     this.seen = indexDoc(doc)
+  }
+
+  /** What the undo and redo stacks hold (diagnostics, rigs). */
+  historyUsage(): { bytes: number; limit: number; undo: number; redo: number } {
+    return { bytes: this.budget.bytes, limit: this.historyLimit, undo: this.undoStack.length, redo: this.redoStack.length }
+  }
+
+  /** Drop the oldest steps while the stacks hold more than the limit; never the newest of either. */
+  private trimHistory() {
+    while (this.budget.bytes > this.historyLimit && this.undoStack.length > 1) this.budget.remove(this.undoStack.shift()!)
+    while (this.budget.bytes > this.historyLimit && this.redoStack.length > 1) this.budget.remove(this.redoStack.shift()!)
   }
 
   on(event: StoreEvent, fn: Listener): () => void {
@@ -118,15 +137,19 @@ export class Store {
     // linked charts, component copies) is part of that step
     if (event === 'doc') {
       if (this.local > 0 && !this.restoring) this.foldLocal()
-      else this.seen = indexDoc(this.doc)
+      else this.seen = indexDoc(this.doc, this.seen)
     }
   }
 
   /** Fold the local change since `seen` into the open step (if any). */
   private foldLocal() {
-    const next = indexDoc(this.doc)
+    const next = indexDoc(this.doc, this.seen)
     const top = this.undoStack[this.undoStack.length - 1]
-    if (top) fold(top, this.seen, next)
+    if (top) {
+      fold(top, this.seen, next)
+      this.budget.add(top) // counted again: the open step grows as it goes
+      this.trimHistory()
+    }
     this.seen = next
   }
 
@@ -180,8 +203,11 @@ export class Store {
    *  checkpoint (commit, touch, and what their listeners derive) are folded in. */
   checkpoint() {
     this.foldLocal() // an in-place change nobody announced belongs to the step before
-    this.undoStack.push({ ...emptyDelta(), view: this.captureView() })
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
+    const entry: HistoryEntry = { ...emptyDelta(), view: this.captureView() }
+    this.undoStack.push(entry)
+    this.budget.add(entry)
+    if (this.undoStack.length > MAX_UNDO) this.budget.remove(this.undoStack.shift()!)
+    for (const e of this.redoStack) this.budget.remove(e)
     this.redoStack.length = 0
   }
 
@@ -273,11 +299,15 @@ export class Store {
     this.foldLocal() // an unannounced local change belongs to the step it follows
     const entry = from.pop()
     if (!entry) return null
+    this.budget.remove(entry)
     const before = this.captureView()
     const live = this.doc
     const fields = textFields(live)
-    const { doc, inverse, kept, skipped } = applyBack(live, entry, (d) => { carryTextFields(fields, d) })
-    to.push({ ...inverse, view: before })
+    const { doc, inverse, kept, skipped, index } = applyBack(live, entry, (d) => { carryTextFields(fields, d) }, this.seen)
+    const back: HistoryEntry = { ...inverse, view: before }
+    to.push(back)
+    this.budget.add(back)
+    this.trimHistory()
     // identity and capability are never in a step, so the live docId, collab
     // and read-only mode stay as they are (restoregate's FROM_LIVE)
     this.doc = doc
@@ -290,7 +320,7 @@ export class Store {
       this.emit('current')
       this.emit('selection')
     } finally { this.restoring = false }
-    this.seen = indexDoc(this.doc)
+    this.seen = indexDoc(this.doc, index)
     void skipped
     this.keptCount = kept
     if (kept) this.emit('kept')
