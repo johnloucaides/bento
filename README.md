@@ -1,17 +1,21 @@
 <p align="center">
-  <a href="https://bento.page" title="bento.page — try it in your browser">
-    <img src="docs/assets/bento-logo.svg" alt="Bento" width="96" height="96">
+  <a href="https://github.com/nyblnet/bento" title="upstream bento (nyblnet/bento), which jlbento is based on">
+    <img src="docs/assets/bento-logo.svg" alt="bento logo (upstream project)" width="96" height="96">
   </a>
 </p>
 
-# [Bento — the office suite that fits in a file](https://bento.page/)
+# [jlbento — the office suite that fits in a file](https://github.com/johnloucaides/bento)
 
-> **This is jlbento, a modified fork, not upstream bento.**
-> [johnloucaides/bento](https://github.com/johnloucaides/bento) ("jlbento") is
-> a fork of [nyblnet/bento](https://github.com/nyblnet/bento), modified and
+**jlbento is based on [bento](https://github.com/nyblnet/bento) by The Bento
+authors** ([nyblnet/bento](https://github.com/nyblnet/bento),
+[bento.page](https://bento.page/)). All credit for the original design and
+code goes to them; jlbento would not exist without their work.
+
+> **jlbento is a modified fork, not upstream bento.**
+> [johnloucaides/bento](https://github.com/johnloucaides/bento) is modified and
 > maintained by **John Loucaides** (GitHub `johnloucaides`) from December 2026
 > onward. It is not the upstream project, is not an official bento release,
-> and is not endorsed by the bento authors. The rest of this README is
+> and is not endorsed by the bento authors. Most of this README is
 > upstream's text; its links to bento.page and `nyblnet/bento` go to
 > **upstream** builds and channels, which do not contain jlbento's changes.
 > See [About jlbento](#about-jlbento-modifications-by-john-loucaides) and
