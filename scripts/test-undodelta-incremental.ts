@@ -18,7 +18,8 @@
 // change re-indexes one unit, and the undo and redo stacks keep to their
 // byte budget however large the pictures swapped.
 
-import { applyBack, emptyDelta, fold, HistoryBudget, indexDoc, type Delta, type Index } from '../slides/src/undodelta.ts'
+import * as live from '../slides/src/undodelta.ts'
+import { applyBack, emptyDelta, fold, indexDoc, type Delta, type Index } from '../slides/src/undodelta.ts'
 import * as ref from './lib/undodelta-reference.ts'
 import { Store } from '../slides/src/store.ts'
 import { newDoc } from '../slides/src/model.ts'
@@ -32,7 +33,11 @@ function ok(condition: boolean, message: string) {
   failures++
   console.error(`  FAIL  ${message}`)
 }
-function row(name: string) { console.log(`  ${name}`) }
+/** A row: a tree without what it checks (base, before #87) prints it red rather than crashing. */
+function row(name: string, run: () => void) {
+  console.log(`  ${name}`)
+  try { run() } catch (err) { ok(false, `${name}: ${(err as Error).message}`) }
+}
 
 const SEEDS = Number(process.env.SEEDS ?? 200)
 const SEP = '\u001f'
@@ -125,7 +130,7 @@ const deltaJ = (d: Delta | ref.Delta) => JSON.stringify([[...d.before], [...d.af
 
 // ------------------------------------------------------------ index and fold
 
-row(`index, fold: ${SEEDS} seeds against the reference`)
+row(`index, fold: ${SEEDS} seeds against the reference`, () => {
 for (let seed = 1; seed <= SEEDS; seed++) {
   const r = rng(seed)
   const odd = seed % 3 === 0
@@ -152,10 +157,11 @@ for (let seed = 1; seed <= SEEDS; seed++) {
     rIdx = rNext
   }
 }
+})
 
 // ------------------------------------------------------------------- applyBack
 
-row(`applyBack: ${SEEDS} seeds, others' changes between the step and its undo`)
+row(`applyBack: ${SEEDS} seeds, others' changes between the step and its undo`, () => {
 for (let seed = 1; seed <= SEEDS; seed++) {
   const r = rng(10_000 + seed)
   const odd = seed % 4 === 0
@@ -186,11 +192,11 @@ for (let seed = 1; seed <= SEEDS; seed++) {
   const rRedo = ref.applyBack(JSON.parse(JSON.stringify(want.doc)), want.inverse)
   ok(JSON.stringify(redo.doc) === JSON.stringify(rRedo.doc) && deltaJ(redo.inverse) === deltaJ(rRedo.inverse), `seed ${seed}: the redo`)
 }
+})
 
 // ------------------------------------------------------- what JSON would copy
 
-row('applyBack copies as JSON did')
-{
+row('applyBack copies as JSON did', () => {
   const doc = newDoc() as unknown as Record<string, unknown>
   doc.slides = [{ id: 's', elements: [{ id: 'e', x: 1, gone: undefined, neg: -0, nan: NaN, list: [1, undefined, () => 1], when: new Date(0) }] }]
   const d = emptyDelta()
@@ -199,13 +205,12 @@ row('applyBack copies as JSON did')
   ok(JSON.stringify(got.doc) === JSON.stringify(want.doc), 'the same JSON')
   const e = (got.doc.slides[0].elements[0] as unknown as Record<string, unknown>)
   ok(!('gone' in e) && Object.is(e.neg, 0) && e.nan === null && JSON.stringify(e.list) === '[1,null,null]' && e.when === '1970-01-01T00:00:00.000Z', 'no undefined, -0 as 0, NaN as null, a Date as its string')
-}
+})
 
 // An id with SEP in it indexes flat, and its places split as the reference
 // splits them: a step that added slide "a␟b" and then deleted slide "a" (and
 // on one slide, element "x␟y" then "x") is undone as the reference undoes it.
-row('ids with SEP: a removal before a re-add of the same first part')
-{
+row('ids with SEP: a removal before a re-add of the same first part', () => {
   const mk = () => {
     const d = newDoc() as unknown as { slides: { id: string; elements: { id: string }[] }[] }
     d.slides = [{ id: 'a', elements: [] }, { id: 'k', elements: [{ id: 'x' }] }]
@@ -226,12 +231,11 @@ row('ids with SEP: a removal before a re-add of the same first part')
   const want = ref.applyBack(JSON.parse(JSON.stringify(doc)), rd)
   ok(JSON.stringify(got.doc) === JSON.stringify(want.doc), `the undone document: ${JSON.stringify(got.doc.slides)}`)
   ok(deltaJ(got.inverse) === deltaJ(want.inverse) && got.kept === want.kept && got.skipped === want.skipped, 'the inverse, kept, skipped')
-}
+})
 
 // -------------------------------------------------------------- the bounds
 
-row('one change re-indexes one unit')
-{
+row('one change re-indexes one unit', () => {
   const doc = newDoc()
   doc.slides = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, elements: Array.from({ length: 10 }, (_, j) => ({ id: `e${j}`, type: 'shape', x: j, fill: { stops: [{ at: 0, color: 'red' }] } })) })) as unknown as BentoDoc['slides']
   const a = indexDoc(doc)
@@ -246,10 +250,9 @@ row('one change re-indexes one unit')
   ok(c.get(`P${SEP}s150${SEP}e3${SEP}fill`) === '\u0000' + JSON.stringify({ stops: [{ at: 0, color: 'blue' }] }), '… with the new value')
   const step = emptyDelta(); fold(step, b, c)
   ok(step.after.size === 1, 'the fold visits only what changed')
-}
+})
 
-row('the undo and redo stacks keep to their byte budget')
-{
+row('the undo and redo stacks keep to their byte budget', () => {
   const MB = 1024 * 1024
   const doc = newDoc()
   doc.slides = [{ id: 's', elements: [] }] as unknown as BentoDoc['slides']
@@ -266,7 +269,8 @@ row('the undo and redo stacks keep to their byte budget')
   ok(big.historyUsage().undo === 1 && big.historyUsage().bytes > MB, 'one step over the limit by itself stays')
   ok(big.undo() !== null, 'and undoes')
   // counted once however many steps hold the same string
-  const budget = new HistoryBudget()
+  if (!live.HistoryBudget) throw new Error('no HistoryBudget')
+  const budget = new live.HistoryBudget()
   const pic = 'p'.repeat(10 * 1024)
   const s1: Delta = { before: new Map([['M\u001fassets\u001fa', undefined]]), after: new Map([['M\u001fassets\u001fa', pic]]) }
   const s2: Delta = { before: new Map([['M\u001fassets\u001fa', pic]]), after: new Map([['M\u001fassets\u001fa', undefined]]) }
@@ -283,7 +287,7 @@ row('the undo and redo stacks keep to their byte budget')
   ok(back.bytes <= back.limit && back.redo >= 1, `undone to the bottom, redo kept within the limit (${back.redo} steps)`)
   while (st2.redo()) { /* to the top */ }
   ok((st2.doc as unknown as { title: string }).title === 't9', 'redone to the top')
-}
+})
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
