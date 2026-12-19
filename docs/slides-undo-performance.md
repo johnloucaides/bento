@@ -1,5 +1,12 @@
 # Large-deck performance — phase 1: undo media sharing
 
+> **Superseded (2026-12-19).** jlbento merged upstream slides 1.3.2, whose
+> per-value undo (`slides/src/undodelta.ts`) replaces the snapshot undo this
+> document optimised; `slides/src/history.ts` and `scripts/bench-slides-undo.ts`
+> were removed. The thumbnail-invalidation, sidebar-windowing and save-streaming
+> phases recorded here are unaffected and still shipped. Kept as the record of
+> the measurements.
+
 _jlbento document: written by John Loucaides for the jlbento fork
 ([johnloucaides/bento](https://github.com/johnloucaides/bento)); PR and issue
 numbers refer to that repository._

@@ -1221,6 +1221,8 @@ export const ja: Catalog = {
   "Save without password": "パスワードなしで保存",
   "Save with password…": "パスワード付きで保存…",
   "Print or save as PDF…": "印刷または PDF として保存…",
+  "Print with click steps…": "クリックステップごとに印刷…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "各スライドを1ページに、さらにクリックステップごとに1ページ — ブラウザの印刷ダイアログからPDFとして保存できます。",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "スライドを 1 枚ずつのページに — ブラウザの印刷ダイアログで PDF を保存できます。",
   "Document properties…": "ドキュメントのプロパティ…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "タイトル、作成者、会社、件名、イベント、キーワード — {{author}} などはここから入力されます。",
@@ -1316,4 +1318,5 @@ export const ja: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "デッキ全体の設定。エディターの上部バーで bento/slides の代わりに表示されます。空にするとロゴだけを表示します。",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "デッキ全体の設定。エディターの上部バーで bento/slides のマークの代わりに表示される画像です。ファイルに保存されます。",
   "Optional. Used instead of Logo when the editor is dark.": "任意。エディターがダークのときに「ロゴ」の代わりに使われます。",
+  "Kept because someone else changed it": "他の人が変更したため、そのまま残しました",
 }

@@ -11,6 +11,20 @@ pre-1.0.
 
 ## [Unreleased]
 
+## [1.3.2] — 2026-12-10
+
+- **Security: update this file. This release fixes issues in live editing
+  found in our own review.** What they were is described here once people
+  have had time to update.
+- **Undo in a live deck takes back only your own change.** Whatever someone
+  else has changed since stays as they left it. If something you added has
+  since been changed by someone else, undo keeps it and says so.
+- **Editing a shared deck's file outside Bento.** Agents and scripts that edit
+  a deck's file directly now have a supported tool, bento-edit
+  (bento.page/tools/bento-edit.mjs), for decks that have been shared live: it
+  writes the document and its live-sync state together, so a later open can't
+  put the old text back. The agent guide (bento.page/agents.md) has the
+  commands.
 - **Blueprint paths for formula and code morphs.** A formula or code block on a
   Morph slide can show its paths while you present (Animate → Show paths): each
   moving symbol travels along a drawn curve, symbols leave in reading order, and
@@ -30,6 +44,11 @@ pre-1.0.
   picture (PNG, JPEG, WebP, GIF, AVIF or SVG) of up to 256 KB, stored in the
   file and always shown as an image. Older versions of Bento ignore the brand
   and keep it when they save. Thanks to tikurahul.
+- **Print a stepped slide one page per click.** File ▸ Export now has Print
+  with click steps… (also in ⌘K): a slide with reveal steps prints its initial
+  state plus one page per click step, so the build-up order survives in a PDF.
+  Plain Print or save as PDF… (⌘P) still prints one page per slide. Thanks to
+  alphan3231.
 
 ## [1.3.1] — 2026-12-05
 

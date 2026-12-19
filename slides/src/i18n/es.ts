@@ -1221,6 +1221,8 @@ export const es: Catalog = {
   "Save without password": "Guardar sin contraseña",
   "Save with password…": "Guardar con contraseña…",
   "Print or save as PDF…": "Imprimir o guardar como PDF…",
+  "Print with click steps…": "Imprimir con pasos de clic…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Cada diapositiva en su propia página, más una página por paso de clic: el diálogo de impresión del navegador guarda un PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Cada diapositiva en su propia página — el diálogo de impresión del navegador guarda un PDF.",
   "Document properties…": "Propiedades del documento…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Título, autor, empresa, asunto, evento y palabras clave — {{author}} y compañía se rellenan desde aquí.",
@@ -1316,4 +1318,5 @@ export const es: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Para toda la presentación. Se muestra en la barra superior del editor en lugar de bento/slides. Déjalo vacío para mostrar solo el logotipo.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Para toda la presentación. Una imagen que se muestra en la barra superior del editor en lugar de la marca de bento/slides. Se guarda en el archivo.",
   "Optional. Used instead of Logo when the editor is dark.": "Opcional. Se usa en lugar de Logotipo cuando el editor está en modo oscuro.",
+  "Kept because someone else changed it": "Se ha conservado porque otra persona lo cambió",
 }

@@ -9,7 +9,7 @@ import {
   MEDIA_EMBED_BUDGET,
   applyChartPalette, applyLayout, builtinLayouts, defaultChart, defaultCode, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText,
   instantiateLayout, isLightBg, layoutElementIds, newDocId, parseDoc, readableInk, syncLinkedChart, uid,
-  paginates, inLinearFlow,
+  paginates,
   type ChartElement, type ShapeKind, type ShapeElement, type Slide, type SlideElement, type TableElement } from '../model'
 import { THEME_CHOICES, onThemeChange, setTheme, themeChoice } from '../../../kernel/src/theme.ts'
 import { isEqual, renderTopbarBrand, resolveBrand, type Brand } from './brand'
@@ -18,6 +18,7 @@ import { APP_VERSION, applyUpdate, applyUpdateInPlace, autoCheckEnabled, canUpda
 import { CHART_PRESETS } from '../charts'
 import { cssColor, renderSlide, renderThumbnail, thumbnailFrame } from '../render'
 import { ThumbnailChanges } from './thumbchanges'
+import { printPages } from '../printpages'
 import { openExportImagesDialog } from './exportimages'
 import { adoptComponents, components, detach, mainsLost, makeComponent, promoteCopy, resetOverrides } from '../components'
 import { goToMain, selectedComponent } from './inspector/component'
@@ -259,6 +260,8 @@ export class Editor {
     store.on('doc', () => this.syncDerived())
     store.on('doc', () => this.offerMorph())
     this.tokensPane = new TokensPane(store, { toast: (m) => this.toast(m) })
+    // an undo or redo leaves in place what it added if someone has changed it since
+    store.on('kept', () => this.toast(t('Kept because someone else changed it')))
     this.tokensPane.mount(this.sideTokens)
     store.on('doc', () => this.tokensPane.refresh())
     store.on('current', () => this.tokensPane.refresh())
@@ -1283,6 +1286,7 @@ export class Editor {
     sep()
     cap(t('Export'))
     item(ICONS.pdf, t('Print or save as PDF…'), t('Every slide on its own page — your browser’s print dialog saves a PDF.'), () => this.exportPdf(), 'export-pdf')
+    item(ICONS.pdf, t('Print with click steps…'), t('Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.'), () => this.exportPdf(true), 'export-pdf-steps')
     // the dialog explains itself; a tooltip here would say the same twice
     item(ICONS.image, t('Export slides as images…'), '', () => this.exportImages(), 'export-images')
     item(ICONS.exportDoc, t('Export for PowerPoint…'),
@@ -2719,7 +2723,7 @@ export class Editor {
    * stays off the paper: a state is reachable only through interaction, and a
    * hidden slide is material the audience was not meant to be handed.
    */
-  exportPdf() {
+  exportPdf(expandSteps = false) {
     this.canvas.commitTextEdit()
     document.getElementById('bento-print')?.remove()
     const box = div('')
@@ -2729,10 +2733,9 @@ export class Editor {
     const pageCss = document.createElement('style')
     pageCss.textContent = `@page { size: 1600px ${pageH}px; margin: 0; } #bento-print .bp-page { height: ${pageH}px; }`
     box.appendChild(pageCss)
-    for (const slide of this.store.doc.slides) {
-      if (!inLinearFlow(slide)) continue
+    for (const { slide, step } of printPages(this.store.doc, expandSteps)) {
       const page = div('bp-page')
-      const surface = renderSlide(slide, this.store.doc, { svgAsImage: true, hidePlaceholders: true })
+      const surface = renderSlide(slide, this.store.doc, { svgAsImage: true, hidePlaceholders: true, step })
       // normalise to the print page size regardless of doc size
       const s = 1600 / this.store.doc.size.width
       surface.style.transformOrigin = '0 0'
@@ -4005,6 +4008,7 @@ export class Editor {
       { id: 'select-parent', label: 'Select parent', keys: 'Esc', scope: 'canvas', when: () => canvasFree() && sel().length > 0 && sel().every((e) => !!e.parentId && !!this.store.element(e.parentId)), run: () => this.store.select([...new Set(sel().map((e) => e.parentId!))]) },
       { id: 'play-transition', label: 'Play transition', scope: 'always', when: () => !!walkSource(this.store.doc, this.store.slide), run: () => this.playTransition() },
       { id: 'export-pdf', label: 'Print or save as PDF…', keys: `${MOD}P`, scope: 'always', inField: true, match: (ev, mod) => mod && !ev.shiftKey && !ev.altKey && key(ev) === 'p', run: () => this.exportPdf() },
+      { id: 'export-pdf-steps', label: 'Print with click steps…', scope: 'always', inField: true, run: () => this.exportPdf(true) },
       { id: 'preferences', label: 'Preferences', keys: `${MOD},`, scope: 'always', inField: true, match: (ev, mod) => mod && ev.key === ',', run: () => this.openPreferences() },
       { id: 'doc-props', label: 'Document properties…', scope: 'always', run: () => this.openDocProps() },
       { id: 'version-history', label: 'Version history…', scope: 'always', run: () => void this.openVersionHistory() },
