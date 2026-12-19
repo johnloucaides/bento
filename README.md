@@ -185,7 +185,7 @@ existing file through the signed update channel.
 jlbento is [johnloucaides/bento](https://github.com/johnloucaides/bento), a
 fork of upstream [nyblnet/bento](https://github.com/nyblnet/bento) modified by
 John Loucaides since December 2026. It last merged upstream `main` at
-`41b0fcd2` (2026-12-07). Its changes are large-deck performance and
+`2fffc69` (2026-12-14, slides 1.3.2). Its changes are large-deck performance and
 crash-recovery work, aimed at decks of about 1,500 slides and 141 MB:
 
 - **Undo and editing:** bento/slides uses upstream's per-value undo

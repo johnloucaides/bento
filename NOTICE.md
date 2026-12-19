@@ -23,7 +23,7 @@ upstream project and is not endorsed by the bento authors.
 ## What was modified, and when
 
 The changes were made from 2026-12-06 onward. jlbento last merged upstream
-`main` at `41b0fcd2` (2026-12-07). `git diff 41b0fcd2 HEAD` shows every
+`main` at `2fffc69` (2026-12-14). `git diff 2fffc69 HEAD` shows every
 change relative to upstream, and `git log --author=Loucaides` lists the
 commits. The changed areas are:
 
