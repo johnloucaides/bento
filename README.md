@@ -191,7 +191,9 @@ crash-recovery work, aimed at decks of about 1,500 slides and 141 MB:
 - **Undo and editing:** bento/slides uses upstream's per-value undo
   (`slides/src/undodelta.ts`, slides 1.3.2), and invalidates only changed
   thumbnails (`slides/src/editor/thumbchanges.ts`). jlbento's earlier
-  snapshot-sharing undo history was retired in favour of upstream's; see
+  snapshot-sharing undo history was retired in favour of upstream's; jlbento
+  keeps upstream's undo index incrementally, copies without re-reading media on
+  undo, and bounds the undo and redo stacks by bytes (#87); see
   [docs/slides-undo-performance.md](docs/slides-undo-performance.md).
 - **Saving:** bounded plaintext document body parts and streamed native and
   portable-HTML saves, so a save does not build the whole document as one

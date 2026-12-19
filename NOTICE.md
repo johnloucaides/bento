@@ -35,7 +35,8 @@ commits. The changed areas are:
   `sync/session.ts`.
 - **bento/slides** (`slides/src/`): thumbnail invalidation
   (`editor/thumbchanges.ts`), and changes to `autosave.ts`, `editor/editor.ts`,
-  `render.ts` and `save.ts`. (jlbento's snapshot undo history, `history.ts`,
+  `render.ts`, `save.ts`, `store.ts` and `undodelta.ts` (an incremental undo
+  index and a byte budget for the undo history). (jlbento's snapshot undo history, `history.ts`,
   was retired for upstream's per-value undo when slides 1.3.2 was merged.)
 - **browser extension** (`home/webext/src/`): recovery storage, relay and
   save-as changes in `background.js`, `relay.js`, `saveas.js` and `store.js`.

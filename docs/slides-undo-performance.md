@@ -6,6 +6,13 @@
 > were removed. The thumbnail-invalidation, sidebar-windowing and save-streaming
 > phases recorded here are unaffected and still shipped. Kept as the record of
 > the measurements.
+>
+> **Per-value undo at large-deck scale (2026-12-19, #87).** Upstream's undo
+> indexed the whole deck on every change and copied the document through JSON
+> on every undo, and kept 100 steps whatever their size. The index is now kept
+> in units and reused where unchanged, `applyBack` copies without re-reading
+> media, and the undo and redo stacks share a 384 MiB budget. See
+> [the measurements below](#per-value-undo-at-large-deck-scale-87).
 
 _jlbento document: written by John Loucaides for the jlbento fork
 ([johnloucaides/bento](https://github.com/johnloucaides/bento)); PR and issue
@@ -582,3 +589,57 @@ window peak; avoid claiming allocation causality. Keep short rig fast.
 Next compare a compatible bounded capture candidate and measure any
 benefit through actual legacy IDB writes. Do not switch default without
 matched evidence or change frozen-reader record semantics.
+
+## Per-value undo at large-deck scale (#87)
+
+After the slides 1.3.2 merge (#86), the 141 MB / 1,487-slide benchmark lost
+most of what this document's phases had won: `indexDoc` re-encoded every place
+of the deck (hundreds of thousands of entries) on each change, `applyBack`
+copied the whole document through `JSON.stringify` on each undo, and the stacks
+were capped at 100 steps with no regard to size.
+
+What changed (`slides/src/undodelta.ts`, `slides/src/store.ts`):
+
+- The index is kept in units: one for the document's own values, one per slide,
+  one per element. `indexDoc(doc, prev)` walks the deck comparing each value with
+  what it was (no encoding, no allocation) and takes every unchanged unit from
+  `prev`; `fold` skips units two indexes share, with the same visit order. Decks
+  whose ids do not keep units apart (a repeated id, an id containing the
+  separator, a non-string id) are indexed flat as before.
+- `applyBack` copies as the JSON round trip did (no `undefined`, `NaN` as `null`,
+  `-0` as `0`) while sharing strings, takes the store's index instead of
+  re-indexing, and replaces its per-key linear scans with maps and sets.
+- `HistoryBudget` estimates what the undo and redo stacks hold, counting a large
+  string once however many steps share it; the store drops the oldest steps
+  past `DEFAULT_HISTORY_BYTES` (384 MiB), never the newest of either stack.
+
+`scripts/test-undodelta-incremental.ts` runs the module against a frozen copy of
+upstream's (`scripts/lib/undodelta-reference.ts`) on random decks and steps with
+others' changes in between, requiring identical places, folds, documents,
+inverses, kept and skipped counts.
+
+Store only (Node 22, synthetic 1,487-slide deck of 26,700 elements, 40 × 2 MB
+assets; 50 edits, 10 undos, 10 redos, 60 swaps of a 20 MB asset):
+
+| | Before (#86) | After |
+|---|---:|---:|
+| Edit | 1,373 ms | 52 ms |
+| Undo / redo | 3,333 / 3,313 ms | 218 / 219 ms |
+| Heap after 60 swaps | +585 MB | +200 MB (at the budget) |
+
+Packaged editor, `scripts/test-slides-large-deck-browser.mjs` (100 edits), one
+run each, same machine, back to back:
+
+| | Before #86 (`0b69eab`) | #86 (`8972a2b`) | #87 |
+|---|---:|---:|---:|
+| Boot | 2,582 ms | 2,565 ms | 2,556 ms |
+| Mean edit | 103 ms | 126 ms | 100 ms |
+| p95 edit | 134 ms | 145 ms | 134 ms |
+| Undo | 484 ms | 1,185 ms | 445 ms |
+| Max sampled heap | 732 MB | 1,154 MB | 572 MB |
+| Final heap | 158 MB | 272 MB | 148 MB |
+| Retained growth | 18 MB | 130 MB | 4 MB |
+| Native save writes | 2,307 ms | 2,631 ms | 1,871 ms |
+
+The remaining store cost is a walk over every element per change (no
+allocation); removing it needs the editor to report what it changed.
