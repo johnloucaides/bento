@@ -6,6 +6,17 @@
 
 # [Bento — the office suite that fits in a file](https://bento.page/)
 
+> **This is jlbento, a modified fork, not upstream bento.**
+> [johnloucaides/bento](https://github.com/johnloucaides/bento) ("jlbento") is
+> a fork of [nyblnet/bento](https://github.com/nyblnet/bento), modified and
+> maintained by **John Loucaides** (GitHub `johnloucaides`) from December 2026
+> onward. It is not the upstream project, is not an official bento release,
+> and is not endorsed by the bento authors. The rest of this README is
+> upstream's text; its links to bento.page and `nyblnet/bento` go to
+> **upstream** builds and channels, which do not contain jlbento's changes.
+> See [About jlbento](#about-jlbento-modifications-by-john-loucaides) and
+> [NOTICE.md](NOTICE.md).
+
 **This PowerPoint alternative is a single HTML file.** A Bento deck carries
 its own viewer, presenter, and editor inside the document — open it in any
 browser, edit it, present it, send it. The person you send it to needs
@@ -17,10 +28,13 @@ feature tour. Or grab a designed template from the
 [gallery](https://bento.page/) and make it yours.
 
 **Download the app:** grab the single `Bento_Slides.bento.html` from the
-[GitHub Releases](https://github.com/nyblnet/bento/releases) page or straight
+upstream [GitHub Releases](https://github.com/nyblnet/bento/releases) page or straight
 from [bento.page](https://bento.page/releases/slides/Bento_Slides.bento.html)
 (~560 KB, no account, no installer). Open it in any modern browser and it *is*
 the editor. Save, and it rewrites itself with your deck inside.
+
+*(jlbento: those are upstream builds. jlbento publishes no releases of its own;
+to run jlbento's changes, build from this repository's source.)*
 
 ## Why this exists
 
@@ -58,8 +72,10 @@ no plugin, no API. Two ways in:
 - **File harnesses** edit the `#bento-doc` JSON in place:
   [Claude Code](https://claude.com/claude-code), Cursor, Aider, or any agent
   with filesystem access. Claude Code users get a packaged `bento-slides`
-  skill (installable from this repo's plugin marketplace: `/plugin marketplace
+  skill (installable from upstream's plugin marketplace: `/plugin marketplace
   add nyblnet/bento`) that even downloads the latest Bento app by itself.
+  (jlbento: the marketplace and the skill are upstream's, and the skill
+  downloads the upstream app from bento.page, not jlbento.)
 - **Chat round-trip** for any chatbot: copy the document JSON out (*Save →
   Copy document JSON*), let the assistant rewrite it, paste it back.
 
@@ -132,6 +148,10 @@ security issue? See [SECURITY.md](SECURITY.md).
 
 ## Community
 
+These are upstream bento's channels. Report problems in code jlbento changed
+at [johnloucaides/bento issues](https://github.com/johnloucaides/bento/issues)
+(the fork has no Discussions).
+
 - **Questions and help** — [Discussions →
   Q&A](https://github.com/nyblnet/bento/discussions/categories/q-a)
 - **Ideas and feature requests** — [Discussions →
@@ -154,6 +174,59 @@ follow, each as its own self-contained `.bento.html` distributable. The
 current release lives on [bento.page](https://bento.page) and reaches every
 existing file through the signed update channel.
 
+## About jlbento (modifications by John Loucaides)
+
+jlbento is [johnloucaides/bento](https://github.com/johnloucaides/bento), a
+fork of upstream [nyblnet/bento](https://github.com/nyblnet/bento) modified by
+John Loucaides since December 2026. It last merged upstream `main` at
+`41b0fcd2` (2026-12-07). Its changes are large-deck performance and
+crash-recovery work, aimed at decks of about 1,500 slides and 141 MB:
+
+- **Undo and editing:** bento/slides undo/redo shares unchanged slide records
+  and embedded media instead of copying them per checkpoint, bounds the
+  history payload, and invalidates only changed thumbnails
+  (`slides/src/history.ts`, `slides/src/editor/thumbchanges.ts`; see
+  [docs/slides-undo-performance.md](docs/slides-undo-performance.md)).
+- **Saving:** bounded plaintext document body parts and streamed native and
+  portable-HTML saves, so a save does not build the whole document as one
+  string (`kernel/src/save-body-parts.ts`; see
+  [docs/save-body-parts.md](docs/save-body-parts.md)).
+- **Crash recovery and version history:** an incremental, generation-safe
+  recovery journal and asset-delta planner, streamed restoration, recovery
+  seal handling for encrypted saves, and metadata-only version history
+  (`kernel/src/autosave-delta.ts`, `kernel/src/autosave-journal.ts`,
+  `kernel/src/recovery-*.ts`, `home/webext/src/`; see
+  [docs/incremental-recovery.md](docs/incremental-recovery.md)).
+- **Measurement:** benchmark and qualification rigs under `scripts/` and the
+  validate actions.
+
+The full list of changed areas is in [NOTICE.md](NOTICE.md); `git log
+--author=Loucaides` lists every change. PR and issue numbers in jlbento's
+docs refer to johnloucaides/bento.
+
+### Builds from jlbento talk to upstream
+
+jlbento changes no runtime endpoint, key or version, so a build from this
+repository still behaves like upstream bento on the network:
+
+- **Self-update** checks `https://bento.page/releases/<app>/manifest.json`
+  (for example `slides/src/main.ts`) and trusts only upstream's release
+  signing key (`PUBLIC_KEY_JWK` in `kernel/src/update.ts`). jlbento keeps
+  upstream's version number (bento/slides 1.3.1), so any newer upstream
+  release is offered, and accepting it rewrites the document into the
+  **upstream** shell, dropping jlbento's changes. When it can write silently,
+  the update keeps the previous file beside it as
+  `<name>.v<version>-backup.bento.html`. To stay on a jlbento build, turn off
+  automatic update checks or use Offline mode. Both are settings in your own
+  browser, not in the file: anyone you send a jlbento-saved document to is
+  still offered the upstream update, and accepting it replaces jlbento's code
+  in their copy.
+- **Collaboration** uses upstream's relay, `wss://sync.bento.page`, by default
+  (`kernel/src/sync/online.ts`), and language packs come from bento.page
+  (`slides/src/packs.ts`).
+- **In-app links** such as "What's new" and "Ask or report a problem" open
+  `github.com/nyblnet/bento`.
+
 ## License
 
 Bento is open source under the [MIT License](LICENSE) — all software here is
@@ -163,3 +236,11 @@ MIT, © 2026 The Bento authors, except the bento/id directory service in
 Moveable, Selecto) are MIT; the embedded typefaces (Fraunces, Instrument Sans)
 are OFL; gallery imagery is public-domain (see
 `scripts/gallery-photos/SOURCES.md`). Each component keeps its own license.
+
+jlbento's modifications are © 2026 John Loucaides and are released under the
+same MIT License; the original copyright and permission notice in
+[LICENSE](LICENSE) is kept unchanged. jlbento does not modify
+`server/directory/` (still AGPL-3.0-only under its own license) and adds no
+third-party components. Third-party attributions, including the gallery font
+Space Mono, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and the
+SIL Open Font License text is in [LICENSES/OFL-1.1.txt](LICENSES/OFL-1.1.txt).

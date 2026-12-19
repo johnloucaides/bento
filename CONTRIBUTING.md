@@ -1,5 +1,15 @@
 # Contributing to Bento
 
+> **jlbento:** this repository is jlbento
+> ([johnloucaides/bento](https://github.com/johnloucaides/bento)), John
+> Loucaides' fork of [nyblnet/bento](https://github.com/nyblnet/bento) (see
+> [NOTICE.md](NOTICE.md)). Changes specific to jlbento go as issues or pull
+> requests to johnloucaides/bento; general bento contributions belong
+> upstream at nyblnet/bento, and the rest of this guide is upstream's. To
+> work on jlbento, clone `https://github.com/johnloucaides/bento.git`
+> instead of the upstream URL below. The quick check is
+> `node scripts/check.mjs --affected`.
+
 Thanks for being here. Bento is "the office suite that fits in a file" — a
 single self-contained HTML document that is also its own viewer, presenter, and
 editor. Contributions of all sizes are welcome: bug reports, docs fixes,

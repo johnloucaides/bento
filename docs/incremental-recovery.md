@@ -1,5 +1,9 @@
 # Incremental crash recovery: staged rollout
 
+_jlbento document: written by John Loucaides for the jlbento fork
+([johnloucaides/bento](https://github.com/johnloucaides/bento)); PR and issue
+numbers refer to that repository._
+
 ## Phase 5a (merged PR #7)
 Pure payload planner and restore materializer, no persistent storage changes.
 For a 141 MB synthetic deck with 135 MB in shared assets, each ordinary

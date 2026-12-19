@@ -19,3 +19,16 @@ Related, outside `docs/`:
   contract, and how to open a PR.
 - [../SECURITY.md](../SECURITY.md) — the security posture and how to report a
   vulnerability.
+
+## jlbento additions (John Loucaides)
+
+Written for jlbento, John Loucaides' fork of bento
+([johnloucaides/bento](https://github.com/johnloucaides/bento); see
+[../NOTICE.md](../NOTICE.md)). PR numbers in these documents refer to that
+repository.
+
+| Document | What it covers |
+|---|---|
+| [slides-undo-performance.md](slides-undo-performance.md) | Large-deck undo/redo: sharing unchanged slides and embedded media across checkpoints. |
+| [save-body-parts.md](save-body-parts.md) | Bounded plaintext document body parts for streamed saves. |
+| [incremental-recovery.md](incremental-recovery.md) | The staged rollout of incremental crash recovery. |

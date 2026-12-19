@@ -1,5 +1,9 @@
 # Large-deck performance — phase 1: undo media sharing
 
+_jlbento document: written by John Loucaides for the jlbento fork
+([johnloucaides/bento](https://github.com/johnloucaides/bento)); PR and issue
+numbers refer to that repository._
+
 Reported case: 1,487 slides, 141 MB deck, 135 MB embedded media; about 240 MB
 additional memory per edit, browser killed on edit nine on a 7 GB machine.
 

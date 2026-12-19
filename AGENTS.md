@@ -14,6 +14,11 @@ channel, and optionally syncs E2EE through a blind relay. `slides/` is the
 shipped app. Starting now: **bento/spaces** (Notion/notes-like),
 **bento/dash** (spreadsheet + tables), **bento/vault** (document library).
 
+**This checkout is jlbento**: johnloucaides/bento, John Loucaides' fork of
+nyblnet/bento (see `NOTICE.md`). PR and issue numbers in jlbento docs refer
+to johnloucaides/bento. The update channel, release signing key and relay
+belong to upstream: do not cut or sign releases here.
+
 **Naming and casing — lowercase everywhere.** The platform is `bento`, the
 wordmark is `bento/.`, and apps are `bento/slides`, `bento/spaces`,
 `bento/dash`, `bento/vault`. This applies to UI strings and prose as well as
