@@ -68,22 +68,25 @@ from edit 20 to edit 100 in a 100-edit run), so the edit phase does not leak.
 The "+255 MB after save" on spaces turned out not to be retained: see
 "Reading the heap after a save" below.
 
-## After the ports (2026-12-20, `main` at e0e1716, local Chromium, 50 edits)
+## After the ports (2026-12-20, `main` at 7c35d0a, local Chromium, 50 edits)
 
 After [#93](https://github.com/johnloucaides/bento/pull/93) (dash),
 [#94](https://github.com/johnloucaides/bento/pull/94) and
-[#96](https://github.com/johnloucaides/bento/pull/96) (spaces) and
-[#95](https://github.com/johnloucaides/bento/pull/95) (draw).
+[#96](https://github.com/johnloucaides/bento/pull/96) (spaces),
+[#95](https://github.com/johnloucaides/bento/pull/95) (draw), and the same
+save-time hold for dash and draw in
+[#98](https://github.com/johnloucaides/bento/pull/98) and
+[#99](https://github.com/johnloucaides/bento/pull/99).
 
 | Metric | dash | spaces | draw |
 | --- | --- | --- | --- |
-| Boot | 0.8 s | 1.7 s | 0.9 s |
-| p95 edit round trip | 128 ms | 146 ms | 36 ms |
+| Boot | 0.8 s | 1.7 s | 0.8 s |
+| p95 edit round trip | 118 ms | 102 ms | 31 ms |
 | Save round trip | 0.6 s | 2.2–3.3 s | 0.4 s |
-| Peak sampled heap | 137 MB | 536 MB | 100 MB |
+| Peak sampled heap | 139 MB | 536 MB | 100 MB |
 | Heap at the save instant, over the last edit | +2 MB | +129 MB | +1 MB |
-| Heap once settled, over boot | +5 MB | +28 MB | +1 MB |
-| IndexedDB writes after the save | recovery | version | recovery |
+| Heap once settled, over boot | +6 MB | +28 MB | +1 MB |
+| IndexedDB writes after the save | none | version | none |
 
 Single local runs again; save times on the 126 MB space vary by about a
 second between runs on the same machine.
@@ -105,12 +108,14 @@ The same snapshot shows the kernel's `bootBlock` slicing into the whole
 DOM for the session, and the slice shares it.
 
 `postSaveRecoveryWrites` lists the writes that landed after the save. One of
-them was redundant on spaces: typing and then saving within 2.5 s left the
-last edit's checkpoint to fire mid-save and write a recovery copy of the
-bytes just saved. #96 holds that checkpoint during a save, so spaces now
-writes only the version a save is meant to keep. dash and draw still show
-the late recovery write; their documents are smaller and their saves
-faster, so it costs less, but the same hold would remove it.
+them was redundant: typing and then saving within 2.5 s left the last
+edit's checkpoint to fire mid-save or just after, and write a recovery copy
+of the bytes just saved. Each app now holds that checkpoint while a save
+runs and drops it when the save lands in the open file (spaces in #96, dash
+in #98, draw in #99). The checkpoint was also the only automatic writer of
+the version timeline in dash and draw, so when they drop it they still add
+the version it would have written, if the throttle says one is due. Spaces
+adds a version on every save, which is the one write left in its column.
 
 ## Porting the slides work: scope
 
