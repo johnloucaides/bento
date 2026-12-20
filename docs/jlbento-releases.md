@@ -57,9 +57,12 @@ All of this is set in one place, `kernel/src/channel.ts`.
    It builds the single-file app, checks it, copies it to
    `dash/public/releases/dash/`, signs `manifest.json` beside it with your key,
    and verifies the signature against the public key in `channel.ts`. For
-   slides it also builds and signs the language packs. It refuses a version
-   that is not newer than the one already staged.
-3. Commit `dash/public/releases/` and push or merge it. Render copies
+   slides it also builds and signs the language packs, and regenerates
+   `schema/slides.json` and `schema/slides-<version>.json`, which CI requires
+   to match the version. It refuses a version that is not newer than the one
+   already staged.
+3. Commit `dash/public/releases/` (for slides, also `schema/`) and push or
+   merge it. Render copies
    `public/` into the site as-is, so the next deploy publishes the release.
 
 ## What files see
