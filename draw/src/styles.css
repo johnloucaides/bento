@@ -82,6 +82,9 @@ html, body {
 .d-sep { width: 1px; align-self: stretch; margin: 4px 4px; background: var(--line); flex: 0 0 auto; }
 .d-grow { flex: 1 1 0; min-width: 4px; }
 .d-status { font-size: 12px; color: var(--muted); white-space: nowrap; padding: 0 6px; }
+/* Save and More: one unit when the bar wraps, so More never sits alone on a
+   row; kept at the right edge, where Save is on one row */
+.d-end { display: inline-flex; align-items: center; gap: inherit; flex: 0 0 auto; margin-inline-start: auto; }
 
 .d-btn, .bkm-trigger {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto;

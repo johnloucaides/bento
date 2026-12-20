@@ -401,6 +401,11 @@ function mount(doc: DrawDoc, repaired: string[]): void {
   more.trigger.innerHTML = ICON.more
   say(() => menuTip(more.trigger, t('More')))
 
+  const saveGroup = (...kids: HTMLElement[]): HTMLElement => {
+    const group = el('span', 'd-end')
+    group.append(...kids)
+    return group
+  }
   if (store.readOnly) {
     bar.append(mark, title, el('span', 'd-sep'), bSelect, bPan, bOutline, el('span', 'd-grow'), status, more.root)
   } else {
@@ -408,7 +413,9 @@ function mount(doc: DrawDoc, repaired: string[]): void {
       mark, title, el('span', 'd-sep'),
       bSelect, bPan, shapesMenu.root, bSticky, bText, bFrame, bEdge, toolsMenu.root, el('span', 'd-sep'),
       bUndo, bRedo, el('span', 'd-sep'), bOutline,
-      el('span', 'd-grow'), status, bSave, more.root,
+      // Save and More wrap as one: on their own, a bar that just overflows
+      // pushed only the More button onto a second row, under nothing.
+      el('span', 'd-grow'), status, saveGroup(bSave, more.root),
     )
     for (const b of [bSelect, bPan, bSticky, bText, bFrame, bEdge, bRedo, bOutline]) b.classList.add('d-wide')
   }
