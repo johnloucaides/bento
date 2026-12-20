@@ -76,7 +76,8 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
   elsewhere the apps reopen on what is stored, and edits not yet saved inside
   them are lost.
 - "Save as standalone file" protects the file the way the workspace is
-  protected: with the workspace's password or seal when it has one.
+  protected: with the workspace's password or seal when it has one. A
+  document that has its own password keeps exactly that one (never two).
 - A reading copy of the workspace carries no comment threads from inside its
   pages' documents either.
 - Language packs installed in a deck, workbook or drawing stay with it: they

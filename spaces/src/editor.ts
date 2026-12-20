@@ -5060,7 +5060,9 @@ export class Editor {
       row(m, { icon: ICONS.edit, label: t('Rename'), run: () => {
         s.goToPage(pageId)
         afterPaint(() => {
+          // an app page's title is in the app layer, not in main
           const h = this.main.querySelector<HTMLElement>('[data-page-title]')
+            ?? this.appLayer.querySelector<HTMLElement>(`[data-page-title="${CSS.escape(pageId)}"]`)
           if (h) { h.focus(); selectAll(h) }
         })
       } })
@@ -6551,7 +6553,24 @@ export class Editor {
     if (!open) {
       const wrap = el('div', 'sp-appwrap')
       const head = el('div', 'sp-apphead')
-      const title = el('span', 'sp-apptitle', page.title || t('Untitled'))
+      // The page's title, editable here as on any page (and what the page
+      // menu's Rename focuses: data-page-title)
+      const title = el('span', 'sp-apptitle', page.title || '')
+      title.dataset.pageTitle = page.id
+      title.dataset.ph = t('Untitled')
+      if (!this.store.readOnly && !this.sealed) {
+        title.contentEditable = 'plaintext-only'
+        title.spellcheck = false
+        title.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); title.blur() } })
+        title.addEventListener('input', () => {
+          const id = page.id
+          this.store.runEdit(`title:${id}`, () => {
+            const p = this.store.index.page.get(id)
+            if (p) p.title = (title.textContent ?? '').replace(/\n/g, ' ')
+          })
+          this.paintTreeSoon()
+        })
+      }
       const save = el('button', 'sp-btn', t('Save as standalone file'))
       save.type = 'button'
       save.title = t('Download this document as its own .bento.html file')
@@ -6562,8 +6581,10 @@ export class Editor {
       save.addEventListener('click', async () => {
         const p = this.store.index.page.get(page.id)
         if (!p?.app) return
+        // A document its app encrypted is an envelope already, and stays one:
+        // a second layer would make a file no app can open (apps unlock once).
         let body = p.app.block
-        try { body = await encodeDocBody(JSON.parse(p.app.block)) } catch { /* not JSON: an envelope already */ }
+        if (!parseEnvelope(body)) try { body = await encodeDocBody(JSON.parse(body)) } catch { /* not JSON: kept as is */ }
         const file = fileFor(p.app.format, body, p.app.langs)
         if (file) download(exportName(p.title), file)
       })
@@ -6599,7 +6620,7 @@ export class Editor {
     }
     for (const [id, a] of this.apps) a.wrap.style.display = id === page.id ? '' : 'none'
     const t0 = open.wrap.querySelector('.sp-apptitle')
-    if (t0) t0.textContent = page.title || t('Untitled')
+    if (t0 && document.activeElement !== t0) t0.textContent = page.title || ''
   }
 
   /** Back to an ordinary page: the frames stay alive, out of sight. */

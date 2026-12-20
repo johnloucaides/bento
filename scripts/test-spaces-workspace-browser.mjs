@@ -140,6 +140,22 @@ try {
   await page.locator('[role="menuitemradio"][lang="en"]').first().click()
   await page.waitForTimeout(300)
 
+  // ---- 3d: an app page is renamed from its own title -------------------------
+  const head = page.locator('.sp-appwrap:visible [data-page-title]')
+  await head.click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('Quarterly deck')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(300)
+  ok(await page.evaluate(() => window.bento.doc.pages.some((x) => x.app && x.title === 'Quarterly deck')) &&
+    await page.locator('.sp-side').getByText('Quarterly deck', { exact: true }).count() > 0,
+  'an app page is renamed by editing its title, and the page list follows')
+  await head.click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('Untitled deck')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(300)
+
   // ---- 4: save the workspace, reopen it --------------------------------------
   const html = await page.evaluate(() => window.bento.serializeAuto())
   const file = join(dir, 'workspace.bento.html')
