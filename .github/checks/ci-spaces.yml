@@ -47,6 +47,12 @@ jobs:
         # Real UI and serialization, offline; delayed mock writes expose save races.
         run: |
           node scripts/test-spaces-save-browser.mjs
+      - name: Large space edit, recovery and native save benchmark
+        # A 126 MB generated space (300 pages, 120 embedded pictures in the
+        # asset pool) in the packaged shell: edits, full recovery checkpoints,
+        # undo/redo and a bounded native save, read back. Metrics are the
+        # baseline for porting the slides performance work.
+        run: node scripts/test-spaces-large-doc-browser.mjs
       - name: A sealed space writes nothing readable (spaces, Chromium)
         # The build:sealtest shell booted identity-sealed through the shared
         # helper, plus a password space: no recovery snapshot or version in

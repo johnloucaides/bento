@@ -48,6 +48,12 @@ jobs:
         # and passes the splice gate. If this goes red the file people would
         # be handed does not work, whatever the node rigs say.
         run: node scripts/test-draw-boot-browser.mjs
+      - name: Large drawing edit, recovery and native save benchmark
+        # A 21 MB generated drawing (40,000 labelled shapes and connectors) in
+        # the packaged shell: edits, full recovery checkpoints, undo/redo and a
+        # bounded native save, read back. Metrics are the baseline for porting
+        # the slides performance work (docs/large-doc-benchmarks.md).
+        run: node scripts/test-draw-large-doc-browser.mjs
 
   draw-editor-browser:
     runs-on: ubuntu-latest
