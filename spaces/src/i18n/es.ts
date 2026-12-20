@@ -1015,6 +1015,7 @@ export const es: Catalog = {
   "This document was not exported: it could not be protected like this workspace.": "Este documento no se exportó: no se pudo proteger como este espacio de trabajo.",
   "Live sharing is not available in jlbento workspace yet.": "El uso compartido en directo aún no está disponible en jlbento workspace.",
   "This page holds a document from another app and is not printed here. Open it and print it from its app.": "Esta página contiene un documento de otra aplicación y no se imprime aquí. Ábrela e imprímela desde su aplicación.",
+  "This page holds a document from another app and is not exported here. Open it and save it from its app.": "Esta página contiene un documento de otra aplicación y no se exporta aquí. Ábrela y guárdala desde su aplicación.",
   "Save as standalone file": "Guardar como archivo independiente",
   "Download this document as its own .bento.html file": "Descargar este documento como su propio archivo .bento.html",
   "This page holds a document this workspace cannot open ({format}).": "Esta página contiene un documento que este espacio de trabajo no puede abrir ({format}).",

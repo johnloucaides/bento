@@ -1,4 +1,4 @@
-# The four jlbento static sites on Render, as a Render Blueprint.
+# The jlbento static sites on Render, as a Render Blueprint.
 #
 # The sites were created before this file. The Blueprint adopts them, so
 # these settings are the ones they already have, plus the one thing Render's
@@ -66,6 +66,23 @@ services:
     rootDir: draw
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
+
+  # spaces with slides, dash and draw inside (docs/jlbento-workspace.md). Its
+  # build reads all four apps, so it runs from the repository root.
+  - type: web
+    runtime: static
+    name: jlbento-workspace
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    buildCommand: npm ci --prefix slides && npm ci --prefix dash && npm ci --prefix draw && npm ci --prefix spaces && npm run build:workspace-site --prefix spaces
+    staticPublishPath: spaces/dist-workspace
     autoDeployTrigger: commit
     previews:
       generation: off

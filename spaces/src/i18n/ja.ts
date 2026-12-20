@@ -1015,6 +1015,7 @@ export const ja: Catalog = {
   "This document was not exported: it could not be protected like this workspace.": "このドキュメントはエクスポートされませんでした。このワークスペースと同じように保護できませんでした。",
   "Live sharing is not available in jlbento workspace yet.": "jlbento workspace ではライブ共有はまだ利用できません。",
   "This page holds a document from another app and is not printed here. Open it and print it from its app.": "このページには別のアプリのドキュメントが含まれているため、ここでは印刷されません。開いて、そのアプリから印刷してください。",
+  "This page holds a document from another app and is not exported here. Open it and save it from its app.": "このページには別のアプリのドキュメントが含まれているため、ここではエクスポートされません。開いて、そのアプリから保存してください。",
   "Save as standalone file": "単独のファイルとして保存",
   "Download this document as its own .bento.html file": "この文書を単独の .bento.html ファイルとしてダウンロード",
   "This page holds a document this workspace cannot open ({format}).": "このページには、このワークスペースで開けない文書が含まれています（{format}）。",

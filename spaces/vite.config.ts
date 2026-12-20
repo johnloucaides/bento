@@ -53,6 +53,9 @@ const bundle = await workspaceBundle()
 
 export default defineConfig({
   base: './',
+  // The workspace serves ITS release (releases/workspace/), never spaces': a
+  // file of one must not be offered the other as its update.
+  publicDir: WORKSPACE ? 'public-workspace' : 'public',
   // The app version baked into every shipped shell — what update checks
   // compare against the release manifest. Single source: package.json.
   // __BENTO_TEST_SEAL__: the sealed TEST document's key handoff (kernel save.ts

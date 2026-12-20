@@ -5,7 +5,7 @@
 // Cut a jlbento release of ONE app, signed with YOUR offline key, ready for
 // its Render site to serve:
 //
-//   node scripts/jlbento-release.mjs <slides|dash|spaces|draw> [--key ~/.bento/release-key.json] [--notes "What changed"]
+//   node scripts/jlbento-release.mjs <slides|dash|spaces|draw|workspace> [--key ~/.bento/release-key.json] [--notes "What changed"]
 //
 // What it does:
 //   1. builds the app's single-file shell (npm run build:single in its folder)
@@ -54,6 +54,9 @@ const CHANNEL = {
   dash: { appId: 'bento-dash', dir: 'dash', shell: 'Bento_Dash.bento.html', label: 'bento/dash' },
   spaces: { appId: 'bento-spaces', dir: 'spaces', shell: 'Bento_Spaces.bento.html', label: 'bento/spaces' },
   draw: { appId: 'bento-draw', dir: 'draw', shell: 'Bento_Draw.bento.html', label: 'bento/draw' },
+  // spaces with slides, dash and draw inside (docs/jlbento-workspace.md): its
+  // own build, folder and release, at spaces' package.json version
+  workspace: { appId: 'bento-workspace', dir: 'spaces', shell: 'Bento_Workspace.bento.html', label: 'jlbento workspace', build: 'build:workspace', dist: 'dist-workspace', publicDir: 'public-workspace' },
 }
 const CHANNEL_APPS = Object.keys(CHANNEL)
 if (!name || !CHANNEL_APPS.includes(name)) {
@@ -78,7 +81,8 @@ if (publicJwk.kty !== 'EC' || !publicJwk.x || publicJwk.x.startsWith('REPLACE'))
 
 const appDir = join(root, app.dir)
 const version = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')).version
-const out = join(appDir, 'public/releases', name)
+const publicDir = app.publicDir ?? 'public'
+const out = join(appDir, publicDir, 'releases', name)
 const manifestPath = join(out, 'manifest.json')
 
 const newer = (a, b) => {
@@ -98,8 +102,8 @@ if (existsSync(manifestPath)) {
 }
 
 console.log(`• building ${app.label} ${version}`)
-execFileSync('npm', ['run', 'build:single'], { cwd: appDir, stdio: 'inherit' })
-const built = join(appDir, 'dist-single', app.shell)
+execFileSync('npm', ['run', app.build ?? 'build:single'], { cwd: appDir, stdio: 'inherit' })
+const built = join(appDir, app.dist ?? 'dist-single', app.shell)
 gateShell(built)
 
 // STAGED APART until it verifies. Everything is built and signed in a
@@ -142,7 +146,7 @@ try {
   mkdirSync(dirname(out), { recursive: true })
   cpSync(stage, out, { recursive: true })
 } catch (e) {
-  console.error(`\n✗ ${e.message ?? e}\n  The staged release in ${app.dir}/public/releases/${name}/ is unchanged.`)
+  console.error(`\n✗ ${e.message ?? e}\n  The staged release in ${app.dir}/${publicDir}/releases/${name}/ is unchanged.`)
   process.exitCode = 1
 } finally {
   rmSync(stage, { recursive: true, force: true })
@@ -161,6 +165,6 @@ if (app.schema) {
     process.exit(1)
   }
 }
-const toCommit = `${app.dir}/public/releases/${name}/` + (app.schema ? ' and schema/' : '')
-console.log(`\n✓ ${app.label} ${version} staged in ${app.dir}/public/releases/${name}/`)
+const toCommit = `${app.dir}/${publicDir}/releases/${name}/` + (app.schema ? ' and schema/' : '')
+console.log(`\n✓ ${app.label} ${version} staged in ${app.dir}/${publicDir}/releases/${name}/`)
 console.log(`  Commit ${toCommit} and push; once Render deploys, files ask ${origin}/releases/${name}/manifest.json`)
