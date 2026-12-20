@@ -54,7 +54,12 @@ That builds the slides, dash and draw single files first, then
 spaces': a spaces release would replace the workspace with an app that has
 none of the others inside it.
 
-Test: `node scripts/test-spaces-workspace-browser.mjs` (needs both builds).
+`npm run build:workspace-shell --prefix spaces` rebuilds only the workspace
+from the app files already built.
+
+Test: `node scripts/test-spaces-workspace-browser.mjs` (needs the slides,
+dash, draw and plain spaces single files). It builds the workspace shell and
+runs the splice gate on it first; `--no-build` reuses the one on disk.
 
 ## Limits
 

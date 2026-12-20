@@ -88,7 +88,7 @@ export const ENTRIES = [
   { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'full', why: 'corrected native-close and UI-ack scheduling comparison qualified in CI 49005551403 (60.2 s)' },
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
-  { rig: 'test-spaces-workspace-browser.mjs', tier: 'full', why: 'builds slides, dash and draw before the workspace (about a minute) and boots all three in Chromium' },
+  { rig: 'test-spaces-workspace-browser.mjs', tier: 'full', why: 'builds the workspace shell (about 30 s) and boots slides, dash and draw inside it in Chromium' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
   { rig: 'test-dash-gate-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for dash: boots behind its gate (2 s)' },
   { rig: 'test-type-boot-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for type (3 s)' },

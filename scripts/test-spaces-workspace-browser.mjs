@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
 //
-// THE JLBENTO WORKSPACE, in the built shell (spaces `npm run build:workspace`):
+// THE JLBENTO WORKSPACE, in the built shell. The rig builds it itself
+// (spaces `npm run build:workspace-shell`, from the slides, dash and draw
+// shells already built) and runs the splice gate on it before anything else,
+// so the build, the gate and the checks happen in that order in one step:
 // one space that holds slides, dash and draw documents and opens each in its
 // own app (spaces/src/workspace.ts).
 //
@@ -26,10 +29,17 @@ import { readFileSync, writeFileSync, mkdtempSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 const shellUrl = new URL('../spaces/dist-workspace/Bento_Workspace.bento.html', import.meta.url)
 const plainUrl = new URL('../spaces/dist-single/Bento_Spaces.bento.html', import.meta.url)
+// build the workspace from the app shells on disk, then the splice gate
+const root = fileURLToPath(new URL('..', import.meta.url))
+// (--no-build reuses the shell already built: for several runs side by side)
+if (!process.argv.includes('--no-build')) execFileSync('npm', ['run', 'build:workspace-shell', '--prefix', 'spaces'], { cwd: root, stdio: 'inherit' })
+execFileSync(process.execPath, ['scripts/shell-gate.mjs', 'spaces/dist-workspace/Bento_Workspace.bento.html'], { cwd: root, stdio: 'inherit' })
+
 let failures = 0, checks = 0
 const ok = (cond, what) => { checks++; if (cond) console.log('  ok    ' + what); else { failures++; console.log('  FAIL  ' + what) } }
 
@@ -123,6 +133,12 @@ try {
       shown = ((await body.evaluate((b) => b.textContent).catch(() => '')) ?? '').includes(mark)
       if (!shown) await again.waitForTimeout(250)
     }
+    // on a miss, say which side lost the edit: the workspace's stored block,
+    // or the document the app inside the frame is showing
+    if (!shown) console.log('  note  ' + title + ': ' + JSON.stringify({
+      inWorkspace: await again.evaluate(([t, m]) => (window.bento.doc.pages.find((x) => x.title === t)?.app?.block ?? '').includes(m), [title, mark]),
+      inApp: await body.evaluate((b, m) => JSON.stringify(window.bento?.doc ?? null).includes(m), mark).catch((e) => 'unreadable: ' + e.message),
+    }))
     ok(shown, `the reopened workspace shows ${title}'s edit in its app`)
   }
 
