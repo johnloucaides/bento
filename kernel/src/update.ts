@@ -7,7 +7,8 @@
 // machinery every save already uses.
 //
 // Trust model (see docs/architecture.md):
-// - The manifest is SIGNED (ECDSA P-256 / SHA-256) with an offline key; the
+// - The manifest is SIGNED (ECDSA, P-256 / SHA-256 for the platform key or
+//   P-384 / SHA-384 for a fork's, see releaseAlgorithm) with an offline key; the
 //   matching public key is embedded below in every shipped shell. A
 //   compromised host or repo cannot forge a release without that key.
 // - The manifest pins the new shell's sha256; the download is hashed and
@@ -64,6 +65,20 @@ const PUBLIC_KEY_JWK = {
   y: 'flFNzbdXCmJN8RQYCeG71rBZnnbN-MCEnp1EbCLFrj0',
 } as const
 
+/**
+ * The ECDSA curve and hash a release key signs with, chosen by the key's own
+ * curve: P-256 with SHA-256 (the platform key) or P-384 with SHA-384. Each
+ * curve has exactly one hash, so a signature is never checked under a pairing
+ * its signer did not use. Any other curve is refused. The key is the one built
+ * into the shell, so this choice is the build's, never the channel's.
+ * scripts/sign-payload.mjs signs by the same rule.
+ */
+export function releaseAlgorithm(crv: string): { curve: 'P-256' | 'P-384'; hash: 'SHA-256' | 'SHA-384' } {
+  if (crv === 'P-256') return { curve: 'P-256', hash: 'SHA-256' }
+  if (crv === 'P-384') return { curve: 'P-384', hash: 'SHA-384' }
+  throw new Error(`release keys on curve ${crv} are not supported`)
+}
+
 export interface ReleaseInfo {
   app: string
   version: string
@@ -106,7 +121,8 @@ export function compareVersions(a: string, b: string): number {
  * Verify a SIGNED ENVELOPE and return its parsed payload.
  *
  * The envelope is `{ payload: "<json string>", sig: "<base64>" }` and the
- * signature (ECDSA P-256 / SHA-256, made offline by scripts/sign-release.mjs)
+ * signature (ECDSA, curve and hash from releaseAlgorithm; made offline by
+ * scripts/sign-release.mjs)
  * covers the payload's exact UTF-8 bytes — no JSON canonicalization involved,
  * which is why the payload travels as a string rather than as an object.
  *
@@ -131,14 +147,16 @@ export async function verifySigned(raw: string, what = 'signed file'): Promise<u
   if (typeof payload !== 'string' || typeof sig !== 'string')
     throw new Error(`the ${what} is malformed`)
 
+  // A fork with its own release channel supplies its key via configureApp();
+  // the platform key below is the default so upstream builds are unchanged.
+  const jwk = appConfig().publicKeyJwk ?? PUBLIC_KEY_JWK
+  const alg = releaseAlgorithm(jwk.crv)
   const key = await crypto.subtle.importKey(
-    // A fork with its own release channel supplies its key via configureApp();
-    // the platform key below is the default so upstream builds are unchanged.
-    'jwk', (appConfig().publicKeyJwk ?? PUBLIC_KEY_JWK) as JsonWebKey,
-    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],
+    'jwk', jwk as JsonWebKey,
+    { name: 'ECDSA', namedCurve: alg.curve }, false, ['verify'],
   )
   const ok = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' }, key,
+    { name: 'ECDSA', hash: alg.hash }, key,
     b64ToBytes(sig), new TextEncoder().encode(payload),
   )
   if (!ok) throw new Error(`the ${what} signature is INVALID — refusing it`)

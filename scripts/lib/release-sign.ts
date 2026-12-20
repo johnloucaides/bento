@@ -25,9 +25,10 @@ export type Signer = {
   envelope(payload: unknown): Promise<string>
 }
 
-export async function releaseSigner(): Promise<Signer> {
+export async function releaseSigner(curve: 'P-256' | 'P-384' = 'P-256'): Promise<Signer> {
+  const hash = curve === 'P-384' ? 'SHA-384' : 'SHA-256'
   const kp = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'],
+    { name: 'ECDSA', namedCurve: curve }, true, ['sign', 'verify'],
   ) as CryptoKeyPair
   const pub = await crypto.subtle.exportKey('jwk', kp.publicKey)
   return {
@@ -38,7 +39,7 @@ export async function releaseSigner(): Promise<Signer> {
       // here would pass while the real thing failed.
       const text = JSON.stringify(payload)
       const sig = await crypto.subtle.sign(
-        { name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey,
+        { name: 'ECDSA', hash }, kp.privateKey,
         new TextEncoder().encode(text),
       )
       return JSON.stringify({ payload: text, sig: Buffer.from(sig).toString('base64') })

@@ -26,12 +26,12 @@ export interface AppConfig {
   appName: string
   /** Release manifest URL. Dev override: localStorage 'bento-update-url'. */
   manifestUrl: string
-  /** Release-signing PUBLIC key (P-256 JWK) that manifests and pack indexes
+  /** Release-signing PUBLIC key (P-256 or P-384 JWK, update.ts releaseAlgorithm) that manifests and pack indexes
    *  are verified against. Optional: absent, the kernel uses the platform key
    *  embedded in update.ts. A fork that publishes its own signed channel sets
    *  this so its shipped files never accept a manifest signed by another key
    *  (appId already refuses another app; this refuses another PUBLISHER). */
-  publicKeyJwk?: { kty: 'EC'; crv: 'P-256'; x: string; y: string }
+  publicKeyJwk?: { kty: 'EC'; crv: 'P-256' | 'P-384'; x: string; y: string }
   /** Default relay host for collaboration (wss://…). Optional: absent, the
    *  kernel uses DEFAULT_SYNC_HOST in sync/online.ts. The localStorage
    *  'bento-sync-url' dev override wins over both. */

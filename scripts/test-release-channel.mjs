@@ -358,20 +358,74 @@ serve({ [MANIFEST_URL]: manifestRaw })
     `a fork build REFUSES the platform publisher's manifest (${r.status})`)
 }
 
-// And no app IN THIS REPO sets either field. They are for a downstream build;
-// an upstream app setting one is a deliberate act that deserves a review, not
-// something that slips in. Read from source so the assertion is about what
-// ships, not about what this rig configured.
+// ---- 5. jlbento's P-384 channel ----------------------------------------------
+//
+// jlbento signs with a P-384 key and SHA-384 (kernel/src/update.ts
+// releaseAlgorithm). The cases above are P-256; these cover the other curve,
+// and that the curve is the BUILD's key's, never something a manifest picks.
+console.log('\n--- P-384: the jlbento curve ---')
+const kernelUpdateNs = /** @type {Record<string, unknown>} */ (kernelUpdate)
+const fork384 = await releaseSigner('P-384')
+const configureAs = (jwk) => kernelApp.configureApp({ appId: app.appId, appName: app.label, manifestUrl: MANIFEST_URL, publicKeyJwk: jwk })
+configureAs(fork384.jwk)
+serve({ [MANIFEST_URL]: await fork384.envelope(payload) })
 {
-  const apps = ['slides', 'spaces', 'dash', 'type']
-  const offenders = apps.filter((a) => {
-    const p = join(root, a, 'src/main.ts')
-    if (!existsSync(p)) return false
-    const block = readFileSync(p, 'utf8').match(/configureApp\(\{[\s\S]*?\}\)/)?.[0] ?? ''
-    return /\b(publicKeyJwk|syncHost)\b/.test(block)
-  })
-  ok(offenders.length === 0,
-    `no in-repo app sets publicKeyJwk or syncHost${offenders.length ? ` — ${offenders.join(', ')} does` : ''}`)
+  const r = await kernelUpdate.checkForUpdates(MANIFEST_URL)
+  ok(r.status === 'update' && r.release.version === payload.version,
+    `a P-384 build ACCEPTS its own publisher's P-384 / SHA-384 manifest (${r.status}${r.status === 'error' ? `: ${r.message}` : ''})`)
+}
+serve({ [MANIFEST_URL]: forkManifest })
+{
+  const r = await kernelUpdate.checkForUpdates(MANIFEST_URL)
+  ok(r.status === 'error', `a P-384 build REFUSES a manifest signed by a P-256 publisher (${r.status})`)
+}
+// the same P-384 key, but signed with SHA-256: one hash per curve, so refused
+{
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, ['sign'])
+  const pub = await crypto.subtle.exportKey('jwk', kp.publicKey)
+  const text = JSON.stringify(payload)
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, new TextEncoder().encode(text))
+  configureAs({ kty: 'EC', crv: 'P-384', x: pub.x, y: pub.y })
+  serve({ [MANIFEST_URL]: JSON.stringify({ payload: text, sig: Buffer.from(sig).toString('base64') }) })
+  const r = await kernelUpdate.checkForUpdates(MANIFEST_URL)
+  ok(r.status === 'error', `a P-384 key's signature made with SHA-256 is REFUSED: the hash goes with the curve (${r.status})`)
+}
+// a curve nobody signs with is refused outright, not tried
+{
+  configureAs({ kty: 'EC', crv: 'P-521', x: fork384.jwk.x, y: fork384.jwk.y })
+  serve({ [MANIFEST_URL]: await fork384.envelope(payload) })
+  const r = await kernelUpdate.checkForUpdates(MANIFEST_URL)
+  ok(r.status === 'error' && /not supported/.test(r.message), `a key on another curve is refused as unsupported (${r.status === 'error' ? r.message : r.status})`)
+}
+// ACROSS IMPLEMENTATIONS: a P-384 key file made by keygen.mjs, signed by
+// sign-payload.mjs (node crypto), verified by the shell's WebCrypto code. This
+// is the path a real jlbento release takes.
+{
+  const key384 = join(work, 'throwaway-p384.json')
+  execFileSync('node', [join(root, 'scripts/keygen.mjs'), key384, '--curve', 'P-384'], { stdio: 'pipe' })
+  const keyFile = JSON.parse(readFileSync(key384, 'utf8'))
+  ok(keyFile.public?.crv === 'P-384', `keygen.mjs --curve P-384 makes a P-384 key (${keyFile.public?.crv})`)
+  const { signPayload, envelopeJson } = await import('./sign-payload.mjs')
+  configureAs({ kty: 'EC', crv: 'P-384', x: keyFile.public.x, y: keyFile.public.y })
+  serve({ [MANIFEST_URL]: envelopeJson(signPayload(JSON.stringify(payload), key384)) })
+  const r = await kernelUpdate.checkForUpdates(MANIFEST_URL)
+  ok(r.status === 'update' && r.release.version === payload.version,
+    `a manifest signed by sign-payload.mjs with a P-384 key verifies in the shell (${r.status}${r.status === 'error' ? `: ${r.message}` : ''})`)
+  ok(typeof kernelUpdateNs.releaseAlgorithm === 'function', 'update.ts names the curve-to-hash rule (releaseAlgorithm)')
+}
+
+// THIS IS JLBENTO: every app in this repo checks jlbento's own channel, with
+// jlbento's key (kernel/src/channel.ts), and none sets a relay of its own.
+// Read from source so the assertion is about what ships.
+{
+  const apps = ['slides', 'spaces', 'dash', 'draw']
+  const block = (a) => readFileSync(join(root, a, 'src/main.ts'), 'utf8').match(/configureApp\(\{[\s\S]*?\}\)/)?.[0] ?? ''
+  const missing = apps.filter((a) => !/publicKeyJwk: RELEASE_KEY_JWK/.test(block(a)) || !new RegExp(`manifestUrl: releaseManifestUrl\\('${a}'\\)`).test(block(a)))
+  ok(missing.length === 0, `every app checks jlbento's own channel with jlbento's key${missing.length ? ` — ${missing.join(', ')} does not` : ''}`)
+  const relays = apps.filter((a) => /\bsyncHost\b/.test(block(a)))
+  ok(relays.length === 0, `no in-repo app sets syncHost${relays.length ? ` — ${relays.join(', ')} does` : ''}`)
+  const channel = readFileSync(join(root, 'kernel/src/channel.ts'), 'utf8')
+  ok(/crv: 'P-384'/.test(channel) && !/REPLACE_WITH/.test(channel), 'the jlbento key in channel.ts is a real P-384 key, not the placeholder')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
