@@ -179,7 +179,7 @@ export class Editor {
    * page in view.
    */
   private appLayer!: HTMLElement
-  private apps = new Map<string, { format: string; wrap: HTMLElement; dispose(): void }>()
+  private apps = new Map<string, { format: string; wrap: HTMLElement; synced(): string | null; dispose(): void }>()
   private sidebar!: HTMLElement
   private statusEl!: HTMLElement
   private overlay: HTMLElement | null = null
@@ -6550,11 +6550,14 @@ export class Editor {
       const mounted = WORKSPACE && isAppFormat(app.format)
         ? mountApp(app.format, exportName(page.title || page.id), {
           block: () => this.store.index.page.get(id)?.app?.block ?? '',
+          // A commit, not a touch: each save from an app is one undo step and
+          // tells every 'doc' listener (recovery checkpoints, live sync).
+          // Read-only refuses, and the app is told its save did not happen.
           write: (block) => {
             const p = this.store.index.page.get(id)
-            if (!p?.app || this.store.readOnly) return
-            p.app = { ...p.app, block }
-            this.store.touch()
+            if (!p?.app || this.store.readOnly) return false
+            this.store.commit(() => { p.app = { ...p.app!, block } })
+            return true
           },
         })
         : null
@@ -6565,7 +6568,7 @@ export class Editor {
           ? t('This page holds a document this workspace cannot open ({format}).', { format: app.format })
           : t('This page holds a {format} document. Open this file in jlbento workspace to edit it.', { format: app.format })))
       }
-      open = { format: app.format, wrap, dispose: () => mounted?.dispose() }
+      open = { format: app.format, wrap, synced: () => mounted ? mounted.synced() : null, dispose: () => mounted?.dispose() }
       this.apps.set(page.id, open)
       this.appLayer.append(wrap)
     }
@@ -6581,10 +6584,14 @@ export class Editor {
     this.appLayer.style.display = 'none'
   }
 
-  /** Close the frames of pages that are gone or no longer hold a document. */
+  /** Close the frames of pages that are gone or no longer hold a document,
+   *  and of pages whose document the workspace changed underneath its frame
+   *  (a restored version, an undo): the next visit opens what is stored. */
   private pruneApps(): void {
     for (const [id, a] of this.apps) {
-      if (this.store.index.page.get(id)?.app) continue
+      const app = this.store.index.page.get(id)?.app
+      const synced = a.synced()
+      if (app && app.format === a.format && (synced === null || synced === app.block)) continue
       a.dispose(); a.wrap.remove(); this.apps.delete(id)
     }
   }

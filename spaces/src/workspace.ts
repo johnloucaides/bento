@@ -33,6 +33,8 @@
 // storage or its file. It reaches the workspace only through the three ops,
 // and only for its own page.
 
+import { CAP_FIELDS } from '../../kernel/src/docfields.ts'
+
 type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string> }
 // Set by spaces/vite.config.ts: null in plain spaces, the shells in the
 // workspace build. Absent (undefined) where the source is bundled some other
@@ -81,6 +83,23 @@ export function blankBlock(format: AppFormat, title: string): string {
   return JSON.stringify(doc).replace(/</g, '\\u003c')
 }
 
+/**
+ * A page's document WITHOUT its live-session capabilities (the kernel's
+ * CAP_FIELDS: `collab`, which holds the room's private keys and invites).
+ * A space is shared and exported through spaces' own copy table, which does
+ * not look inside its pages' documents, so a document kept in a page keeps
+ * no room: what is stored can be handed on with the space. Everything else
+ * is kept as the app wrote it. A block that is not JSON is returned as is
+ * (readBentoFile has already turned those away).
+ */
+export function withoutCapabilities(block: string): string {
+  let doc: Record<string, unknown>
+  try { doc = JSON.parse(block) } catch { return block }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !CAP_FIELDS.some((k) => k in doc)) return block
+  for (const k of CAP_FIELDS) delete doc[k]
+  return JSON.stringify(doc).replace(/</g, '\\u003c')
+}
+
 const BLOCK_RE = /(<script type="application\/bento\+json" id="bento-doc">)([\s\S]*?)(<\/script>)/
 
 /** `#bento-doc`'s body in a Bento file, trimmed, or null when it has none. */
@@ -114,7 +133,7 @@ export function readBentoFile(html: string): { format: AppFormat; block: string;
   const format = parsed?.format
   if (!isAppFormat(format)) return { error: 'unsupported', format: typeof format === 'string' ? format : undefined }
   const title = typeof parsed?.title === 'string' ? parsed.title : ''
-  return { format, block, title }
+  return { format, block: withoutCapabilities(block), title }
 }
 
 /** A file name for an exported page: its title, made safe, as `.bento.html`. */
@@ -140,8 +159,9 @@ export function download(name: string, text: string): void {
 export interface FrameHooks {
   /** The page's document block as it stands now. */
   block(): string
-  /** The app wrote its document: store `block` on the page. */
-  write(block: string): void
+  /** The app wrote its document: store `block` on the page. False when the
+   *  workspace cannot take it (read-only); the app is told its save failed. */
+  write(block: string): boolean
 }
 
 /** The sandbox an app runs in: its own scripts, downloads, dialogs, print. */
@@ -155,15 +175,22 @@ function shim(token: string): string {
     `postMessage:function(s){parent.postMessage({bentoWs:t,m:s},'*')}};` +
     `addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.bentoWs===t&&o.onmessage)o.onmessage({data:e.data.r})});` +
     `window.__bentoTrayNative=o})()`
-  return `<script>${esc(transport)}</script><script>${esc(WORKSPACE?.bridge ?? '')}</script>`
+  // data-bento-transient: an app's own "Save a copy" leaves them out
+  // (kernel save.ts), so the copy saves like any file once it is on its own
+  return `<script data-bento-transient>${esc(transport)}</script><script data-bento-transient>${esc(WORKSPACE?.bridge ?? '')}</script>`
 }
 
 /**
  * Run `format`'s app in a sandboxed frame on the page's document.
  * Returns the frame and a function that stops listening.
  */
-export function mountApp(format: string, fileName: string, hooks: FrameHooks): { frame: HTMLIFrameElement; dispose(): void } | null {
-  const file = fileFor(format, hooks.block())
+export function mountApp(format: string, fileName: string, hooks: FrameHooks): { frame: HTMLIFrameElement; synced(): string; dispose(): void } | null {
+  // the stored document this frame last agreed with: what it was opened on,
+  // then each save it made. When the page's block is anything else, the
+  // workspace changed it underneath (a restored version, an undo) and this
+  // frame is stale: its saves are refused and the editor reopens it.
+  let synced = hooks.block()
+  const file = fileFor(format, synced)
   if (file === null) return null
   const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
   const frame = document.createElement('iframe')
@@ -195,9 +222,16 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
       reply(true, m.name === fileName ? (fileFor(format, hooks.block()) ?? '') : '')
     } else if (m.op === 'write' && typeof m.text === 'string') {
       if (m.name === fileName) {
-        const block = blockOf(m.text)
-        if (block === null) { reply(false, 'not a Bento file'); return }
-        if (block !== hooks.block()) hooks.write(block)
+        const got = blockOf(m.text)
+        if (got === null) { reply(false, 'not a Bento file'); return }
+        if (hooks.block() !== synced) { reply(false, 'this document was changed in the workspace'); return }
+        const block = withoutCapabilities(got)
+        if (block !== synced) {
+          // set first: the write repaints the editor, which keeps only frames in step
+          const was = synced
+          synced = block
+          if (!hooks.write(block)) { synced = was; reply(false, 'the workspace is read-only'); return }
+        }
         reply(true, null)
       } else if (typeof m.name === 'string' && exports.has(m.name)) {
         download(exports.get(m.name)!, m.text)
@@ -206,5 +240,5 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
     } else reply(false, 'unsupported')
   }
   addEventListener('message', onMessage)
-  return { frame, dispose: () => removeEventListener('message', onMessage) }
+  return { frame, synced: () => synced, dispose: () => removeEventListener('message', onMessage) }
 }

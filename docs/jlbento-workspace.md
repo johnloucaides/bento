@@ -63,8 +63,19 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 
 ## Limits
 
-- Undo in the workspace does not reach inside an app page; each app has its
-  own undo.
+- Each save an app makes into the workspace is one step of the workspace's
+  undo. Undoing it (or restoring an older version of the workspace) reopens
+  that app on what is stored now; edits the app had not saved yet are lost.
+  Inside the app, its own undo works as usual.
+- A frame whose document the workspace changed underneath it cannot save:
+  the app reports the save failed. Open the page again to continue.
+- A read-only workspace (a reading copy, or a file from a newer Bento) refuses
+  saves from its apps; the app reports the save failed.
+- A document kept in a page has no live room. Its live-session credentials
+  (`collab`) are dropped when it is imported or saved, because a space is
+  shared and exported through its own copy rules, which do not look inside its
+  pages' documents. Share the deck, workbook or drawing from its own file to
+  collaborate on it live.
 - An app page is not searchable from the workspace and has no backlinks.
 - A deck, workbook or drawing that was encrypted with a password is kept and
   opens with its password prompt, but cannot be imported if the file says

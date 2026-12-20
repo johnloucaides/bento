@@ -114,6 +114,19 @@ try {
   const still = await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate((h) => h.dataset.alive === '1').catch(() => false)
   ok(marked && still, 'leaving an app page and coming back keeps the same live app (no reload)')
   ok(await page.locator('.sp-appframe').count() === 3, 'one frame per app page opened')
+  ok(await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate(() =>
+    document.querySelectorAll('script[data-bento-transient]').length >= 2).catch(() => false),
+  'the scripts the workspace puts in an app are transient (an app\'s own "save a copy" leaves them out)')
+
+  // ---- 3b: undo in the workspace reaches an app page ---------------------------
+  // a save from an app is one undo step; the frame, now behind what is stored,
+  // is reopened on what the undo left, and redo brings the edit back the same way
+  const deckMark = () => page.evaluate(() => window.bento.doc.pages.find((x) => x.title === 'Untitled deck').app.block.includes('SLIDEMARK'))
+  const frameAlive = () => page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate((h) => h.dataset.alive === '1').catch(() => false)
+  await page.evaluate(() => window.bento.undo())
+  ok(!(await deckMark()) && !(await frameAlive()), 'undo takes back the app\'s save and reopens its frame on what is stored')
+  await page.evaluate(() => window.bento.redo())
+  ok(await deckMark(), 'redo puts the app\'s save back')
 
   // ---- 4: save the workspace, reopen it --------------------------------------
   const html = await page.evaluate(() => window.bento.serializeAuto())
@@ -161,11 +174,16 @@ try {
   await fresh.locator('.sp-newmenu').first().click()
   const chooser = fresh.waitForEvent('filechooser')
   await fresh.getByRole('menuitem', { name: 'Import a Bento file…' }).click()
-  await (await chooser).setFiles(exported)
+  // the file carries a live room with private keys; the page must not keep it
+  const withRoom = join(dir, 'with-room.bento.html')
+  writeFileSync(withRoom, readFileSync(exported, 'utf8').replace(/(<script type="application\/bento\+json" id="bento-doc">\s*\{)/, '$1"collab":{"v":2,"room":"r","ownerPriv":"SECRETMARK"},'))
+  await (await chooser).setFiles(withRoom)
   await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app), null, { timeout: 10000 }).catch(() => {})
-  const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK') })))
+  const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK'), room: x.app.block.includes('SECRETMARK') || 'collab' in JSON.parse(x.app.block) })))
   ok(imported.length === 1 && imported[0].format === 'bento/draw' && imported[0].title === 'Untitled drawing' && imported[0].mark,
     'importing the file makes a drawing page with its content')
+  ok(imported.length === 1 && imported[0].room === false, 'an imported document keeps no live room or private keys (a shared space would hand them on)')
+
 
   ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`)
 } finally {
