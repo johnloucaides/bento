@@ -230,7 +230,7 @@ console.log('\nevery restore path uses the gate\n')
   const offer = main.slice(main.indexOf('async function offerRecovery('), main.indexOf('async function offerRecovery(') + 2400)
   ok(/recoveryOffered\(snap\.json, doc, snap\.at\)/.test(offer), 'the recovery check gates before offering (timed by the snapshot)')
   ok(/recoverInto\(store, snap\)/.test(offer), 'the banner\'s Restore goes through recoverInto (restoreInto, \'recover\')')
-  ok(/restoreVersion\((h\.)?store, v\.json\)/.test(about), 'History\'s Restore goes through restoreVersion (restoreInto, \'back\')')
+  ok(/restoreVersion\((h\.)?store, snap\.json\)/.test(about), 'History\'s Restore goes through restoreVersion (restoreInto, \'back\')')
   ok(!/JSON\.parse\((snap|v)\.json\)/.test(main + about), 'no raw JSON.parse of a stored entry remains')
   // the in-file timeline (history.ts) is the document's own, but what it
   // applies is still parsed, sanitized and given the live identity

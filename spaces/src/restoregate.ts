@@ -43,7 +43,7 @@
 //
 // Deliberately free of the editor, so the rig runs it in node.
 
-import { parseDoc, docContentKey, type SpacesDoc } from './model.ts'
+import { parseDoc, sameDocContent, type SpacesDoc } from './model.ts'
 import { sanitizeInline } from './sanitize.ts'
 import { rulesFor, restoreAt, type Store } from './store.ts'
 import { applyRestore, type RestoreDirection } from '../../kernel/src/docfields.ts'
@@ -116,7 +116,7 @@ function gateOnly(json: unknown, live: SpacesDoc): Gated {
  */
 export function recoveryOffered(json: unknown, live: SpacesDoc, at?: number): boolean {
   const g = gateRestored(json, live, 'recover', at)
-  return g.ok && docContentKey(g.doc) !== docContentKey(live)
+  return g.ok && !sameDocContent(g.doc, live)
 }
 
 /**

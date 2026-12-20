@@ -19,7 +19,7 @@ import {
   isBodySealed,
 } from '../../kernel/src/save.ts'
 import { setTabTitle, setNeutralTabTitle } from './tabtitle.ts'
-import { putRecovery, getRecovery, clearRecovery, clearVersions, pruneOld, addVersion } from '../../kernel/src/autosave.ts'
+import { checkpointRecovery, getRecovery, clearRecovery, clearVersions, pruneOld, addVersion } from '../../kernel/src/autosave.ts'
 import { APP_VERSION, applyUpdateInPlace } from '../../kernel/src/update.ts'
 import { t, locale, applyDirection } from './i18n'
 import { i18nApi } from '../../kernel/src/i18n.ts'
@@ -477,11 +477,12 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // password, and its snapshot would be the same plaintext on disk.
     if (isBodySealed()) return
     timer = setTimeout(() => {
-      void putRecovery(store.doc)
-      if (Date.now() - lastVersionAt > VERSION_EVERY_MS) {
-        lastVersionAt = Date.now()
-        void addVersion(store.doc)
-      }
+      // ONE CAPTURE for the recovery copy and, when one is due, the kept
+      // version: `checkpointRecovery` serializes the space (every image in
+      // the asset pool included) once and writes both from it.
+      const versionDue = Date.now() - lastVersionAt > VERSION_EVERY_MS
+      if (versionDue) lastVersionAt = Date.now()
+      void checkpointRecovery(store.doc, versionDue)
     }, 2500)
   })
   void pruneOld()
