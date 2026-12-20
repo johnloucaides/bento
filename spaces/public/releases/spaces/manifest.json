@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.0\",\"sha256\":\"12a09b305735d6abdeeaa9759d52c002f2d76b6396d5aedc008198baac32ff21\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"notes\":\"First jlbento release\",\"at\":\"2026-12-20T06:39:25.677Z\"}",
-  "sig": "bc5cmC4uOAoZl7mXwFujGKVsgRYteUNCHHDGSGDUcJANbOoOeCl0Qo32/eQjhvUioDGgxrhIxc59aScQBiUmFjVx8WI8nhjbEzDnYRD91g5LQiffW7+urtWjKPCjHWcg"
+  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.1\",\"sha256\":\"0d808eb80ce567467013c0750a95c9d6d615dfac6f48bab9df7607d66f1a2b05\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"at\":\"2026-12-20T07:06:20.379Z\"}",
+  "sig": "8wHyhOoN+5JO2XTntISq1WtugMn3b6rB4QPRKv2Aa5Xu56C3n9i3CE3RYFskqdrey1YgquYUkpUUhEIF+1IsswA2IrNt1oS91AmqCmmtSe88dj43ylYfls8Bo4wW0Gwu"
 }
