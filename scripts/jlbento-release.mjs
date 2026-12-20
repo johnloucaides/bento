@@ -29,7 +29,8 @@
 // here writes it anywhere.
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gateShell } from './shell-gate.mjs'
@@ -99,36 +100,51 @@ execFileSync('npm', ['run', 'build:single'], { cwd: appDir, stdio: 'inherit' })
 const built = join(appDir, 'dist-single', app.shell)
 gateShell(built)
 
-mkdirSync(out, { recursive: true })
-const shell = join(out, app.shell)
-copyFileSync(built, shell)
-const signArgs = [
-  join(root, 'scripts/sign-release.mjs'), shell,
-  '--app', app.appId,
-  '--version', version,
-  '--url', `${origin}/releases/${name}/${app.shell}`,
-  '--out', manifestPath,
-]
-if (notes) signArgs.push('--notes', notes)
-if (key) signArgs.push('--key', key)
-execFileSync('node', signArgs, { stdio: 'inherit' })
+// STAGED APART until it verifies. Everything is built and signed in a
+// temporary folder, and the release folder is replaced only once the whole
+// set verifies. A failed run (no key, the wrong key, a build error) leaves the
+// staged release exactly as it was, so it keeps working and the run can be
+// retried at the same version.
+const stage = mkdtempSync(join(tmpdir(), `jlbento-${name}-`))
+try {
+  const shell = join(stage, app.shell)
+  copyFileSync(built, shell)
+  const signArgs = [
+    join(root, 'scripts/sign-release.mjs'), shell,
+    '--app', app.appId,
+    '--version', version,
+    '--url', `${origin}/releases/${name}/${app.shell}`,
+    '--out', join(stage, 'manifest.json'),
+  ]
+  if (notes) signArgs.push('--notes', notes)
+  if (key) signArgs.push('--key', key)
+  execFileSync('node', signArgs, { stdio: 'inherit' })
 
-if (app.packs) {
-  const packsOut = join(out, 'packs')
-  if (existsSync(packsOut)) for (const f of readdirSync(packsOut)) rmSync(join(packsOut, f))
-  execFileSync('node', [join(root, 'scripts/build-i18n.mjs'), '--packs', packsOut], { stdio: 'inherit' })
-  const packArgs = [join(root, 'scripts/sign-packs.mjs'), packsOut, '--out', join(out, 'packs.json'), '--version', version]
-  if (key) packArgs.push('--key', key)
-  execFileSync('node', packArgs, { stdio: 'inherit' })
-}
-
-for (const f of ['manifest.json', ...(app.packs ? ['packs.json'] : [])]) {
-  try {
-    verifyEnvelope(readFileSync(join(out, f), 'utf8'), publicJwk)
-  } catch (e) {
-    console.error(`${f} does not verify against RELEASE_KEY_JWK in kernel/src/channel.ts (${e.message}): was it signed with another key?`)
-    process.exit(1)
+  if (app.packs) {
+    const packsOut = join(stage, 'packs')
+    execFileSync('node', [join(root, 'scripts/build-i18n.mjs'), '--packs', packsOut], { stdio: 'inherit' })
+    const packArgs = [join(root, 'scripts/sign-packs.mjs'), packsOut, '--out', join(stage, 'packs.json'), '--version', version]
+    if (key) packArgs.push('--key', key)
+    execFileSync('node', packArgs, { stdio: 'inherit' })
   }
+
+  for (const f of ['manifest.json', ...(app.packs ? ['packs.json'] : [])]) {
+    try {
+      verifyEnvelope(readFileSync(join(stage, f), 'utf8'), publicJwk)
+    } catch (e) {
+      throw new Error(`${f} does not verify against RELEASE_KEY_JWK in kernel/src/channel.ts (${e.message}): was it signed with another key?`)
+    }
+  }
+
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(dirname(out), { recursive: true })
+  cpSync(stage, out, { recursive: true })
+} catch (e) {
+  console.error(`\n✗ ${e.message ?? e}\n  The staged release in ${app.dir}/public/releases/${name}/ is unchanged.`)
+  process.exitCode = 1
+} finally {
+  rmSync(stage, { recursive: true, force: true })
 }
+if (process.exitCode) process.exit()
 console.log(`\n✓ ${app.label} ${version} staged in ${app.dir}/public/releases/${name}/`)
 console.log(`  Commit that folder and push; once Render deploys, files ask ${origin}/releases/${name}/manifest.json`)

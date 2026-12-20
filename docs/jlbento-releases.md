@@ -2,8 +2,10 @@
 
 A downloaded jlbento file (bento/slides, dash, spaces or draw) checks for
 updates on that app's own Render site, not on upstream's bento.page. It
-accepts only releases signed with the jlbento key. The private key stays
-offline with you; the apps embed only its public half.
+accepts only releases signed with the jlbento key: ECDSA P-384, signing with
+SHA-384. The private key stays offline with you; the apps embed only its
+public half. (Upstream's key is P-256 with SHA-256; the code picks the hash
+from the key's curve, so both work.)
 
 | App | Site | Manifest a downloaded file asks for |
 | --- | --- | --- |
@@ -18,20 +20,19 @@ All of this is set in one place, `kernel/src/channel.ts`.
 
 ## One-time setup
 
-1. **Make the key, on your own machine**, in a clone of this repository:
+1. **The key.** Done for the current key: its public half is in
+   `RELEASE_KEY_JWK` in `kernel/src/channel.ts`, and the private half is in
+   `~/.bento/release-key.json` on the maintainer's machine. Back that file up
+   somewhere safe and never commit it: if it is lost, no file already shipped
+   can be updated again, and anyone who has it can sign an update.
 
-   ```bash
-   node scripts/keygen.mjs
-   ```
+   A new key is made with `node scripts/keygen.mjs` (P-384 by default; pass
+   `--curve P-256` for upstream's curve). Replacing the key orphans every file
+   already shipped, which keeps trusting the old one.
 
-   It writes the private key to `~/.bento/release-key.json` and prints the
-   public key. Back the private key up somewhere safe and never commit it: if
-   it is lost, no file already shipped can be updated again, and anyone who
-   has it can sign an update.
-
-2. **Put the public key in the apps.** Copy the printed `x` and `y` into
-   `RELEASE_KEY_JWK` in `kernel/src/channel.ts`, then commit and merge. Until
-   then the check reports that it could not check.
+2. **The sites build from `main` with auto-deploy on**, so whatever key is in
+   `channel.ts` when a change merges is the key every file downloaded from then
+   on trusts, permanently.
 
 3. **Let downloaded files read the release folder.** A file opened from disk
    can only fetch from a site that allows it. In the Render dashboard, for each

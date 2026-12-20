@@ -9,8 +9,10 @@
 // scripts/jlbento-release.mjs into <app>/public/releases/<app>/ so every
 // Render build serves them as they were signed.
 //
-// RELEASE_KEY_JWK is the PUBLIC half of the jlbento signing key. The private
-// half stays offline with the maintainer, made by `node scripts/keygen.mjs`.
+// RELEASE_KEY_JWK is the PUBLIC half of the jlbento signing key, a P-384 key
+// (signatures are ECDSA P-384 / SHA-384, update.ts releaseAlgorithm). The
+// private half stays offline with the maintainer, made by
+// `node scripts/keygen.mjs`.
 // Every app passes this key to configureApp, so a jlbento file accepts only a
 // manifest signed with it, never one signed for upstream bento.page, which
 // would turn the file into upstream's app and drop this fork's changes.
@@ -34,7 +36,7 @@ export const releaseManifestUrl = (app: ChannelApp): string => `${releaseChannel
 
 export const RELEASE_KEY_JWK = {
   kty: 'EC',
-  crv: 'P-256',
-  x: 'REPLACE_WITH_PUBLIC_X',
-  y: 'REPLACE_WITH_PUBLIC_Y',
+  crv: 'P-384',
+  x: 'AxfKPePARpYJvHhUR8qx2NQnMJDaRsD9OsIx-vGySIkPceyU6nG6VV84SlpBo2do',
+  y: 'ORYaTB0V_SExBV53ppUCDXzhi7XDAtAcZKjbII2x3MMfy0aAPCdtZVuojiLVuLiF',
 } as const
