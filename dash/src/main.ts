@@ -30,7 +30,7 @@ import {
   currentFileName,
 } from '../../kernel/src/save.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
-import { checkpointRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
+import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
 import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
 import { runSql, sqlRows } from './sql.ts'
@@ -1546,11 +1546,26 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // --- dirty + autosave
   let dirty = false
   let timer: number | undefined
+  /** a checkpoint is scheduled and has not fired yet */
+  let checkpointDue = false
   const markDirty = () => {
     dirty = true
     dirtyEl.hidden = false
+    scheduleCheckpoint()
+  }
+  /** Cancel a scheduled checkpoint; true when there was one to cancel. ⌘S
+   *  holds it while the save runs (see `save` below). */
+  const holdCheckpoint = (): boolean => {
+    const was = checkpointDue
     clearTimeout(timer)
+    checkpointDue = false
+    return was
+  }
+  function scheduleCheckpoint(): void {
+    clearTimeout(timer)
+    checkpointDue = true
     timer = window.setTimeout(() => {
+      checkpointDue = false
       // NEVER write an encrypted workbook's plaintext to IndexedDB. The kernel
       // states the rule in its own header and enforces it in neither place, so
       // every app has to remember — and the second one did not.
@@ -2445,9 +2460,27 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     // A DOWNLOAD wrote a copy to Downloads and left the open file stale, so
     // adopting it would tell the next cycle the file is current when it is the
     // one thing that is not.
+    //
+    // THE CHECKPOINT THE LAST EDIT SCHEDULED IS HELD while this save runs.
+    // Typing and then saving straight away left it to fire mid-save or just
+    // after, capturing the whole workbook into a recovery copy of exactly the
+    // bytes this save writes. If the save lands in the open file and is still
+    // the workbook on screen, the file is the backstop: the held checkpoint is
+    // dropped and the recovery copy cleared (otherwise an older copy from
+    // before the save would be offered on the next open). Any other outcome
+    // schedules it again; an edit made during the save schedules its own.
+    // Dropping it keeps its version: the checkpoint is the only thing that
+    // adds to the version timeline, so when the throttle says one is due the
+    // saved workbook goes in instead (versionDue refuses a sealed body).
+    const held = holdCheckpoint()
     const out = await saveRevision(store, (snap) => saveFile(snap),
       (r) => r === 'saved' || r === 'saved-as' ? 'open-file' : r === 'downloaded' ? 'download' : 'nowhere',
       ack)
+    const inOpenFile = out.kind === 'done' && out.landed === 'open-file' && out.current
+    if (inOpenFile) {
+      void clearRecovery(out.doc.docId)
+      if (held && versionDue()) void addVersion(out.doc)
+    } else if (held) scheduleCheckpoint()
     if (out.kind === 'failed') {
       const err = out.error
       toast(t('Save failed — {why}').replace('{why}', err instanceof Error ? err.message : String(err)))
