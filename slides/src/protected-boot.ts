@@ -31,7 +31,7 @@ function fatal(message: string) {
 }
 
 if (!token) {
-  fatal('This protected document cannot be opened: the launch capability is missing or malformed. Close this window and open the document again from the host.')
+  fatal('This preview document cannot be opened: the launch capability is missing or malformed. Close this window and open the document again from the host.')
 } else {
   const lockdown = installProtectedLockdown(window, (what) => {
     // say what was refused; never what it contained
@@ -41,5 +41,5 @@ if (!token) {
   Object.defineProperty(window, '__bentoProtectedBlocked', { get: () => lockdown.blocked(), configurable: false })
   import('./protected-app')
     .then(({ mountProtected }) => mountProtected(token, { app: app!, status, mode: document.getElementById('bento-protected-mode') }))
-    .catch(() => fatal('This protected document could not be opened. Nothing was saved. Close this window and try again from the host.'))
+    .catch(() => fatal('This preview document could not be opened. Nothing was saved. Close this window and try again from the host.'))
 }

@@ -32,7 +32,9 @@ import type { ProtectedEditorMode, ProtectedRefusal } from './editor/protected-m
 /** Status line text. "Saved" is said only after the host acknowledged a durable commit. */
 export const STATUS: Record<SaveState | 'saving', string> = {
   saving: 'Saving to the host…',
-  saved: 'Saved (durable on the host)',
+  // The A0 preview host keeps the workspace in memory only (no KAS), so this
+  // says what the host acknowledged, not where it keeps it; the banner says that.
+  saved: 'Saved (acknowledged by the host)',
   dirty: 'Unsaved changes',
   retry: 'Error: not saved. Press Save (⌘S) to retry',
   conflict: 'Conflict: a newer revision exists on the host. This copy was not saved',
@@ -40,10 +42,10 @@ export const STATUS: Record<SaveState | 'saving', string> = {
   closed: 'Closed',
 }
 const REFUSED: Record<ProtectedRefusal, string> = {
-  copy: 'Copy to the clipboard is off in protected mode',
-  print: 'Printing is off in protected mode',
-  export: 'Export is off in protected mode',
-  'open-file': 'Opening other files is off in protected mode',
+  copy: 'Copy to the clipboard is off in this preview',
+  print: 'Printing is off in this preview',
+  export: 'Export is off in this preview',
+  'open-file': 'Opening other files is off in this preview',
 }
 
 export interface ProtectedChrome {
@@ -55,7 +57,9 @@ export interface ProtectedChrome {
 export async function mountProtected(token: string, chrome: ProtectedChrome) {
   configureApp({
     appId: 'bento-slides',
-    appName: 'bento/slides',
+    // the window title is built from this: the A0 preview never reads as
+    // protected use (Forge owner note on #1965, 2026-12-14)
+    appName: 'bento/slides (A0 preview, not protected)',
     // never fetched: update checks are off in protected mode (and blocked)
     manifestUrl: 'https://bento.page/releases/slides/manifest.json',
   })
@@ -88,7 +92,7 @@ export async function mountProtected(token: string, chrome: ProtectedChrome) {
       notice = window.setTimeout(() => { if (chrome.status?.textContent === REFUSED[what]) say(prev, prevState) }, 3000)
     },
   }
-  if (chrome.mode) chrome.mode.textContent = readOnly ? 'View only' : 'Protected editing'
+  if (chrome.mode) chrome.mode.textContent = readOnly ? 'View only' : 'Editing (preview: not protected, not encrypted)'
   document.body.classList.toggle('bento-protected-view', readOnly)
 
   try {

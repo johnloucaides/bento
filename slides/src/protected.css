@@ -27,6 +27,7 @@ body.bento-protected #app {
 }
 #bento-protected-banner .bp-unverified { letter-spacing: 0.12em; }
 #bento-protected-banner .bp-mode { opacity: 0.85; }
+#bento-protected-banner .bp-preview { opacity: 0.85; font-size: 0.92em; }
 #bento-protected-banner .bp-status { margin-inline-start: auto; font-weight: 500; }
 #bento-protected-banner .bp-status[data-state='saved'] { color: #c8f7c5; }
 #bento-protected-banner .bp-status[data-state='retry'],

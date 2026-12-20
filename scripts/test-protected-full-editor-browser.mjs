@@ -246,6 +246,10 @@ async function page0Banner(origin) {
   ok(!withContent.equals(without), 'the elements paint pixels on the canvas (screenshot differs with them hidden)')
   ok(await page.locator('.ed-thumbs .bento-slide, .ed-thumbs [data-el-id]').count() > 0, 'the slide list renders thumbnails')
   ok(/PLATFORM NOT VERIFIED/.test(await page.locator('#bento-protected-banner').textContent()), 'the banner says PLATFORM NOT VERIFIED')
+  ok(/no KAS, no encryption/.test(await page.locator('#bento-protected-banner').textContent()), 'the banner says there is no KAS and no encryption')
+  ok(/not protected/.test(await page.locator('#bento-protected-banner').textContent()), 'the banner says the preview is not protected')
+  ok(/not protected/.test(await page.title()), `the window title says not protected (${await page.title()})`)
+  ok(/not protected, not encrypted/.test(await page.locator('#bento-protected-mode').textContent()), 'the mode label does not claim protected editing')
   ok(await page.locator('[data-cmd="export-pdf"], .ed-save-menu, .ed-help-menu, [data-cmd="preferences"]').count() === 0, 'no Print, save-as, Help links or Preferences in the bar')
 
   // edit a text element on the canvas
@@ -262,7 +266,7 @@ async function page0Banner(origin) {
   ok(/Edited under protection/.test(await page.locator('.ed-stage-scale [data-el-id="a"]').textContent()), 'a text element is edited on the canvas')
   await waitStatus(page, /Unsaved changes|Saving/)
   await page.keyboard.press('ControlOrMeta+s')
-  await waitStatus(page, /^Saved \(durable on the host\)$/)
+  await waitStatus(page, /^Saved \(acknowledged by the host\)$/)
   ok(host.state.commits.length === 1 && JSON.parse(host.state.commits[0].json).slides[0].elements.find((e) => e.id === 'a').html === 'Edited under protection',
     '⌘S commits the edited document through the channel')
   ok(!!host.state.commits[0] && JSON.parse(host.state.commits[0].json).docId === doc.docId, 'the commit keeps the document identity')
@@ -283,7 +287,7 @@ async function page0Banner(origin) {
   ok(host.state.commits.length === 2, 'a 500 from the host is shown as an error, and nothing claims saved')
   host.state.next = 'commit'
   await page.keyboard.press('ControlOrMeta+s')
-  await waitStatus(page, /^Saved \(durable on the host\)$/)
+  await waitStatus(page, /^Saved \(acknowledged by the host\)$/)
   const ops = host.state.operations
   ok(host.state.commits.length === 3 && ops.at(-1) === ops.at(-2), 'the retry resends the same operation id and is then saved')
   host.state.next = 'conflict'
