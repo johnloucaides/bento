@@ -48,7 +48,7 @@ import { openDialog } from './dialog.ts'
 import { openSettings, updateWaiting, type SettingsHooks } from './settings.ts'
 import { APP_VERSION } from '../../kernel/src/update.ts'
 import { canWriteInPlace, isBodySealed, openedFileName } from '../../kernel/src/save.ts'
-import { addVersion, listVersions } from '../../kernel/src/autosave.ts'
+import { listVersionSummaries, readVersion } from '../../kernel/src/autosave.ts'
 // CIRCULAR, DELIBERATELY, and safe: recovery.ts imports `planReplace` from
 // here. Both directions are used only inside function bodies — nothing at
 // the time either is called, under Node's loader and Vite's bundler alike.
@@ -179,19 +179,22 @@ const VERSION_EVERY_MS = 120_000
 let lastVersionAt = 0
 
 /**
- * Add this workbook to the local timeline the About dialog restores from,
- * at most once per VERSION_EVERY_MS.
+ * Whether this checkpoint should also add a version to the local timeline the
+ * About dialog restores from: at most once per VERSION_EVERY_MS. Answering yes
+ * starts the next interval, so ask only when the checkpoint is being written —
+ * main.ts hands the answer to `checkpointRecovery`, which captures the workbook
+ * once for both the recovery copy and the version.
  *
  * NEVER for an encrypted workbook: a snapshot is the document as plain JSON,
  * so writing one puts in IndexedDB exactly what the password exists to keep off
  * the disk. The kernel does not guard this — every app has to, and dash already
- * remembers it for `putRecovery`; this is the second store and the same rule.
+ * remembers it for the recovery copy; this is the second store and the same rule.
  */
-export async function rememberVersion(doc: DashDoc): Promise<void> {
-  if (isBodySealed()) return
-  if (Date.now() - lastVersionAt < VERSION_EVERY_MS) return
-  lastVersionAt = Date.now()
-  await addVersion(doc)
+export function versionDue(now = Date.now()): boolean {
+  if (isBodySealed()) return false
+  if (now - lastVersionAt < VERSION_EVERY_MS) return false
+  lastVersionAt = now
+  return true
 }
 
 // --- the dialog ---------------------------------------------------------------
@@ -334,16 +337,21 @@ export function openVersionHistory(hooks: AboutHooks): void {
   versions.className = 'dx-about-vers'
   card.append(versions)
   card.append(note(t('Versions are kept in this browser only — never in the file, never online. Restoring replaces the whole workbook, and offers one undo.')))
-  void listVersions(store.doc.docId).then((list) => {
+  // SUMMARIES, NOT BODIES: a row needs only its time. Each version of a big
+  // workbook is the whole workbook as JSON, so listing bodies held every one
+  // of them in memory just to draw the list. The chosen one is read on click.
+  const docId = store.doc.docId
+  let restoring = false
+  void listVersionSummaries(docId).then((list) => {
     if (!list.length) {
       versions.replaceChildren(note(t('No versions kept yet — they accumulate as you edit.')))
       return
     }
-    versions.replaceChildren(...list.map((snap, i) => {
+    versions.replaceChildren(...list.map((v, i) => {
       const b = document.createElement('button')
       b.className = 'dx-about-ver'
       b.disabled = store.readOnly
-      const stamp = new Date(snap.at).toLocaleString([], {
+      const stamp = new Date(v.at).toLocaleString([], {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
       })
       const when = document.createElement('span')
@@ -351,7 +359,13 @@ export function openVersionHistory(hooks: AboutHooks): void {
       const doIt = document.createElement('span')
       doIt.textContent = t('Restore')
       b.append(when, doIt)
-      b.addEventListener('click', () => {
+      b.addEventListener('click', async () => {
+        if (restoring || store.doc.docId !== docId) return
+        restoring = true
+        let snap: Awaited<ReturnType<typeof readVersion>>
+        try { snap = await readVersion(docId, v.id) } finally { restoring = false }
+        if (!b.isConnected || store.doc.docId !== docId) return
+        if (!snap) { alert(t('That version could not be read.')); return }
         // A snapshot is this app's own JSON, but it is still parsed rather than
         // trusted: it may predate an id repair, or a sheet this build refuses.
         // And its docId, room, keys and locks are THIS workbook's, not the

@@ -102,6 +102,21 @@ export type SaveOutcome<T> =
  * write-back cycle compares against it, and adopting after the queue moved on
  * would let that cycle see a stale baseline.
  */
+/**
+ * Which live document, at which `store.revision`, each queued snapshot was
+ * copied from. Recorded on the first line of the queue's write callback: the
+ * SaveQueue calls it synchronously right after `copy(live)`, so the store
+ * cannot have moved in between.
+ *
+ * Write-back uses it as its "did this change since the last write?" key
+ * (writeback.ts `writeKey`). The alternative, a stable stringify of the whole
+ * workbook on every cycle, is tens of megabytes of string for a big one —
+ * twice per cycle, once for the snapshot and once for the baseline.
+ */
+export interface Origin { live: DashDoc; revision: number }
+const origins = new WeakMap<DashDoc, Origin>()
+export const originOf = (snapshot: DashDoc): Origin | undefined => origins.get(snapshot)
+
 export async function saveRevision<T>(
   store: Store,
   write: (snapshot: DashDoc) => Promise<T>,
@@ -113,6 +128,7 @@ export async function saveRevision<T>(
   let saved
   try {
     saved = await saving.queue.run(() => store.endRun(), async (snapshot) => {
+      origins.set(snapshot, { live: store.doc, revision: store.revision })
       // Checked HERE, when the write is about to happen — not only when it was
       // asked for. A write queued behind an in-place update passed every
       // earlier check and would otherwise write the old shell straight back.

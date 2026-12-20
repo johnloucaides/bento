@@ -38,8 +38,8 @@ registerHooks({
   },
 })
 
-const { planReplace, duplicateWorkbook, workbookStats, shouldCheckAtLaunch } =
-  await import('../dash/src/about.ts')
+const aboutModule = await import('../dash/src/about.ts')
+const { planReplace, duplicateWorkbook, workbookStats, shouldCheckAtLaunch } = aboutModule
 const { parseDoc } = await import('../dash/src/model.ts')
 type DashDoc = import('../dash/src/model.ts').DashDoc
 
@@ -182,6 +182,19 @@ const workbook = (sheetIds: string[], extra: Record<string, unknown> = {}): Dash
     'Offline mode wins over everything, including an explicit opt-in')
   ok(shouldCheckAtLaunch({ saved: false, autoCheck: false, offline: true }) === false,
     'and all three off is still off (no accidental OR)')
+}
+
+console.log('\nversionDue — at most one kept version per two minutes of checkpoints')
+{
+  const t0 = 10_000_000
+  // read off the module rather than destructured, so a build without it fails
+  // these rows instead of crashing the rig
+  const versionDue = (now: number): boolean =>
+    typeof (aboutModule as { versionDue?: unknown }).versionDue === 'function' &&
+    (aboutModule as unknown as { versionDue: (n: number) => boolean }).versionDue(now)
+  ok(versionDue(t0), 'the first checkpoint keeps a version')
+  ok(!versionDue(t0 + 60_000), 'one a minute later does not')
+  ok(versionDue(t0 + 120_000), 'one two minutes after the last kept version does')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

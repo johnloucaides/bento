@@ -30,9 +30,9 @@ import {
   currentFileName,
 } from '../../kernel/src/save.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
-import { putRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
+import { checkpointRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
-import { mountAbout, openAbout, openSettings, rememberVersion, checkAtLaunch } from './about.ts'
+import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
 import { runSql, sqlRows } from './sql.ts'
 import { mountPanels, KIT, type Panels } from './panels.ts'
 import { installStory, closeStoryEditor } from './story.ts'
@@ -1568,7 +1568,13 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
         // debounced edit would be noise, and the fact does not change during a
         // session — but somebody editing for an hour on the assumption that a
         // crash costs them nothing deserves to know it costs them everything.
-        void putRecovery(store.doc).then((stored) => {
+        //
+        // ONE CAPTURE for the recovery copy and, when one is due, the kept
+        // version: `checkpointRecovery` serializes the workbook once and writes
+        // both from it. Two calls captured a big workbook twice. The version is
+        // throttled by `versionDue` (about.ts), which also refuses an encrypted
+        // workbook for the same reason the recovery copy does.
+        void checkpointRecovery(store.doc, versionDue()).then((stored) => {
           // A REFUSED copy (too large for the per-document store) is a different
           // fact from a browser with no storage, and has its own message — see
           // onRecoveryOff below. Saying "this browser will not keep a backup"
@@ -1577,14 +1583,11 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
           warnedNoBackstop = true
           toast(t('This browser will not keep a local backup of your work. Save the file yourself to keep changes.'))
         })
-        // the timeline the About dialog restores from — throttled inside, and
-        // it refuses an encrypted workbook for the same reason putRecovery does
-        void rememberVersion(store.doc)
       }
       // …AND THE FILE ITSELF. Deliberately outside the `isBodySealed`
       // guard above: that guard is about writing PLAINTEXT into IndexedDB,
       // and this writes the workbook's own file through the encryption-aware
-      // `serializeAuto`. See writeback.ts's header — two channels, two rules.
+      // kernel save output. See writeback.ts's header — two channels, two rules.
       void runWriteBack()
     }, 2500)
   }

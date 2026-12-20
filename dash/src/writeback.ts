@@ -21,7 +21,7 @@
 //     storage. For an encrypted workbook that is precisely what the password
 //     exists to prevent, so main.ts and about.ts both refuse it. Correct.
 //   · File write-back — writes the file the workbook already lives in, through
-//     `serializeAuto`, which is the encryption-aware path (kernel/src/save.ts):
+//     the kernel's save output, which is the encryption-aware path (kernel/src/save.ts):
 //     a password-protected workbook is re-encrypted with the password held in
 //     memory and the bytes on disk stay ciphertext. Nothing new reaches the
 //     disk that a manual ⌘S would not have written to the same path a moment
@@ -62,16 +62,26 @@
 //      Access API, so there is no file to write to. Nothing is claimed; the
 //      IndexedDB snapshot stays the only backstop and main.ts already tells the
 //      author when even that is unavailable.
-//   4. UNCHANGED. Compared by CONTENT (`contentKey`, recovery.ts) against what
-//      was last written, not by a dirty flag. `doc` events fire for reasons
-//      that do not change the document, and a workbook can be tens of MB —
-//      re-serializing and rewriting the whole shell to store identical bytes
-//      is a visible stall on the grid for no gain. Sharing recovery.ts's key
-//      also means write-back and the recovery banner can never disagree about
-//      what "changed" means.
+//   4. UNCHANGED. Compared against what was last written, not by a dirty flag
+//      — re-serializing and rewriting a tens-of-MB shell to store identical
+//      bytes is a visible stall on the grid for no gain. The comparison is by
+//      REVISION (`writeKey` below): the live document and `store.revision` a
+//      queued snapshot was copied from. It used to be by content (`contentKey`,
+//      recovery.ts), which meant stringifying the whole workbook twice a cycle
+//      to find out. The revision moves on every document change, so a skip is
+//      never wrong; a `doc` event that changed nothing now costs one write it
+//      used to skip, which is the safe side. Documents that did not come
+//      through the queue still compare by content.
+//
+// THE WRITE ITSELF goes through the kernel's bounded writer
+// (`writeDocumentRevision`), the same preparation ⌘S uses: the shell is
+// written in parts rather than built as one string first. An encrypted or
+// hosted workbook takes the kernel's whole-file `serializeAuto` path inside it,
+// so the encryption rule above still holds.
 
-import { hasFileHandle, writeUpdatedFile, serializeAuto } from '../../kernel/src/save.ts'
+import { hasFileHandle, writeDocumentRevision } from '../../kernel/src/save.ts'
 import { contentKey } from './recovery.ts'
+import { originOf, type Origin } from './saving.ts'
 import type { DashDoc } from './model.ts'
 
 // --- the decision ------------------------------------------------------------
@@ -92,8 +102,10 @@ export interface PlanInput {
   readOnly: boolean
   /** a writable File System Access handle is held — `hasFileHandle()` */
   hasHandle: boolean
-  /** `contentKey` of the last bytes this session actually got onto disk, or null */
+  /** `writeKey` of the last bytes this session actually got onto disk, or null */
   lastWritten: string | null
+  /** `writeKey(doc)`, when the caller has it already; computed here if not */
+  key?: string
 }
 
 export type Plan = { write: true; key: string } | { write: false; why: SkipReason }
@@ -111,7 +123,7 @@ export function planWriteBack(input: PlanInput): Plan {
   if (input.readOnly || input.doc.readonly) return { write: false, why: 'read-only' }
   if (input.doc.template) return { write: false, why: 'template' }
   if (!input.hasHandle) return { write: false, why: 'no-handle' }
-  const key = contentKey(input.doc)
+  const key = input.key ?? writeKey(input.doc)
   if (input.lastWritten !== null && key === input.lastWritten) return { write: false, why: 'unchanged' }
   return { write: true, key }
 }
@@ -120,6 +132,31 @@ export function planWriteBack(input: PlanInput): Plan {
 
 /** What the author is told, if anything. `null` is the common case: a
  *  successful cycle in a run of successful cycles says nothing at all. */
+/**
+ * "Is this the document the file already holds?" as a cheap string.
+ *
+ * A snapshot taken through the save queue (saving.ts) knows which live
+ * document and which `store.revision` it was copied from, and the revision
+ * advances on every document change — so that pair names its content without
+ * reading it. A document that did not come through the queue (the rigs, an
+ * adopted document from elsewhere) falls back to `contentKey`, the stable
+ * stringify this used for every cycle before, which for a 30 MB workbook was
+ * two 30 MB strings every 2.5 seconds of editing.
+ *
+ * The price: undo-then-redo back to the written state is a new revision, so it
+ * writes once more than strictly needed. A redundant write is safe; a skipped
+ * one is not, and no change can reuse a revision number on the same document.
+ */
+const liveIds = new WeakMap<DashDoc, number>()
+let nextLiveId = 0
+export function writeKey(doc: DashDoc): string {
+  const origin: Origin | undefined = originOf(doc)
+  if (!origin) return contentKey(doc)
+  let id = liveIds.get(origin.live)
+  if (id === undefined) { id = ++nextLiveId; liveIds.set(origin.live, id) }
+  return `rev:${id}:${origin.revision}`
+}
+
 export type Notice =
   | { say: 'saved' }
   /** the first write after a run of failures — the file is current again, and
@@ -178,9 +215,14 @@ export function nextNotice(prev: NoticeState, out: Outcome): { state: NoticeStat
  */
 export interface WriteBackDeps {
   hasHandle: () => boolean
+  /** Serialize and write in one step — the kernel's bounded writer, which
+   *  streams the file in parts instead of building it as one string (and
+   *  falls back to the encryption-aware whole-file path when the workbook is
+   *  encrypted or hosted). Used instead of `serialize` + `write` when given. */
+  writeDoc?: (doc: DashDoc) => Promise<void>
   /** encryption-aware; an encrypted workbook stays ciphertext on disk */
-  serialize: (doc: DashDoc) => Promise<string>
-  write: (html: string) => Promise<void>
+  serialize?: (doc: DashDoc) => Promise<string>
+  write?: (html: string) => Promise<void>
   /** stamp live-collaboration state into the document just before it is
    *  serialized, so a copy edited offline can rejoin as a fork (PLATFORM §5) */
   stamp?: (doc: DashDoc) => void
@@ -188,8 +230,9 @@ export interface WriteBackDeps {
 
 export const liveDeps = (): WriteBackDeps => ({
   hasHandle: hasFileHandle,
-  serialize: serializeAuto,
-  write: writeUpdatedFile,
+  // the same preparation ⌘S uses (kernel `prepareSaveOutput`), so write-back
+  // still writes exactly what a manual save writes
+  writeDoc: writeDocumentRevision,
 })
 
 /**
@@ -233,7 +276,10 @@ export class FileWriteBack {
     let outcome: Outcome
     try {
       this.deps.stamp?.(doc)
-      await this.deps.write(await this.deps.serialize(doc))
+      const { writeDoc, serialize, write } = this.deps
+      if (writeDoc) await writeDoc(doc)
+      else if (serialize && write) await write(await serialize(doc))
+      else throw new Error('write-back has no way to write')
       // Recorded only AFTER the write resolves. Recording the intent would
       // make a failed cycle look "unchanged" to the next one, so a permanent
       // failure would be reported once and then silently skipped forever.
@@ -258,7 +304,7 @@ export class FileWriteBack {
    * would tell the author their save did not land.
    */
   adopt(doc: DashDoc): void {
-    this.lastWritten = contentKey(doc)
+    this.lastWritten = writeKey(doc)
     this.notice = freshNotice()
   }
 }
