@@ -1,0 +1,129 @@
+// Experimental host-mounted editor surface. No standalone boot, file picker,
+// shell serializer, collaboration, clipboard API, or browser storage.
+// This is not confinement: the host must isolate and destroy the renderer.
+import type { SaveState } from './protected-document'
+
+export interface EditorDoc {
+  docId: string
+  title: string
+  slides: { id: string; notes: string }[]
+}
+export interface EditorSession<D extends EditorDoc> {
+  store: { doc: D; dirty: boolean; readOnly: boolean; commit(change: () => void): void }
+  save(): Promise<SaveState>
+  status(): SaveState
+  close(): Promise<void>
+}
+export interface EditorExtensionContext<D extends EditorDoc> {
+  doc: () => D; index: () => number; writable: () => boolean
+  commit: (change: () => void) => void; changed: () => void
+}
+export type EditorExtension<D extends EditorDoc> = (root: HTMLElement, ctx: EditorExtensionContext<D>) => { refresh(): void; close(): void }
+export interface EditorLabels {
+  title: string; notes: string; slide: string; save: string; close: string
+  previous: string; next: string; readOnly: string; saving: string
+  states: Record<SaveState, string>
+}
+
+// A failed/uncertain save requires explicit retry. Successful saves with newer
+// edits schedule another pass; continuous typing coalesces into one snapshot.
+// No asynchronous completion may reschedule work after close.
+export function createProtectedAutosave(session: Pick<EditorSession<EditorDoc>, 'save' | 'status' | 'close'>,
+  report: (state: SaveState | 'saving') => void, delay = 2500) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let running: Promise<SaveState> | undefined
+  let closed = false
+  const cancel = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined }
+  const changed = () => {
+    if (closed) return
+    const state = session.status()
+    if (state === 'conflict' || state === 'denied' || state === 'closed' || state === 'retry') { report(state); return }
+    if (running) return
+    cancel(); report('dirty')
+    timer = setTimeout(() => { timer = undefined; void save() }, delay)
+  }
+  const save = (): Promise<SaveState> => {
+    if (closed) return Promise.resolve('closed')
+    if (running) return running
+    cancel(); report('saving')
+    running = Promise.resolve().then(() => closed ? 'closed' as const : session.save()).catch(() => 'retry' as const).then(state => {
+      running = undefined
+      if (closed) return 'closed'
+      report(state)
+      if (state === 'dirty') changed()
+      return state
+    })
+    return running
+  }
+  const close = async () => {
+    if (closed) return
+    closed = true; cancel(); report('closed'); await session.close()
+  }
+  return { changed, save, close }
+}
+
+// Limited first surface: title and speaker notes. Other slide content is kept
+// in the real Store unchanged. Do not render document HTML or active objects.
+// Host supplies localized labels and controls access to the session channel.
+export function mountProtectedEditor<D extends EditorDoc>(root: HTMLElement, session: EditorSession<D>, labels: EditorLabels, delay = 2500, extension?: EditorExtension<D>) {
+  const document = root.ownerDocument
+  const make = <K extends keyof HTMLElementTagNameMap>(tag: K) => document.createElement(tag)
+  const button = (text: string) => { const b = make('button'); b.type = 'button'; b.textContent = text; return b }
+  const title = make('input'); title.type = 'text'; title.autocomplete = 'off'; title.spellcheck = false
+  const notes = make('textarea'); notes.autocomplete = 'off'; notes.spellcheck = false; notes.rows = 12
+  const titleLabel = make('label'); titleLabel.append(document.createTextNode(labels.title), title)
+  const notesLabel = make('label'); notesLabel.append(document.createTextNode(labels.notes), notes)
+  const previous = button(labels.previous), next = button(labels.next), save = button(labels.save), close = button(labels.close)
+  const slide = make('p'), status = make('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite')
+  let index = 0, closed = false
+  let extra: ReturnType<EditorExtension<D>> | undefined
+  const extraRoot = make('section')
+  const report = (state: SaveState | 'saving') => {
+    if (closed) return
+    status.textContent = state === 'saving' ? labels.saving : labels.states[state]
+    const blocked = session.store.readOnly || state === 'denied' || state === 'closed' || state === 'conflict'
+    const changedPermission = title.readOnly !== blocked
+    title.readOnly = notes.readOnly = blocked
+    if (changedPermission) extra?.refresh()
+    save.disabled = blocked || state === 'saving'
+  }
+  const auto = createProtectedAutosave(session, report, delay)
+  const refresh = () => {
+    title.value = session.store.doc.title
+    notes.value = session.store.doc.slides[index]?.notes ?? ''
+    slide.textContent = labels.slide + ' ' + (index + 1) + ' / ' + session.store.doc.slides.length
+    previous.disabled = index === 0; next.disabled = index >= session.store.doc.slides.length - 1
+    extra?.refresh()
+  }
+  const edit = (field: 'title' | 'notes') => {
+    if (closed || session.store.readOnly || title.readOnly || notes.readOnly) return
+    const current = session.store.doc.slides[index]
+    if (field === 'notes' && !current) return
+    session.store.commit(() => {
+      if (field === 'title') session.store.doc.title = title.value
+      else current.notes = notes.value
+    })
+    auto.changed()
+  }
+  title.addEventListener('input', () => edit('title'))
+  notes.addEventListener('input', () => edit('notes'))
+  previous.addEventListener('click', () => { if (!closed && index > 0) { index--; refresh() } })
+  next.addEventListener('click', () => { if (!closed && index < session.store.doc.slides.length - 1) { index++; refresh() } })
+  save.addEventListener('click', () => { void auto.save() })
+  const shutdown = async () => {
+    if (closed) return
+    closed = true; extra?.close(); title.value = ''; notes.value = ''; root.replaceChildren(); await auto.close()
+  }
+  // Close can lose unsaved edits; host should provide the explicit discard
+  // confirmation. Until then the visible close button cannot discard them.
+  close.addEventListener('click', () => { if (!session.store.dirty) void shutdown().catch(() => {}) })
+  root.replaceChildren(titleLabel, slide, previous, next, extraRoot, notesLabel, save, close, status)
+  refresh(); report(session.status())
+  if (extension) extra = extension(extraRoot, {
+    doc: () => session.store.doc, index: () => index,
+    writable: () => !closed && !session.store.readOnly && !title.readOnly && !notes.readOnly,
+    commit: change => session.store.commit(change), changed: auto.changed,
+  })
+  if (session.store.readOnly) status.textContent = labels.readOnly
+  return { save: auto.save, close: shutdown }
+}

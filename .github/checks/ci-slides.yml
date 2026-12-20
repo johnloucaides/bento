@@ -725,3 +725,37 @@ jobs:
         # exported to an image; alt is role="img" only where it is a picture.
         run: node scripts/test-slides-render-fixes-browser.mjs
 
+
+  # bento.tdf A0: the protected entry (protected.html → dist-protected/), served
+  # like the Forge host shim with a fake RPC. Its own job: it builds its own
+  # entry, which no other job does.
+  slides-protected-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install browser test runtime
+        # Pinned outside app packages: browser automation is not shipped in documents.
+        run: |
+          npm install --prefix "$RUNNER_TEMP/bento-browser" --no-package-lock --ignore-scripts playwright@1.61.1
+          "$RUNNER_TEMP/bento-browser/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/bento-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+      - name: Install slides
+        run: npm ci --prefix slides
+      - name: The protected entry edits, saves and presents with every plaintext output path off in Chromium
+        # The capability leaves the URL at once (missing, malformed or refused:
+        # a fatal error and no further request); the real editor renders the
+        # canvas (measured in pixels), a text edit reaches the host by ⌘S and
+        # by the debounced autosave, the status line says saving, saved, error
+        # (then a same-operation retry) and conflict truthfully; present runs,
+        # steps and exits; a view receipt changes nothing and sends no commit.
+        # Throughout, no native storage, non-RPC network, file picker,
+        # download, print, clipboard write or popup is reached, there is no
+        # CSP violation, and the server sees only the page and the RPC; each of
+        # those APIs called on purpose is refused by the lockdown.
+        run: |
+          npm run build:protected --prefix slides
+          node scripts/test-protected-full-editor-browser.mjs

@@ -60,6 +60,9 @@ export class PropsPanel {
   constructor(
     readonly host: HTMLElement,
     readonly store: Store,
+    /** No Export section (PNG/SVG downloads, clipboard JSON): passed by the
+     *  editor in protected mode only (editor/protected-mode.ts). */
+    readonly noExport = false,
   ) {
     // Selection/slide switches always rebuild — the user acted outside the
     // panel, so whatever input was focused is obsolete. Doc mutations respect
@@ -153,7 +156,7 @@ export class PropsPanel {
     if (els.length === 0) buildSlidePanel(this)
     else if (els.length === 1) this.buildElementPanel(els[0])
     else this.buildMultiPanel(els)
-    buildExport(this, els)
+    if (!this.noExport) buildExport(this, els)
     this.applyAccordion()
     this.mountTabs()
     this.mountContext(els)
