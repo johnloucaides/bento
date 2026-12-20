@@ -374,8 +374,22 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // the store's revision does not move and this write is not made stale.
     // Unconditional on encryption: revisions live inside #bento-doc, so the
     // envelope encrypts them with the pages (unlike addVersion below).
+    //
+    // THE CHECKPOINT THE LAST EDIT SCHEDULED IS HELD while this save runs.
+    // Typing and then saving straight away left it to fire mid-save or just
+    // after, capturing the whole space (every image included) and writing a
+    // recovery copy of exactly the bytes this save puts in the file. If the
+    // save lands and is still the space on screen, the file is the backstop
+    // and the held checkpoint is dropped; any other outcome schedules it again.
+    // An edit made during the save schedules its own, as always.
+    const held = holdCheckpoint()
     const out = await saveRevision(store, saves, (snapshot) => saveFile(snapshot),
       () => { stampSync(store, session); recordOnSave(store); editor.status(t('Saving…')) })
+    // In the open file: an in-place ⌘S ('saved'), or the first save of a space
+    // that had no file yet ('saved-as' — the picker chose the file, and the
+    // kernel now holds its handle, so the next ⌘S rewrites it in place).
+    const inOpenFile = out.kind === 'written' && (out.result === 'saved' || out.result === 'saved-as') && out.current
+    if (held && !inOpenFile) scheduleCheckpoint()
     if (out.kind === 'failed') {
       console.error('bento/spaces: save failed', out.error)
       editor.status(t('Save failed — see console'))
@@ -389,9 +403,13 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // Sealed spaces (a password or the identity seal) keep nothing here, for the
     // reason putRecovery does not.
     if (!isBodySealed()) { void addVersion(out.doc); lastVersionAt = Date.now() }
-    if (out.result === 'saved' && out.current) {
+    if (inOpenFile) {
       // Only when the disk holds what is on screen: after a stale write the
       // recovery snapshot is the one copy of the newer edit.
+      //
+      // 'saved-as' counts. It used to fall through to the blank status, so the
+      // first save of a new space — the most common save there is — said
+      // nothing and kept an out-of-date recovery copy (dash fixed the same).
       void clearRecovery(out.doc.docId)
       // "Saved" is doing real work here: on a browser without file-system
       // access this was a NEW download, and saying so is the difference
@@ -454,8 +472,31 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
   // The kernel caps and prunes the timeline; both stores stay empty while the
   // body is sealed (a password or the identity seal).
   let timer: ReturnType<typeof setTimeout> | undefined
-  store.on('doc', () => {
+  /** a checkpoint is scheduled and has not fired yet */
+  let checkpointDue = false
+  const scheduleCheckpoint = (): void => {
     clearTimeout(timer)
+    if (isBodySealed()) { checkpointDue = false; return }
+    checkpointDue = true
+    timer = setTimeout(() => {
+      checkpointDue = false
+      // ONE CAPTURE for the recovery copy and, when one is due, the kept
+      // version: `checkpointRecovery` serializes the space (every image in
+      // the asset pool included) once and writes both from it.
+      const versionDue = Date.now() - lastVersionAt > VERSION_EVERY_MS
+      if (versionDue) lastVersionAt = Date.now()
+      void checkpointRecovery(store.doc, versionDue)
+    }, 2500)
+  }
+  /** Cancel a scheduled checkpoint; true when there was one to cancel. */
+  const holdCheckpoint = (): boolean => {
+    const was = checkpointDue
+    clearTimeout(timer)
+    checkpointDue = false
+    return was
+  }
+  store.on('doc', () => {
+    holdCheckpoint()
     // THE TRAIL IS WRITTEN ON CHANGE, NEVER ON OPEN, and on the debounce that
     // already exists rather than on a second one. It runs BEFORE the encryption
     // guard below, on purpose: `doc.trail` is a document field, so it is inside
@@ -476,14 +517,7 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // isBodySealed, not isEncryptionActive: an identity-sealed space has no
     // password, and its snapshot would be the same plaintext on disk.
     if (isBodySealed()) return
-    timer = setTimeout(() => {
-      // ONE CAPTURE for the recovery copy and, when one is due, the kept
-      // version: `checkpointRecovery` serializes the space (every image in
-      // the asset pool included) once and writes both from it.
-      const versionDue = Date.now() - lastVersionAt > VERSION_EVERY_MS
-      if (versionDue) lastVersionAt = Date.now()
-      void checkpointRecovery(store.doc, versionDue)
-    }, 2500)
+    scheduleCheckpoint()
   })
   void pruneOld()
   void offerRecovery(doc, store, editor)
