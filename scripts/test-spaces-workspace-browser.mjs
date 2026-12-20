@@ -128,6 +128,18 @@ try {
   await page.evaluate(() => window.bento.redo())
   ok(await deckMark(), 'redo puts the app\'s save back')
 
+  // ---- 3c: a language change rebuilds the chrome, not the apps ------------------
+  // (Chromium moves the live layer with moveBefore; the frame is not reloaded)
+  await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate((h) => { h.dataset.alive = '1' }).catch(() => {})
+  await page.locator('.sp-lang').first().click()
+  await page.locator('[role="menuitemradio"][lang="fr"]').first().click()
+  await page.waitForTimeout(300)
+  ok(await frameAlive() && await page.locator('.sp-appframe').count() === 3,
+    'changing the workspace language keeps every open app live, unreloaded')
+  await page.locator('.sp-lang').first().click()
+  await page.locator('[role="menuitemradio"][lang="en"]').first().click()
+  await page.waitForTimeout(300)
+
   // ---- 4: save the workspace, reopen it --------------------------------------
   const html = await page.evaluate(() => window.bento.serializeAuto())
   const file = join(dir, 'workspace.bento.html')
@@ -176,13 +188,26 @@ try {
   await fresh.getByRole('menuitem', { name: 'Import a Bento file…' }).click()
   // the file carries a live room with private keys; the page must not keep it
   const withRoom = join(dir, 'with-room.bento.html')
-  writeFileSync(withRoom, readFileSync(exported, 'utf8').replace(/(<script type="application\/bento\+json" id="bento-doc">\s*\{)/, '$1"collab":{"v":2,"room":"r","ownerPriv":"SECRETMARK"},'))
+  // and an installed language pack, which must travel with the document
+  writeFileSync(withRoom, readFileSync(exported, 'utf8')
+    .replace(/(<script type="application\/bento\+json" id="bento-doc">\s*\{)/, '$1"collab":{"v":2,"room":"r","ownerPriv":"SECRETMARK"},')
+    .replace(/(<script type="application\/bento\+json" id="bento-doc">[\s\S]*?<\/script>)/, '$1<script type="application/bento+lang" id="bento-lang-xx">{"lang":"xx","strings":{"LANGMARK":"x"}}</script>'))
   await (await chooser).setFiles(withRoom)
   await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app), null, { timeout: 10000 }).catch(() => {})
   const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK'), room: x.app.block.includes('SECRETMARK') || 'collab' in JSON.parse(x.app.block) })))
   ok(imported.length === 1 && imported[0].format === 'bento/draw' && imported[0].title === 'Untitled drawing' && imported[0].mark,
     'importing the file makes a drawing page with its content')
   ok(imported.length === 1 && imported[0].room === false, 'an imported document keeps no live room or private keys (a shared space would hand them on)')
+  ok(await fresh.evaluate(() => (window.bento.doc.pages.find((x) => x.app)?.app.langs ?? []).some((l) => l.includes('LANGMARK'))),
+    'an imported document keeps its language pack')
+  await fresh.getByText('Untitled drawing', { exact: true }).first().click()
+  const dl2 = fresh.waitForEvent('download')
+  await fresh.getByRole('button', { name: 'Save as standalone file' }).first().click()
+  const again2 = join(dir, 'again.bento.html')
+  await (await dl2).saveAs(again2)
+  const out2 = readFileSync(again2, 'utf8')
+  ok(out2.includes('id="bento-lang-xx"') && out2.includes('LANGMARK') && (out2.match(/id="bento-doc"/g) || []).length === 1,
+    'its standalone file carries the language pack again')
 
 
   ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`)

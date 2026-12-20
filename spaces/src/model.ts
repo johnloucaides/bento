@@ -334,7 +334,7 @@ export interface Page {
    * `blocks` stay empty. Absent on every ordinary page, and a build that does
    * not bundle the app shows a note and round-trips the field untouched.
    */
-  app?: { format: string; block: string }
+  app?: { format: string; block: string; langs?: string[] }
   /**
    * How wide this page's column is: absent = the theme measure (prose),
    * 'wide' = room for a board, 'full' = the whole window.

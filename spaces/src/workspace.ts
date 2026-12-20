@@ -114,10 +114,28 @@ export function blockOf(html: string): string | null {
  * escaped for the splice contract (no `</script>` can be in it); one that
  * somehow carries one is refused rather than spliced.
  */
-export function fileFor(format: string, block: string): string | null {
+export function fileFor(format: string, block: string, langs: readonly string[] = []): string | null {
   const shell = WORKSPACE?.shells[format]
   if (!shell || /<\/script/i.test(block)) return null
-  return shell.replace(BLOCK_RE, (_m, open: string, _old: string, close: string) => open + block + close)
+  // only whole, well-formed pack elements go back in (see langsOf)
+  const packs = langs.filter((l) => LANG_ONE.test(l)).join('')
+  return shell.replace(BLOCK_RE, (_m, open: string, _old: string, close: string) => open + block + close + packs)
+}
+
+/**
+ * The language packs a Bento file carries: its `application/bento+lang`
+ * blocks, each kept whole. PLATFORM §8: an installed pack lives in the file
+ * and nowhere else, so a page keeps its document's packs beside the document
+ * (`Page.app.langs`), takes them from each save its app makes, and puts them
+ * back in every file it builds. The pack's text is escaped like #bento-doc
+ * (registerShellBlocks), so it holds no `</script`.
+ */
+// (`<\\/script`, not a bare end tag: this source is inlined into the shell)
+const LANG_EL = '<script type="application/bento\\+lang" id="bento-lang-[A-Za-z0-9-]{1,40}">(?:(?!<\\/script)[\\s\\S])*<\\/script>'
+const LANG_ALL = new RegExp(LANG_EL, 'gi')
+const LANG_ONE = new RegExp('^' + LANG_EL + '$', 'i')
+export function langsOf(html: string): string[] {
+  return html.match(LANG_ALL) ?? []
 }
 
 /**
@@ -125,7 +143,7 @@ export function fileFor(format: string, block: string): string | null {
  * Its `format` is read from the block's JSON; an encrypted file says it in its
  * envelope's `format` field when it says it at all.
  */
-export function readBentoFile(html: string): { format: AppFormat; block: string; title: string } | { error: 'not-bento' | 'unsupported'; format?: string } {
+export function readBentoFile(html: string): { format: AppFormat; block: string; title: string; langs: string[] } | { error: 'not-bento' | 'unsupported'; format?: string } {
   const block = blockOf(html)
   if (block === null) return { error: 'not-bento' }
   let parsed: { format?: unknown; title?: unknown } | null = null
@@ -133,7 +151,7 @@ export function readBentoFile(html: string): { format: AppFormat; block: string;
   const format = parsed?.format
   if (!isAppFormat(format)) return { error: 'unsupported', format: typeof format === 'string' ? format : undefined }
   const title = typeof parsed?.title === 'string' ? parsed.title : ''
-  return { format, block: withoutCapabilities(block), title }
+  return { format, block: withoutCapabilities(block), title, langs: langsOf(html) }
 }
 
 /** A file name for an exported page: its title, made safe, as `.bento.html`. */
@@ -159,9 +177,11 @@ export function download(name: string, text: string): void {
 export interface FrameHooks {
   /** The page's document block as it stands now. */
   block(): string
+  /** The language packs kept with it (langsOf). */
+  langs(): string[]
   /** The app wrote its document: store `block` on the page. False when the
    *  workspace cannot take it (read-only); the app is told its save failed. */
-  write(block: string): boolean
+  write(block: string, langs: string[]): boolean
 }
 
 /** The sandbox an app runs in: its own scripts, downloads, dialogs, print. */
@@ -190,7 +210,7 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
   // workspace changed it underneath (a restored version, an undo) and this
   // frame is stale: its saves are refused and the editor reopens it.
   let synced = hooks.block()
-  const file = fileFor(format, synced)
+  const file = fileFor(format, synced, hooks.langs())
   if (file === null) return null
   const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
   const frame = document.createElement('iframe')
@@ -219,18 +239,19 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
       exports.set(name, typeof m.suggestedName === 'string' && m.suggestedName ? m.suggestedName : fileName)
       reply(true, name)
     } else if (m.op === 'read') {
-      reply(true, m.name === fileName ? (fileFor(format, hooks.block()) ?? '') : '')
+      reply(true, m.name === fileName ? (fileFor(format, hooks.block(), hooks.langs()) ?? '') : '')
     } else if (m.op === 'write' && typeof m.text === 'string') {
       if (m.name === fileName) {
         const got = blockOf(m.text)
         if (got === null) { reply(false, 'not a Bento file'); return }
         if (hooks.block() !== synced) { reply(false, 'this document was changed in the workspace'); return }
         const block = withoutCapabilities(got)
-        if (block !== synced) {
+        const langs = langsOf(m.text)
+        if (block !== synced || langs.join('\n') !== hooks.langs().join('\n')) {
           // set first: the write repaints the editor, which keeps only frames in step
           const was = synced
           synced = block
-          if (!hooks.write(block)) { synced = was; reply(false, 'the workspace is read-only'); return }
+          if (!hooks.write(block, langs)) { synced = was; reply(false, 'the workspace is read-only'); return }
         }
         reply(true, null)
       } else if (typeof m.name === 'string' && exports.has(m.name)) {

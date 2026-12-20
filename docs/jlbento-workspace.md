@@ -71,6 +71,16 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
   the app reports the save failed. Open the page again to continue.
 - A read-only workspace (a reading copy, or a file from a newer Bento) refuses
   saves from its apps; the app reports the save failed.
+- Changing the workspace's language keeps open apps running where the
+  browser can move a frame without reloading it (Chromium's `moveBefore`);
+  elsewhere the apps reopen on what is stored, and edits not yet saved inside
+  them are lost.
+- "Save as standalone file" protects the file the way the workspace is
+  protected: with the workspace's password or seal when it has one.
+- A reading copy of the workspace carries no comment threads from inside its
+  pages' documents either.
+- Language packs installed in a deck, workbook or drawing stay with it: they
+  are kept beside its document on the page and written back into its files.
 - A document kept in a page has no live room. Its live-session credentials
   (`collab`) are dropped when it is imported or saved, because a space is
   shared and exported through its own copy rules, which do not look inside its

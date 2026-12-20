@@ -432,6 +432,9 @@ console.log('\nsealed reading copy — "Share → Save a reading copy…" (readi
     const o = clone(d)
     ;(o.pages[0] as Obj).comments = [{ id: 'c1', author: 'A', at: 'x', text: 'PAGE-COMMENT-CANARY' }]
     ;(o.pages[0].blocks[0] as Obj).comments = [{ id: 'c2', author: 'B', at: 'x', text: 'BLOCK-COMMENT-CANARY' }]
+    // and inside a document a workspace page keeps (Page.app): a deck's
+    // threads sit on its slides, deep in a block spaces does not model
+    o.pages.push({ ...clone(o).pages[0], id: 'app-page', blocks: [], comments: undefined, app: { format: 'bento/slides', block: JSON.stringify({ format: 'bento/slides', slides: [{ id: 's1', elements: [], comments: [{ id: 'c3', text: 'APP-COMMENT-CANARY' }] }] }) } } as SpacesDoc['pages'][number])
     return o
   }
   function checkSealed(out: SpacesDoc, label: string): boolean {
@@ -445,7 +448,7 @@ console.log('\nsealed reading copy — "Share → Save a reading copy…" (readi
     ok(!('futureField' in o), `${label}: the undeclared key is dropped`)
     ok(!('template' in o), `${label}: no template`)
     ok(same(keys(o), EXPECT_SEALED), `${label}: EXACT top-level keys (${show(o)})`)
-    ok(!text.includes('COMMENT-CANARY'), `${label}: no comment thread, page- or block-level`)
+    ok(!text.includes('COMMENT-CANARY'), `${label}: no comment thread, page- or block-level, nor inside a page's kept document`)
     noSecrets(o, label)
     return failures === before
   }

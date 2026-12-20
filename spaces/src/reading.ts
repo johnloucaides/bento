@@ -132,7 +132,31 @@ export function stripComments(doc: SpacesDoc): void {
   for (const page of doc.pages ?? []) {
     delete page.comments
     for (const b of page.blocks ?? []) delete b.comments
+    // a page holding another app's document (the jlbento workspace): its
+    // threads are inside that document, wherever its format keeps them
+    if (page.app) page.app = { ...page.app, block: withoutThreads(page.app.block) }
   }
+}
+
+/**
+ * A kept document (Page.app.block) with every `comments` key taken out, at
+ * any depth: slides keeps threads on slides, dash on sheets, cells and
+ * charts, and a later format may keep them elsewhere, so this does not ask
+ * where. A block that is not JSON (a password envelope) is sealed already
+ * and goes as it is.
+ */
+export function withoutThreads(block: string): string {
+  let doc: unknown
+  try { doc = JSON.parse(block) } catch { return block }
+  const strip = (v: unknown): void => {
+    if (Array.isArray(v)) { for (const x of v) strip(x); return }
+    if (!v || typeof v !== 'object') return
+    const o = v as Record<string, unknown>
+    delete o.comments
+    for (const k of Object.keys(o)) strip(o[k])
+  }
+  strip(doc)
+  return JSON.stringify(doc).replace(/</g, '\\u003c')
 }
 
 /**

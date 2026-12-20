@@ -63,7 +63,7 @@ import { applyTemplate, journalTemplate } from './templates.ts'
 import {
   type TemplateHost, openTemplates, openNewPagePicker, savePageAsTemplate,
 } from './templateui.ts'
-import { canWriteInPlace, parseEnvelope } from '../../kernel/src/save.ts'
+import { canWriteInPlace, encodeDocBody, parseEnvelope } from '../../kernel/src/save.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { withoutCaps } from '../../kernel/src/docfields.ts'
 import { startSharing } from '../../kernel/src/sync/online.ts'
@@ -344,6 +344,15 @@ export class Editor {
 
   // ---- chrome -------------------------------------------------------------
   private build(): void {
+    // THE APP FRAMES OUTLIVE THE CHROME. A frame taken out of the document is
+    // unloaded, and with it whatever its app had not saved. Where the browser
+    // can move an element without unloading it (moveBefore), the live layer is
+    // parked on <body> and moved back once the new chrome stands; elsewhere
+    // the frames are closed and reopen on what the workspace stores.
+    const live = this.appLayer?.isConnected && 'moveBefore' in Element.prototype ? this.appLayer : null
+    type Mover = { moveBefore(node: Node, child: Node | null): void }
+    if (live) (document.body as unknown as Mover).moveBefore(live, null)
+    else this.closeApps()
     this.root.innerHTML = ''
     this.root.className = 'sp-app'
     // build() rewrites className outright, so the mode has to be re-applied or
@@ -599,6 +608,7 @@ export class Editor {
     this.sidebar.setAttribute('aria-label', t('Pages'))
     this.main = el('main', 'sp-main')
     this.appLayer = el('div', 'sp-applayer')
+    const parkedLayer = live
 
     this.inspector = el('aside', 'sp-insp')
     this.inspector.setAttribute('aria-label', t('Properties'))
@@ -635,6 +645,12 @@ export class Editor {
     corner.append(this.readB)
     body.append(this.pagesPanel.root, this.main, this.appLayer, corner, this.inspPanel.root)
     this.root.append(bar, body)
+    if (parkedLayer) {
+      // (the root is in the page: a rebuild only ever follows the first build)
+      ;(body as unknown as Mover).moveBefore(parkedLayer, this.appLayer)
+      this.appLayer.remove()
+      this.appLayer = parkedLayer
+    }
 
     // WHICH BLOCK THE PANEL MEANS. Capture-phase on the page, because the
     // interesting blocks are the ones with no editable host to focus — a table,
@@ -6496,9 +6512,9 @@ export class Editor {
   // ── workspace pages (src/workspace.ts) ──────────────────────────────────────
 
   /** A page holding a new, empty document of `format`'s app. */
-  private newAppPage(format: AppFormat, title?: string, block?: string): void {
+  private newAppPage(format: AppFormat, title?: string, block?: string, langs: string[] = []): void {
     const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : t('Untitled drawing'))
-    const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name) } })
+    const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name), ...(langs.length ? { langs } : {}) } })
     this.store.commit(() => { this.store.doc.pages.push(page) })
     this.store.goToPage(page.id)
   }
@@ -6519,7 +6535,7 @@ export class Editor {
         return
       }
       const fromName = f.name.replace(/\.bento\.html?$|\.html?$/i, '')
-      this.newAppPage(got.format, got.title || fromName, got.block)
+      this.newAppPage(got.format, got.title || fromName, got.block, got.langs)
     })
     input.click()
   }
@@ -6539,10 +6555,17 @@ export class Editor {
       const save = el('button', 'sp-btn', t('Save as standalone file'))
       save.type = 'button'
       save.title = t('Download this document as its own .bento.html file')
-      save.addEventListener('click', () => {
+      // The standalone file is protected the way this workspace is: its
+      // password or its seal goes on the document (encodeDocBody, the bytes a
+      // save of this workspace would write), never a plain copy out of a
+      // protected file. A document that is already an envelope stays one.
+      save.addEventListener('click', async () => {
         const p = this.store.index.page.get(page.id)
-        const file = p?.app && fileFor(p.app.format, p.app.block)
-        if (p && file) download(exportName(p.title), file)
+        if (!p?.app) return
+        let body = p.app.block
+        try { body = await encodeDocBody(JSON.parse(p.app.block)) } catch { /* not JSON: an envelope already */ }
+        const file = fileFor(p.app.format, body, p.app.langs)
+        if (file) download(exportName(p.title), file)
       })
       head.append(title, save)
       wrap.append(head)
@@ -6550,13 +6573,15 @@ export class Editor {
       const mounted = WORKSPACE && isAppFormat(app.format)
         ? mountApp(app.format, exportName(page.title || page.id), {
           block: () => this.store.index.page.get(id)?.app?.block ?? '',
+          langs: () => this.store.index.page.get(id)?.app?.langs ?? [],
           // A commit, not a touch: each save from an app is one undo step and
           // tells every 'doc' listener (recovery checkpoints, live sync).
           // Read-only refuses, and the app is told its save did not happen.
-          write: (block) => {
+          write: (block, langs) => {
             const p = this.store.index.page.get(id)
             if (!p?.app || this.store.readOnly) return false
-            this.store.commit(() => { p.app = { ...p.app!, block } })
+            const format = p.app.format
+            this.store.commit(() => { p.app = { format, block, ...(langs.length ? { langs } : {}) } })
             return true
           },
         })
@@ -6582,6 +6607,12 @@ export class Editor {
     this.pruneApps()
     this.main.style.display = ''
     this.appLayer.style.display = 'none'
+  }
+
+  /** Close every app frame (their pages reopen on what is stored). */
+  private closeApps(): void {
+    for (const a of this.apps.values()) { a.dispose(); a.wrap.remove() }
+    this.apps.clear()
   }
 
   /** Close the frames of pages that are gone or no longer hold a document,
