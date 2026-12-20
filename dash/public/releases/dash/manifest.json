@@ -1,0 +1,4 @@
+{
+  "payload": "{\"app\":\"bento-dash\",\"version\":\"0.3.0\",\"sha256\":\"a072109634ef144aa13d5581393e9c6eb5eff285b5845e5461daa08f56175664\",\"url\":\"https://jlbento-dash.onrender.com/releases/dash/Bento_Dash.bento.html\",\"notes\":\"First jlbento release\",\"at\":\"2026-12-20T06:39:19.967Z\"}",
+  "sig": "jwzf62DNAYtwMNomz9prEAOH1JWL4e97y7yKt+l+5vTk7HcJQHZVMXt5WMOiOxBaChi779aRtlypt7iRUMO3jf/zuBR+VPE2NI/ENh74qxrRQbY02PHEcnRFj0gdUIkX"
+}

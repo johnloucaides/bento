@@ -1,0 +1,4 @@
+{
+  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.0\",\"sha256\":\"12a09b305735d6abdeeaa9759d52c002f2d76b6396d5aedc008198baac32ff21\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"notes\":\"First jlbento release\",\"at\":\"2026-12-20T06:39:25.677Z\"}",
+  "sig": "bc5cmC4uOAoZl7mXwFujGKVsgRYteUNCHHDGSGDUcJANbOoOeCl0Qo32/eQjhvUioDGgxrhIxc59aScQBiUmFjVx8WI8nhjbEzDnYRD91g5LQiffW7+urtWjKPCjHWcg"
+}
