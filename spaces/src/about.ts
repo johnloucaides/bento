@@ -36,6 +36,7 @@ import {
   canWriteInPlace, openedFileName,
 } from '../../kernel/src/save.ts'
 import { releaseHost } from '../../kernel/src/channel.ts'
+import { CHANNEL } from './workspace.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
 import { t, localeChoices, locale, setLocale } from './i18n'
@@ -316,7 +317,7 @@ export function openAbout(hooks: AboutHooks): void {
 
   const checkBtn = button(t('Check for updates'), () => { void runCheck() })
   // Which app this is, and the one site its update check asks.
-  upSec.append(note(t('This is jlbento. Updates come from {site}.', { site: releaseHost('spaces') })), actions(checkBtn), upStatus)
+  upSec.append(note(t('This is jlbento. Updates come from {site}.', { site: releaseHost(CHANNEL) })), actions(checkBtn), upStatus)
   upSec.append(check(t('Check for updates automatically at launch'), autoCheckEnabled(), (on) => setAutoCheck(on)))
   upSec.append(note(t('An update check is the only network this app makes on its own. It asks the release server for a signed manifest and sends nothing about you or this document — no ids, no telemetry.')))
 

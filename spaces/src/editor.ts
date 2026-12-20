@@ -71,6 +71,7 @@ import * as shareModule from './share.ts'
 import { readerNav, readingCopy } from './reading.ts'
 import { ICONS, type IconName } from './icons'
 import { barMenu, anchoredMenu, row, caption, extra, keys, type Menu } from './menus.ts'
+import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, type AppFormat } from './workspace.ts'
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
@@ -170,6 +171,15 @@ export class Editor {
   readonly store: Store
   private root: HTMLElement
   private main!: HTMLElement
+  /**
+   * Where a workspace page's app runs (src/workspace.ts), BESIDE `main`, not in
+   * it: paintPage empties `main` on every repaint, and an iframe taken out of
+   * the DOM is reloaded — losing whatever the app had not saved yet. Each app
+   * page opened this session keeps its frame here, shown only while it is the
+   * page in view.
+   */
+  private appLayer!: HTMLElement
+  private apps = new Map<string, { format: string; wrap: HTMLElement; dispose(): void }>()
   private sidebar!: HTMLElement
   private statusEl!: HTMLElement
   private overlay: HTMLElement | null = null
@@ -588,6 +598,7 @@ export class Editor {
     this.sidebar = el('nav', 'sp-side')
     this.sidebar.setAttribute('aria-label', t('Pages'))
     this.main = el('main', 'sp-main')
+    this.appLayer = el('div', 'sp-applayer')
 
     this.inspector = el('aside', 'sp-insp')
     this.inspector.setAttribute('aria-label', t('Properties'))
@@ -622,7 +633,7 @@ export class Editor {
     this.readB.setAttribute('aria-pressed', String(this.reading))
     if (this.reading) this.readB.classList.add('sp-on')
     corner.append(this.readB)
-    body.append(this.pagesPanel.root, this.main, corner, this.inspPanel.root)
+    body.append(this.pagesPanel.root, this.main, this.appLayer, corner, this.inspPanel.root)
     this.root.append(bar, body)
 
     // WHICH BLOCK THE PANEL MEANS. Capture-phase on the page, because the
@@ -1317,6 +1328,8 @@ export class Editor {
     // is about to replace every one of them.
     this.format?.close()
     this.main.innerHTML = ''
+    if (page?.app) { this.showApp(page); return }
+    this.hideApp()
     if (!page) { this.main.append(el('p', 'sp-empty', t('This space has no pages.'))); return }
 
     this.painting = true
@@ -6472,6 +6485,108 @@ export class Editor {
     row(m, { icon: ICONS.book, label: t("Today's journal"), kbd: keys('shift', 'mod', 'J'), run: () => this.openJournal() })
     row(m, { icon: ICONS.board, label: t('New issue'), kbd: keys('shift', 'mod', 'I'), run: () => this.newIssue() })
     row(m, { icon: ICONS.copy, label: t('Templates…'), run: () => openTemplates(this.templateHost) })
+    if (!WORKSPACE || this.store.readOnly) return
+    caption(m, t('Other apps'))
+    row(m, { icon: APP_ICON['bento/slides'], label: t('New deck'), run: () => this.newAppPage('bento/slides') })
+    row(m, { icon: APP_ICON['bento/dash'], label: t('New workbook'), run: () => this.newAppPage('bento/dash') })
+    row(m, { icon: APP_ICON['bento/draw'], label: t('New drawing'), run: () => this.newAppPage('bento/draw') })
+    row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook or drawing, kept in this space'), run: () => this.importAppFile() })
+  }
+
+  // ── workspace pages (src/workspace.ts) ──────────────────────────────────────
+
+  /** A page holding a new, empty document of `format`'s app. */
+  private newAppPage(format: AppFormat, title?: string, block?: string): void {
+    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : t('Untitled drawing'))
+    const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name) } })
+    this.store.commit(() => { this.store.doc.pages.push(page) })
+    this.store.goToPage(page.id)
+  }
+
+  /** Pick a .bento.html file and keep its document as a page of this space. */
+  private importAppFile(): void {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.html,.htm,text/html'
+    input.addEventListener('change', async () => {
+      const f = input.files?.[0]
+      if (!f) return
+      const got = readBentoFile(await f.text())
+      if ('error' in got) {
+        this.status(got.error === 'not-bento'
+          ? t('{name} is not a Bento file.', { name: f.name })
+          : t('{name} is a document this workspace cannot open.', { name: f.name }))
+        return
+      }
+      const fromName = f.name.replace(/\.bento\.html?$|\.html?$/i, '')
+      this.newAppPage(got.format, got.title || fromName, got.block)
+    })
+    input.click()
+  }
+
+  /** Show `page`'s app, starting its frame the first time it is opened. */
+  private showApp(page: Page): void {
+    const app = page.app!
+    this.pruneApps()
+    this.main.style.display = 'none'
+    this.appLayer.style.display = 'flex'
+    let open = this.apps.get(page.id)
+    if (open && open.format !== app.format) { open.dispose(); open.wrap.remove(); this.apps.delete(page.id); open = undefined }
+    if (!open) {
+      const wrap = el('div', 'sp-appwrap')
+      const head = el('div', 'sp-apphead')
+      const title = el('span', 'sp-apptitle', page.title || t('Untitled'))
+      const save = el('button', 'sp-btn', t('Save as standalone file'))
+      save.type = 'button'
+      save.title = t('Download this document as its own .bento.html file')
+      save.addEventListener('click', () => {
+        const p = this.store.index.page.get(page.id)
+        const file = p?.app && fileFor(p.app.format, p.app.block)
+        if (p && file) download(exportName(p.title), file)
+      })
+      head.append(title, save)
+      wrap.append(head)
+      const id = page.id
+      const mounted = WORKSPACE && isAppFormat(app.format)
+        ? mountApp(app.format, exportName(page.title || page.id), {
+          block: () => this.store.index.page.get(id)?.app?.block ?? '',
+          write: (block) => {
+            const p = this.store.index.page.get(id)
+            if (!p?.app || this.store.readOnly) return
+            p.app = { ...p.app, block }
+            this.store.touch()
+          },
+        })
+        : null
+      if (mounted) wrap.append(mounted.frame)
+      else {
+        save.disabled = true
+        wrap.append(el('p', 'sp-empty', WORKSPACE
+          ? t('This page holds a document this workspace cannot open ({format}).', { format: app.format })
+          : t('This page holds a {format} document. Open this file in jlbento workspace to edit it.', { format: app.format })))
+      }
+      open = { format: app.format, wrap, dispose: () => mounted?.dispose() }
+      this.apps.set(page.id, open)
+      this.appLayer.append(wrap)
+    }
+    for (const [id, a] of this.apps) a.wrap.style.display = id === page.id ? '' : 'none'
+    const t0 = open.wrap.querySelector('.sp-apptitle')
+    if (t0) t0.textContent = page.title || t('Untitled')
+  }
+
+  /** Back to an ordinary page: the frames stay alive, out of sight. */
+  private hideApp(): void {
+    this.pruneApps()
+    this.main.style.display = ''
+    this.appLayer.style.display = 'none'
+  }
+
+  /** Close the frames of pages that are gone or no longer hold a document. */
+  private pruneApps(): void {
+    for (const [id, a] of this.apps) {
+      if (this.store.index.page.get(id)?.app) continue
+      a.dispose(); a.wrap.remove(); this.apps.delete(id)
+    }
   }
 
   private updateVersion: string | null = null

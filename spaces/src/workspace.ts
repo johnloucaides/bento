@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+//
+// THE JLBENTO WORKSPACE: one space that holds and opens slides, dash and draw
+// documents, in the same file.
+//
+// WHAT IT IS. A page may carry another app's document instead of blocks
+// (`Page.app`). The workspace build (vite.config.ts, WORKSPACE=1) bundles the
+// single-file shells of those apps; opening such a page splices the page's
+// document into a clean copy of its app's shell and runs it in a sandboxed
+// frame. It is the apps' own editors, unchanged, at whatever version this
+// workspace was built with.
+//
+// HOW A FRAME SAVES. Not with a bespoke protocol: the frame gets the SAME
+// host bridge the native hosts inject (home/bridge.js), with this window as its
+// transport. bridge.js already gives an app the file it was opened with
+// (launchQueue) and an in-place writable handle (showSaveFilePicker), so every
+// save path an app has — ⌘S, silent autosave write-back — writes through it
+// with no change to any app, and documents saved by any past version behave
+// the same. The transport is bridge.js's Android one (`__bentoTrayNative`,
+// JSON strings both ways), here relayed by postMessage with a per-frame token.
+// Only three ops are answered: begin, read, write.
+//
+// WHAT IS STORED. Only the document block (`#bento-doc`'s body, exactly as
+// the app wrote it — plain JSON, or an encrypted envelope the workspace never
+// opens), never the shell: the shell comes from this build, so a workspace
+// update updates every app inside it, and the space does not carry 4 copies
+// of an app it already bundles.
+//
+// TRUST. A document is untrusted input (PLATFORM §4), and one imported from
+// somewhere else doubly so. The frame is sandboxed WITHOUT allow-same-origin,
+// so the app inside has an opaque origin: no access to this window, its
+// storage or its file. It reaches the workspace only through the three ops,
+// and only for its own page.
+
+type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string> }
+// Set by spaces/vite.config.ts: null in plain spaces, the shells in the
+// workspace build. Absent (undefined) where the source is bundled some other
+// way, as the node rigs do.
+declare const __BENTO_WORKSPACE_BUNDLE__: Bundle | null | undefined
+const bundle: Bundle | null = typeof __BENTO_WORKSPACE_BUNDLE__ !== 'undefined' ? __BENTO_WORKSPACE_BUNDLE__ : null
+
+/**
+ * The bundled shells, or null in the plain bento/spaces build. vite.config.ts
+ * stores every `<` as U+E000 and every `"` as U+E001, so no shell's markup is
+ * in this file's plain text; they are put back here, once.
+ */
+const unmask = (s: string) => s.replaceAll('\uE000', '<').replaceAll('\uE001', '"')
+export const WORKSPACE: Bundle | null = bundle && {
+  blanks: bundle.blanks,
+  bridge: unmask(bundle.bridge),
+  shells: Object.fromEntries(Object.entries(bundle.shells).map(([k, v]) => [k, unmask(v)])),
+}
+
+/** The release channel this build updates from: the workspace has its own. */
+export const CHANNEL: 'workspace' | 'spaces' = WORKSPACE ? 'workspace' : 'spaces'
+
+/** The documents a workspace page can hold, by their `format`. */
+export const APP_FORMATS = ['bento/slides', 'bento/dash', 'bento/draw'] as const
+export type AppFormat = typeof APP_FORMATS[number]
+export const isAppFormat = (f: unknown): f is AppFormat => APP_FORMATS.includes(f as AppFormat)
+
+/** A page's other-app document. `block` is `#bento-doc`'s body, verbatim. */
+export interface AppDoc { format: string; block: string }
+
+/** The default icon of each kind, used when the page has none of its own. */
+export const APP_ICON: Record<AppFormat, string> = { 'bento/slides': '🎞️', 'bento/dash': '📊', 'bento/draw': '✏️' }
+
+/**
+ * A new, empty document of `format`, titled `title`, as a document block.
+ * Its own docId: the id is what recovery, versions and sync key on, so two
+ * documents must never share one.
+ */
+export function blankBlock(format: AppFormat, title: string): string {
+  const blank = WORKSPACE?.blanks[format]
+  if (!blank) return ''
+  const now = new Date().toISOString()
+  const doc: Record<string, unknown> = { ...structuredClone(blank), docId: crypto.randomUUID(), title }
+  if ('modified' in doc) doc.modified = now
+  if ('created' in doc) doc.created = now
+  return JSON.stringify(doc).replace(/</g, '\\u003c')
+}
+
+const BLOCK_RE = /(<script type="application\/bento\+json" id="bento-doc">)([\s\S]*?)(<\/script>)/
+
+/** `#bento-doc`'s body in a Bento file, trimmed, or null when it has none. */
+export function blockOf(html: string): string | null {
+  const m = BLOCK_RE.exec(html)
+  return m ? m[2].replace(/\r\n/g, '\n').trim() : null
+}
+
+/**
+ * A whole, standalone Bento file: `format`'s shell with `block` spliced in.
+ * The block is the body an app wrote into its own file, so it is already
+ * escaped for the splice contract (no `</script>` can be in it); one that
+ * somehow carries one is refused rather than spliced.
+ */
+export function fileFor(format: string, block: string): string | null {
+  const shell = WORKSPACE?.shells[format]
+  if (!shell || /<\/script/i.test(block)) return null
+  return shell.replace(BLOCK_RE, (_m, open: string, _old: string, close: string) => open + block + close)
+}
+
+/**
+ * What a picked file holds, if it is a document this workspace can open.
+ * Its `format` is read from the block's JSON; an encrypted file says it in its
+ * envelope's `format` field when it says it at all.
+ */
+export function readBentoFile(html: string): { format: AppFormat; block: string; title: string } | { error: 'not-bento' | 'unsupported'; format?: string } {
+  const block = blockOf(html)
+  if (block === null) return { error: 'not-bento' }
+  let parsed: { format?: unknown; title?: unknown } | null = null
+  try { parsed = block ? JSON.parse(block) : null } catch { return { error: 'not-bento' } }
+  const format = parsed?.format
+  if (!isAppFormat(format)) return { error: 'unsupported', format: typeof format === 'string' ? format : undefined }
+  const title = typeof parsed?.title === 'string' ? parsed.title : ''
+  return { format, block, title }
+}
+
+/** A file name for an exported page: its title, made safe, as `.bento.html`. */
+export function exportName(title: string): string {
+  const base = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
+  return (base || 'Untitled') + '.bento.html'
+}
+
+/** Download `text` as `name`. */
+export function download(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/html' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}
+
+// ── the frame host ──────────────────────────────────────────────────────────
+
+export interface FrameHooks {
+  /** The page's document block as it stands now. */
+  block(): string
+  /** The app wrote its document: store `block` on the page. */
+  write(block: string): void
+}
+
+/** The sandbox an app runs in: its own scripts, downloads, dialogs, print. */
+const SANDBOX = 'allow-scripts allow-downloads allow-modals allow-popups allow-forms'
+
+const esc = (js: string) => js.replace(/<\/(script)/gi, '<\\/$1')
+
+/** The scripts that make bridge.js speak to this window, before the app boots. */
+function shim(token: string): string {
+  const transport = `(function(){var t=${JSON.stringify(token)};var o={onmessage:null,` +
+    `postMessage:function(s){parent.postMessage({bentoWs:t,m:s},'*')}};` +
+    `addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.bentoWs===t&&o.onmessage)o.onmessage({data:e.data.r})});` +
+    `window.__bentoTrayNative=o})()`
+  return `<script>${esc(transport)}</script><script>${esc(WORKSPACE?.bridge ?? '')}</script>`
+}
+
+/**
+ * Run `format`'s app in a sandboxed frame on the page's document.
+ * Returns the frame and a function that stops listening.
+ */
+export function mountApp(format: string, fileName: string, hooks: FrameHooks): { frame: HTMLIFrameElement; dispose(): void } | null {
+  const file = fileFor(format, hooks.block())
+  if (file === null) return null
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
+  const frame = document.createElement('iframe')
+  frame.className = 'sp-appframe'
+  frame.setAttribute('sandbox', SANDBOX)
+  frame.setAttribute('title', fileName)
+  // Before the shell's first byte, so bridge.js is in place when the app
+  // reads its capabilities at boot.
+  frame.srcdoc = file.replace(/<head>/i, (h) => h + shim(token))
+
+  // The first begin is the open document (bridge.js asks for it at launch);
+  // every later one is a "save a copy", which becomes a download.
+  let vended = false
+  const exports = new Map<string, string>()
+  let n = 0
+  const onMessage = (e: MessageEvent) => {
+    const d = e.data as { bentoWs?: unknown; m?: unknown } | null
+    if (e.source !== frame.contentWindow || !d || d.bentoWs !== token || typeof d.m !== 'string') return
+    let m: { id?: unknown; op?: unknown; name?: unknown; text?: unknown; suggestedName?: unknown }
+    try { m = JSON.parse(d.m) } catch { return }
+    const reply = (ok: boolean, value: unknown) =>
+      frame.contentWindow?.postMessage({ bentoWs: token, r: JSON.stringify({ id: m.id, ok, value }) }, '*')
+    if (m.op === 'begin') {
+      if (!vended) { vended = true; reply(true, fileName); return }
+      const name = `copy-${++n}`
+      exports.set(name, typeof m.suggestedName === 'string' && m.suggestedName ? m.suggestedName : fileName)
+      reply(true, name)
+    } else if (m.op === 'read') {
+      reply(true, m.name === fileName ? (fileFor(format, hooks.block()) ?? '') : '')
+    } else if (m.op === 'write' && typeof m.text === 'string') {
+      if (m.name === fileName) {
+        const block = blockOf(m.text)
+        if (block === null) { reply(false, 'not a Bento file'); return }
+        if (block !== hooks.block()) hooks.write(block)
+        reply(true, null)
+      } else if (typeof m.name === 'string' && exports.has(m.name)) {
+        download(exports.get(m.name)!, m.text)
+        reply(true, null)
+      } else reply(false, 'unknown file')
+    } else reply(false, 'unsupported')
+  }
+  addEventListener('message', onMessage)
+  return { frame, dispose: () => removeEventListener('message', onMessage) }
+}

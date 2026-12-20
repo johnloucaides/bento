@@ -5,6 +5,7 @@
 node_modules
 dist/
 dist-single/
+dist-workspace/
 # sealed TEST shells (npm run build:sealtest): never shipped
 dist-sealtest/
 # the protected entry's static directory (npm run build:protected): built, never committed

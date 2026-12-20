@@ -1,0 +1,66 @@
+# jlbento workspace
+
+One file that holds slides decks, dash workbooks and draw drawings alongside
+ordinary spaces pages, and opens each in its own app.
+
+It is bento/spaces with the single-file builds of slides, dash and draw
+bundled inside it (`spaces/src/workspace.ts`). Plain bento/spaces is unchanged
+and carries none of them.
+
+## Using it
+
+- **＋ ▾ in the page list → Other apps**: *New deck*, *New workbook*,
+  *New drawing* make a page holding a blank document of that kind, titled like
+  the page.
+- **Import a Bento file…** takes a `.bento.html` deck, workbook or drawing and
+  keeps its document as a page.
+- Opening such a page runs that app on its document. Save inside the app as
+  usual (⌘S, or its autosave): the document is written into the workspace,
+  and the workspace shows it unsaved until you save the workspace.
+- **Save as standalone file** (top right of an app page) downloads the
+  document as its own `.bento.html`, which opens in that app on its own.
+
+Switching pages keeps each opened app running, so nothing unsaved in it is
+lost by looking at another page. Closing the workspace closes them.
+
+## How it works
+
+- A page's document is `Page.app = { format, block }`: `format` is
+  `bento/slides`, `bento/dash` or `bento/draw`, and `block` is the document
+  block (`#bento-doc`'s body) exactly as the app wrote it. The shell is never
+  stored: it comes from the workspace build, so updating the workspace updates
+  every app in it.
+- Opening a page splices `block` into a clean copy of the app's shell and runs
+  it in a frame sandboxed without same-origin, so the app cannot reach the
+  workspace's window, storage or file.
+- The app saves through `home/bridge.js`, the same host bridge the native
+  hosts use, with the workspace as its transport (begin, read, write). No app
+  needed changing.
+- The bundled shells have every `<` and `"` replaced by private-use
+  characters in the build (`spaces/vite.config.ts`) and restored at runtime,
+  so the workspace file has exactly one `id="bento-doc"` (PLATFORM §2) and
+  compresses like any shell.
+
+## Building
+
+```bash
+npm run build:workspace --prefix spaces
+```
+
+That builds the slides, dash and draw single files first, then
+`spaces/dist-workspace/Bento_Workspace.bento.html`. Its app id is
+`bento-workspace` and it updates from its own channel
+(`https://jlbento-workspace.onrender.com/releases/workspace/`), never from
+spaces': a spaces release would replace the workspace with an app that has
+none of the others inside it.
+
+Test: `node scripts/test-spaces-workspace-browser.mjs` (needs both builds).
+
+## Limits
+
+- Undo in the workspace does not reach inside an app page; each app has its
+  own undo.
+- An app page is not searchable from the workspace and has no backlinks.
+- A deck, workbook or drawing that was encrypted with a password is kept and
+  opens with its password prompt, but cannot be imported if the file says
+  nothing about its kind.

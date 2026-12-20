@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+//
+// THE JLBENTO WORKSPACE, in the built shell (spaces `npm run build:workspace`):
+// one space that holds slides, dash and draw documents and opens each in its
+// own app (spaces/src/workspace.ts).
+//
+// What breaks without being seen, and what each section proves:
+//   1. a new deck, workbook and drawing each open in their app, BLANK (not
+//      the app's welcome sample) and titled like the page;
+//   2. an edit saved inside the app (its own ⌘S, through home/bridge.js) lands
+//      in the workspace's document. Without bridge.js's steady file stamp the
+//      app refuses every write as "changed by another program" and nothing
+//      reaches the workspace;
+//   3. switching pages keeps each app's frame alive (a reloaded frame loses
+//      what its app had not saved);
+//   4. the saved workspace reopens with every document, shown in its app;
+//   5. "Save as standalone file" writes a file the app opens on its own;
+//   6. importing that file makes a page again;
+//   7. the shell carries exactly one document block (the bundled shells are
+//      masked, PLATFORM §2), and the plain spaces build carries none of them.
+//
+// Mutations: drop the stamp fix in home/bridge.js → section 2 goes red; take
+// the masking out of spaces/vite.config.ts → section 7 goes red.
+import { readFileSync, writeFileSync, mkdtempSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+
+const shellUrl = new URL('../spaces/dist-workspace/Bento_Workspace.bento.html', import.meta.url)
+const plainUrl = new URL('../spaces/dist-single/Bento_Spaces.bento.html', import.meta.url)
+let failures = 0, checks = 0
+const ok = (cond, what) => { checks++; if (cond) console.log('  ok    ' + what); else { failures++; console.log('  FAIL  ' + what) } }
+
+// ---- 7 first: the bytes ----------------------------------------------------
+const shell = readFileSync(shellUrl, 'utf8')
+ok((shell.match(/id="bento-doc"/g) || []).length === 1, 'the workspace shell has exactly one document block')
+ok(/<meta name="generator" content="bento-workspace"/.test(shell), 'the workspace shell names itself bento-workspace')
+try {
+  const plain = statSync(plainUrl).size
+  ok(plain < shell.length / 2, `plain spaces carries none of the bundled apps (${Math.round(plain / 1024)} KB vs ${Math.round(shell.length / 1024)} KB)`)
+} catch { ok(false, 'plain spaces is built (npm run build:single in spaces)') }
+
+const dir = mkdtempSync(join(tmpdir(), 'bento-ws-'))
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
+try {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 860 }, acceptDownloads: true })
+  await context.route(/^https?:/, (route) => route.abort())
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(shellUrl.href)
+  await page.waitForFunction(() => window.bento?.doc)
+
+  const pageOf = (title) => page.evaluate((t) => {
+    const p = window.bento.doc.pages.find((x) => x.title === t)
+    return p ? { format: p.app?.format, block: p.app?.block ?? '' } : null
+  }, title)
+  const make = async (label, title) => {
+    await page.locator('.sp-newmenu').first().click()
+    await page.getByRole('menuitem', { name: label }).click()
+    const frame = page.locator('.sp-appwrap:visible .sp-appframe')
+    await frame.waitFor()
+    // every app publishes window.bento once it has booted
+    const inner = page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html')
+    for (let i = 0; i < 80 && !(await inner.evaluate(() => !!window.bento).catch(() => false)); i++) await page.waitForTimeout(250)
+    await page.waitForTimeout(500)
+    void title
+  }
+  const saved = async (title, mark) => {
+    await page.keyboard.press('Control+s')
+    await page.waitForFunction(([t, m]) => (window.bento.doc.pages.find((x) => x.title === t)?.app?.block ?? '').includes(m), [title, mark], { timeout: 10000 }).catch(() => {})
+    return (await pageOf(title))?.block.includes(mark)
+  }
+
+  // ---- 1 + 2: each kind, blank, then edited and saved inside its app --------
+  await make('New drawing', 'Untitled drawing')
+  let p = await pageOf('Untitled drawing')
+  ok(p?.format === 'bento/draw' && JSON.parse(p.block).title === 'Untitled drawing' &&
+    JSON.parse(p.block).pages?.[0]?.shapes?.length === 0, 'a new drawing is blank and titled like its page')
+  await page.mouse.dblclick(900, 500); await page.keyboard.type('DRAWMARK'); await page.keyboard.press('Escape')
+  ok(await saved('Untitled drawing', 'DRAWMARK'), 'a drawing saved in draw is stored in the workspace')
+
+  await make('New workbook', 'Untitled workbook')
+  p = await pageOf('Untitled workbook')
+  ok(p?.format === 'bento/dash' && JSON.parse(p.block).sheets?.length === 1, 'a new workbook is one empty sheet')
+  await page.mouse.click(420, 200); await page.keyboard.type('DASHMARK'); await page.keyboard.press('Enter')
+  ok(await saved('Untitled workbook', 'DASHMARK'), 'a workbook saved in dash is stored in the workspace')
+
+  await make('New deck', 'Untitled deck')
+  p = await pageOf('Untitled deck')
+  ok(p?.format === 'bento/slides' && JSON.parse(p.block).slides?.length === 1, 'a new deck is one blank slide')
+  await page.mouse.click(820, 450); await page.keyboard.press('t'); await page.mouse.click(700, 450)
+  await page.waitForTimeout(400); await page.keyboard.type('SLIDEMARK'); await page.keyboard.press('Escape'); await page.keyboard.press('Escape')
+  ok(await saved('Untitled deck', 'SLIDEMARK'), 'a deck saved in slides is stored in the workspace')
+
+  ok(await page.locator('.sp-dirty.sp-on').count() > 0, 'the workspace is marked unsaved after an app saved into it')
+
+  // ---- 3: frames survive page switches --------------------------------------
+  const marked = await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate((h) => { h.dataset.alive = '1'; return true }).catch(() => false)
+  await page.getByText('Welcome', { exact: true }).first().click()
+  await page.getByText('Untitled deck', { exact: true }).first().click()
+  const still = await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate((h) => h.dataset.alive === '1').catch(() => false)
+  ok(marked && still, 'leaving an app page and coming back keeps the same live app (no reload)')
+  ok(await page.locator('.sp-appframe').count() === 3, 'one frame per app page opened')
+
+  // ---- 4: save the workspace, reopen it --------------------------------------
+  const html = await page.evaluate(() => window.bento.serializeAuto())
+  const file = join(dir, 'workspace.bento.html')
+  writeFileSync(file, html)
+  const again = await context.newPage()
+  again.on('pageerror', (e) => errors.push(e.message))
+  await again.goto('file://' + file)
+  await again.waitForFunction(() => window.bento?.doc)
+  for (const [title, mark] of [['Untitled drawing', 'DRAWMARK'], ['Untitled workbook', 'DASHMARK'], ['Untitled deck', 'SLIDEMARK']]) {
+    await again.getByText(title, { exact: true }).first().click()
+    // the text the app put on screen (slides draws its stage scaled, which
+    // Playwright's visibility test does not always count)
+    const body = again.frameLocator('.sp-appwrap:visible .sp-appframe').locator('body')
+    let shown = false
+    for (let i = 0; i < 80 && !shown; i++) {
+      shown = ((await body.evaluate((b) => b.textContent).catch(() => '')) ?? '').includes(mark)
+      if (!shown) await again.waitForTimeout(250)
+    }
+    ok(shown, `the reopened workspace shows ${title}'s edit in its app`)
+  }
+
+  // ---- 5: export standalone ---------------------------------------------------
+  await again.getByText('Untitled drawing', { exact: true }).first().click()
+  const dl = again.waitForEvent('download')
+  await again.locator('.sp-appwrap:visible').getByRole('button', { name: 'Save as standalone file' }).click()
+  const exported = join(dir, 'exported.bento.html')
+  await (await dl).saveAs(exported)
+  const alone = await context.newPage()
+  await alone.goto('file://' + exported)
+  await alone.getByText('DRAWMARK').first().waitFor({ timeout: 20000 }).catch(() => {})
+  ok(/bento\/draw/.test(await alone.title()) && (await alone.locator('body').innerText()).includes('DRAWMARK'),
+    'the standalone file opens in bento/draw with the drawing')
+
+  // ---- 6: import it into a fresh workspace -------------------------------------
+  const fresh = await context.newPage()
+  await fresh.goto(shellUrl.href)
+  await fresh.waitForFunction(() => window.bento?.doc)
+  await fresh.locator('.sp-newmenu').first().click()
+  const chooser = fresh.waitForEvent('filechooser')
+  await fresh.getByRole('menuitem', { name: 'Import a Bento file…' }).click()
+  await (await chooser).setFiles(exported)
+  await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app), null, { timeout: 10000 }).catch(() => {})
+  const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK') })))
+  ok(imported.length === 1 && imported[0].format === 'bento/draw' && imported[0].title === 'Untitled drawing' && imported[0].mark,
+    'importing the file makes a drawing page with its content')
+
+  ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`)
+} finally {
+  await browser.close()
+}
+console.log(`\n${checks - failures}/${checks} checks passed`)
+process.exit(failures ? 1 : 0)
