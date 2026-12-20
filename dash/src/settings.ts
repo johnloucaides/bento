@@ -30,6 +30,7 @@ import {
 import { disconnectOnline, joinFromDoc } from './sync/online.ts'
 import type { SyncSession } from './sync/session.ts'
 import { openDialog } from './dialog.ts'
+import { releaseHost } from '../../kernel/src/channel.ts'
 import { themeChoice, setTheme, type ThemeChoice } from '../../kernel/src/theme.ts'
 import { t, locale, localeChoices, setLocale } from './i18n.ts'
 import type { Store } from './store.ts'
@@ -227,6 +228,8 @@ export function openSettings(hooks: SettingsHooks): void {
 
   // --- updates --------------------------------------------------------------
   card.append(d.h(t('Updates')))
+  // Which app this is, and the one site its update check asks.
+  card.append(note(t('This is jlbento. Updates come from {site}.', { site: releaseHost('dash') })))
   const upStatus = note(t('An update is verified before anything is rewritten: the release manifest is signed, and its signature is checked against a key inside this file.'))
   card.append(upStatus)
   const upActions = d.actions()

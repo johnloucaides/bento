@@ -1000,4 +1000,5 @@ export const it: Catalog = {
   "Keep the file": "Tieni il file",
   "Restore anyway": "Ripristina comunque",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "Il ripristino dopo un arresto anomalo è disattivato per questo spazio: è troppo grande per conservarne una copia di backup. Salva spesso.",
+  "This is jlbento. Updates come from {site}.": "Questo è jlbento. Gli aggiornamenti arrivano da {site}.",
 }

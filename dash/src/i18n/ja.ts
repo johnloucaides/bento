@@ -974,4 +974,5 @@ export const ja: Catalog = {
   "These cells": "これらのセル",
   "This column": "この列",
   "Time": "時刻",
+  "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
 }

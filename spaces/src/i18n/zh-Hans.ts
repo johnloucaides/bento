@@ -1000,4 +1000,5 @@ export const zh_Hans: Catalog = {
   "Keep the file": "保留文件",
   "Restore anyway": "仍然恢复",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "此空间的崩溃恢复已关闭 — 文件太大，无法保留备份。请经常保存。",
+  "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
 }

@@ -974,4 +974,5 @@ export const zhHans: Catalog = {
   "These cells": "这些单元格",
   "This column": "此列",
   "Time": "时间",
+  "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
 }

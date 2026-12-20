@@ -974,4 +974,5 @@ export const zhHant: Catalog = {
   "These cells": "這些儲存格",
   "This column": "此欄",
   "Time": "時間",
+  "This is jlbento. Updates come from {site}.": "這是 jlbento。更新來自 {site}。",
 }

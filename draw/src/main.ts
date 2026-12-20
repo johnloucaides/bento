@@ -13,7 +13,7 @@ import './styles.css'
 import '../../kernel/src/ui/menu.css'
 import '../../kernel/src/ui/dialog.css'
 import { configureApp } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, releaseHost, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
   capturePristine, readEmbeddedDoc, saveFile, serializeAuto, currentFileName, canWriteInPlace, parseEnvelope,
   decryptEnvelope, setEncryptionPassword, isEncryptionActive, registerPreview, type EncEnvelope,
@@ -1017,7 +1017,8 @@ function mount(doc: DrawDoc, repaired: string[]): void {
       })
     })
     apply.addEventListener('click', () => { if (found) void applyUpdate(found, store.doc) })
-    body.append(upStatus)
+    // Which app this is, and the one site its update check asks.
+    body.append(el('p', 'd-hint', t('This is jlbento. Updates come from {site}.', { site: releaseHost('draw') })), upStatus)
     const dlg = createDialog({ title: t('About bento/draw'), content: body, actions: [check, apply] })
     dlg.open()
   }
