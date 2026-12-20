@@ -690,3 +690,78 @@ runs:
       # file against the shell's own pins.
       shell: bento-step {0}
       run: node scripts/test-save-no-nul.mjs
+
+    - name: Incremental recovery in real Chromium IndexedDB
+      # Actual chunk planner, transfer client and host adapter; direct test
+      # transport only, not an extension or production capability.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-idb-browser.mjs
+
+    - name: Incremental recovery through installed Chromium extension
+      # Disposable test-only extension copy opts in; production stays off.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-extension-browser.mjs
+
+    - name: External recovery seal observation through installed Chromium extension
+      # Independent disk fixture; no historical Git dependency during replay.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-observation-browser.mjs
+
+    - name: Coordinated recovery and saves through installed Chromium extension
+      # Disposable profile, real file writes, deterministic overlap barrier.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-coordination-browser.mjs
+
+    - name: Negotiated recovery and version authorization in real Chromium origin storage
+      # Independent disposable file origin and installed extension; no historical build.
+      shell: bento-step {0}
+      run: node scripts/test-recovery-origin-browser.mjs
+
+    - name: Compare native and fallback relay codecs on large recovery fixture
+      # Initial qualification; separate disposable browser profiles and sampled RSS.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-codec-benchmark.mjs
+
+    - name: Compare cloned and transferred large recovery response buffers
+      # Initial matched qualification, same native codec and current worker.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-ownership-benchmark.mjs
+
+    - name: Compare allocating and direct decode on large recovery fixture
+      # Initial qualification; same native codec and buffer ownership transfer.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-decode-benchmark.mjs
+
+    - name: Compare single and paired reads on large recovery fixture
+      # Initial qualification; same native direct codec and buffer ownership transfer.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-read-pair-benchmark.mjs
+
+    - name: Compare assembled and streamed large autosave restoration
+      # Initial qualification; same native direct codec and host coordination.
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-stream-benchmark.mjs
+
+    - name: Compare eager and deferred large recovery writes
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-write-benchmark.mjs
+
+    - name: Compare eager and bounded ASCII large recovery writes
+      shell: bento-step {0}
+      run: BENTO_RECOVERY_LARGE=1 node scripts/test-recovery-bounded-ascii-benchmark.mjs
+
+    - name: Profile standalone recovery capture and paired IndexedDB writes
+      shell: bento-step {0}
+      run: node scripts/test-local-recovery-profile-browser.mjs
+
+    - name: Phase-window RSS sampling accounting
+      shell: bento-step {0}
+      run: node scripts/test-phase-memory.mjs
+
+    - name: Incremental canonical recovery envelope decoder
+      shell: bento-step {0}
+      run: node scripts/test-recovery-envelope.ts
+
+    - name: Streaming recovery restore orchestration
+      shell: bento-step {0}
+      run: node scripts/test-recovery-restore.ts

@@ -603,7 +603,30 @@ function report(c, r) {
   // Successful benchmarks need observable measurements, not just a green row.
   // Restrict to the known rig and a bounded, validated JSON record. Print
   // serialized JSON rather than arbitrary child-process output or commands.
-  if (r.status === 'ok' && label(s) === 'test-slides-large-deck-browser.mjs' && r.out) {
+  // An incomplete upstream workload is itself useful evidence. Surface
+  // bounded benchmark records even if the comparative rig fails.
+  if (label(s) === 'test-slides-upstream-benchmark.mjs' && r.out) {
+    const prefix = 'UPSTREAM COMPARISON '
+    for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
+      if (line.length > 8192) continue
+      try {
+        const row = JSON.parse(line.slice(prefix.length))
+        if (['fork', 'upstream'].includes(row.variant) &&
+            /^[0-9a-f]{40}$/.test(row.commit) && ['passed', 'failed'].includes(row.status))
+          console.log(prefix + JSON.stringify(row))
+      } catch { /* malformed diagnostics never substitute for rig outcome */ }
+    }
+  }
+  if (r.status === 'ok' && label(s) === 'test-slides-save-schedule-benchmark.mjs' && r.out) {
+    for (const line of r.out.split('\n').filter(l => l.startsWith('SAVE SCHEDULE BENCH ')).slice(0, 2)) {
+      if (line.length <= 20000) console.log(line)
+    }
+  }
+  if (r.status === 'ok' && label(s) === 'test-local-recovery-profile-browser.mjs' && r.out) {
+    const line = r.out.split('\n').find(l => l.startsWith('LOCAL RECOVERY BENCH '))
+    if (line && line.length <= 8192) console.log(line)
+  }
+  if (r.status === 'ok' && ['test-slides-large-deck-browser.mjs', 'test-slides-phase-memory-browser.mjs', 'test-slides-save-memory-browser.mjs'].includes(label(s)) && r.out) {
     const line = r.out.split('\n').find(l => l.startsWith('BENCH metrics '))
     if (line && line.length <= 20000) {
       try {
@@ -614,6 +637,61 @@ function report(c, r) {
           if (r.peakMb) console.log('BENCH process-tree peak MiB ' + Math.round(r.peakMb))
         }
       } catch { /* malformed diagnostic is not a test result */ }
+    }
+  }
+  if (r.status === 'ok' && ['test-recovery-idb-browser.mjs', 'test-recovery-extension-browser.mjs'].includes(label(s)) && r.out) {
+    const extension = label(s) === 'test-recovery-extension-browser.mjs'
+    const prefix = extension ? 'EXTENSION RECOVERY ' : 'RECOVERY BROWSER '
+    const line = r.out.split('\n').find(l => l.startsWith(prefix))
+    if (line && line.length <= 4096) {
+      try {
+        const raw = JSON.parse(line.slice(prefix.length))
+        const fields = ['size', 'sent', 'stages', 'maxChunk', 'ms']
+        const pick = value => Object.fromEntries(fields.map(key => [key, value?.[key]]))
+        const initial = pick(raw.initial), incremental = pick(raw.incremental)
+        if ([...Object.values(initial), ...Object.values(incremental)].every(n => Number.isFinite(n) && n >= 0) &&
+            (extension || raw.aborted === true)) {
+          console.log(prefix + JSON.stringify({ initial, incremental, ...(!extension ? { aborted: true } : {}) }))
+          if (r.peakMb) console.log(prefix + 'process-tree peak MiB ' + Math.round(r.peakMb))
+        }
+      } catch { /* diagnostics never substitute for a passing rig */ }
+    }
+  }
+  if (r.status === 'ok' && ['test-recovery-codec-benchmark.mjs', 'test-recovery-ownership-benchmark.mjs', 'test-recovery-decode-benchmark.mjs', 'test-recovery-read-pair-benchmark.mjs', 'test-recovery-stream-benchmark.mjs', 'test-recovery-write-benchmark.mjs', 'test-recovery-bounded-ascii-benchmark.mjs'].includes(label(s)) && r.out) {
+    const prefix = 'RELAY CODEC BENCH '
+    for (const line of r.out.split('\n').filter(l => l.startsWith(prefix)).slice(0, 2)) {
+      if (line.length > 4096) continue
+      try {
+        const raw = JSON.parse(line.slice(prefix.length))
+        if (!['fallback', 'native', 'clone', 'transfer', 'allocating', 'direct', 'single', 'paired', 'assembled', 'streamed', 'eager-write', 'deferred-write', 'bounded-ascii-write'].includes(raw.mode) || typeof raw.large !== 'boolean') continue
+        const pick = value => ({ ms: value?.ms, peakMiB: value?.peakMiB })
+        const initial = { ...pick(raw.initial), sent: raw.initial?.result?.sent, size: raw.initial?.result?.size }
+        const incremental = { ...pick(raw.incremental), sent: raw.incremental?.result?.sent, size: raw.incremental?.result?.size }
+        const restored = { ...pick(raw.restored), bytes: raw.restored?.result?.bytes }
+        const streaming = ['assembled', 'streamed'].includes(raw.mode)
+        const timingKeys = streaming ? ['autosaveMs', 'innerParseMs'] : ['getMs', 'decodeMs', 'outerParseMs', 'innerParseMs']
+        const timings = Object.fromEntries(timingKeys.map(k => [k, raw.restored?.result?.timings?.[k]]))
+        if ([...Object.values(initial), ...Object.values(incremental), ...Object.values(restored), ...Object.values(timings)].every(n => Number.isFinite(n) && n >= 0) &&
+            raw.restored?.result?.exact === true) {
+          const readCounts = raw.restored?.result?.readCounts
+          const counts = ['single', 'paired'].includes(raw.mode)
+            ? Object.fromEntries(['messages', 'chunks', 'pairs'].map(k => [k, readCounts?.[k]])) : null
+          if (counts && !Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0)) continue
+          const streamCounts = streaming ? Object.fromEntries(
+            ['status', 'parts', 'assembled', 'responses', 'bytes', 'maxResponseBytes'].map(k => [k, raw.restored?.result?.streamCounts?.[k]])) : null
+          if (streamCounts && !Object.values(streamCounts).every(n => Number.isSafeInteger(n) && n >= 0)) continue
+          const writeEncoding = ['eager-write', 'deferred-write', 'bounded-ascii-write'].includes(raw.mode)
+          if (writeEncoding) {
+            const keys = ['planMs', 'transferMs', 'retainedEncoded', 'capturedChars', 'stages', 'maxStageBytes']
+            const extract = phase => Object.fromEntries(keys.map(k => [k, phase?.result?.writeMetrics?.[k]]))
+            const a = extract(raw.initial), b = extract(raw.incremental)
+            if (![...Object.values(a), ...Object.values(b)].every(n => Number.isFinite(n) && n >= 0)) continue
+            initial.writeMetrics = a
+            incremental.writeMetrics = b
+          }
+          console.log(prefix + JSON.stringify({ mode: raw.mode, large: raw.large, initial, incremental, restored: { ...restored, timings, ...(counts ? { readCounts: counts } : {}), ...(streamCounts ? { streamCounts } : {}) } }))
+        }
+      } catch { /* diagnostic is not a substitute for the passing rig */ }
     }
   }
   if (r.status === 'FAIL' && r.out) {

@@ -1,5 +1,15 @@
 # Contributing to Bento
 
+> **jlbento:** this repository is jlbento
+> ([johnloucaides/bento](https://github.com/johnloucaides/bento)), John
+> Loucaides' fork of [nyblnet/bento](https://github.com/nyblnet/bento) (see
+> [NOTICE.md](NOTICE.md)). Changes specific to jlbento go as issues or pull
+> requests to johnloucaides/bento; general bento contributions belong
+> upstream at nyblnet/bento, and the rest of this guide is upstream's. To
+> work on jlbento, clone `https://github.com/johnloucaides/bento.git`
+> instead of the upstream URL below. The quick check is
+> `node scripts/check.mjs --affected`.
+
 Thanks for being here. Bento is "the office suite that fits in a file" — a
 single self-contained HTML document that is also its own viewer, presenter, and
 editor. Contributions of all sizes are welcome: bug reports, docs fixes,
@@ -10,9 +20,13 @@ templates, and code.
 If you are using a Node version manager like [fnm](https://github.com/Schniz/fnm), you can do:
 
 ```bash
+fnm install
 fnm use
 ```
-This should bring in the right version of Node.js and npm. Alternatively, you can install **Node 20+** and npm (the build uses Vite 7).
+
+Run this from the repository root so `fnm` can pick up [`.nvmrc`](.nvmrc).
+Alternatively, install that pinned Node.js version and npm directly. Using the
+pin supports both the Vite build and the TypeScript test scripts.
 There is no backend to run and no account to create — the whole app builds to one HTML file.
 
 ```bash

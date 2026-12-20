@@ -1337,6 +1337,8 @@ export const strings: Catalog = {
   "Save without password": "Gem uden adgangskode",
   "Save with password…": "Gem med adgangskode…",
   "Print or save as PDF…": "Udskriv eller gem som PDF…",
+  "Print with click steps…": "Udskriv med kliktrin…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Hvert slide på sin egen side, plus en side pr. kliktrin — browserens udskriftsdialog gemmer en PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Hvert dias på sin egen side — browserens udskriftsdialog gemmer en PDF.",
   "Document properties…": "Dokumentegenskaber…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Titel, forfatter, firma, emne, begivenhed og nøgleord — {{author}} m.fl. udfyldes herfra.",
@@ -1381,4 +1383,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Gælder hele præsentationen. Vises i editorens topbjælke i stedet for bento/slides. Lad feltet stå tomt for kun at vise logoet.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Gælder hele præsentationen. Et billede, der vises i editorens topbjælke i stedet for bento/slides-mærket. Det gemmes i filen.",
   "Optional. Used instead of Logo when the editor is dark.": "Valgfrit. Bruges i stedet for Logo, når editoren er mørk.",
+  "Kept because someone else changed it": "Beholdt, fordi en anden har ændret det",
 }

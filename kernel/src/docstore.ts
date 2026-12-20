@@ -75,11 +75,15 @@ const ID_PREFIX = 'bento-docstore-'
 let seq = 0
 
 type HostResult = { ok?: boolean; reason?: string; bytes?: unknown; names?: unknown;
-  generation?: unknown; sizes?: unknown; tx?: unknown; size?: unknown } | undefined
+  generation?: unknown; sizes?: unknown; tx?: unknown; size?: unknown; i?: unknown } | undefined
 export type RecoveryStatus = { ok: true; generation: string | null; sizes: number[] | null } |
   { ok: false; reason: string }
 export interface RecoveryTransport extends RecoveryChunkTransport {
   status(): Promise<RecoveryStatus>
+}
+export interface RecoveryPartReader {
+  readPart(generation: string, i: number, size: number): Promise<
+    { ok: true; bytes: Uint8Array } | { ok: false; reason: string }>
 }
 const hostFailure = (r: HostResult): { ok: false; reason: string } =>
   ({ ok: false, reason: typeof r?.reason === 'string' ? r.reason : 'timeout' })
@@ -155,6 +159,22 @@ export class ExtensionBackend implements DocStore {
     }
   }
 
+  recoveryPartReader(): RecoveryPartReader {
+    return {
+      readPart: async (generation, i, size) => {
+        if (!validGeneration(generation) || !Number.isInteger(i) || i < 0 || i >= RECOVERY_MAX_CHUNKS ||
+            !Number.isInteger(size) || size < 0 || size > RECOVERY_CHUNK_BYTES)
+          return { ok: false, reason: 'bad request' }
+        const r = await this.ask('store.recovery.readPart', { generation, i }, this.t.get)
+        if (!r?.ok) return hostFailure(r)
+        if (r.generation !== generation || r.i !== i ||
+            !(r.bytes instanceof Uint8Array) || r.bytes.byteLength !== size)
+          return { ok: false, reason: 'invalid response' }
+        return { ok: true, bytes: r.bytes }
+      },
+    }
+  }
+
   async get(name: DocStoreName): Promise<Uint8Array | null> {
     const r = await this.ask('store.get', { name }, this.t.get)
     if (!r?.ok) throw new Error(`DocStore get ${name}: ${r?.reason ?? 'no answer'}`)
@@ -218,6 +238,14 @@ export function negotiatedRecoveryTransport(store: DocStore | null): RecoveryTra
   const host = (globalThis as { __bentoHost?: { ops?: readonly string[] } }).__bentoHost
   return store instanceof ExtensionBackend && Array.isArray(host?.ops) &&
     host.ops.includes('recovery-delta-v1') ? store.recoveryTransport() : null
+}
+
+/** Separately advertised streaming reads. Do not infer support from delta. */
+export function negotiatedRecoveryPartReader(store: DocStore | null): RecoveryPartReader | null {
+  const host = (globalThis as { __bentoHost?: { ops?: readonly string[] } }).__bentoHost
+  return store instanceof ExtensionBackend && Array.isArray(host?.ops) &&
+    host.ops.includes('recovery-delta-v1') && host.ops.includes('recovery-stream-read-v1')
+    ? store.recoveryPartReader() : null
 }
 
 /** Forget the decision above. For rigs that toggle the host between cases. */

@@ -1334,6 +1334,8 @@ export const strings: Catalog = {
   "Save without password": "Spara utan lösenord",
   "Save with password…": "Spara med lösenord…",
   "Print or save as PDF…": "Skriv ut eller spara som PDF…",
+  "Print with click steps…": "Skriv ut med klicksteg…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Varje bild på sin egen sida, plus en sida per klicksteg — webbläsarens utskriftsdialog sparar en PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Varje bild på en egen sida — webbläsarens utskriftsdialog sparar en PDF.",
   "Document properties…": "Dokumentegenskaper…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Titel, författare, företag, ämne, evenemang och nyckelord — {{author}} med flera fylls i härifrån.",
@@ -1378,4 +1380,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Gäller hela presentationen. Visas i redigerarens översta fält i stället för bento/slides. Lämna tomt för att bara visa logotypen.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Gäller hela presentationen. En bild som visas i redigerarens översta fält i stället för bento/slides-märket. Den sparas i filen.",
   "Optional. Used instead of Logo when the editor is dark.": "Valfritt. Används i stället för Logotyp när redigeraren är mörk.",
+  "Kept because someone else changed it": "Behölls eftersom någon annan har ändrat det",
 }

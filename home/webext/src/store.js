@@ -111,7 +111,7 @@ const b64Len = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ?
 // the page. A null path is not a document: every op refuses it.
 
 export async function get(path, p, deps) {
-  return mutate(deps, d => readHead(path, p, d))
+  return mutate(deps, d => readHead(path, p, { ...d, experimentalReadBatch: deps.experimentalReadBatch === true && typeof deps.db.atomic === 'function' }))
 }
 
 async function readHead(path, p, deps) {
@@ -125,19 +125,38 @@ async function readHead(path, p, deps) {
     if (c == null) return { ok: false, reason: 'missing chunk' }
     return { ok: true, found: true, size: m.size, inline: c }
   }
-  return { ok: true, found: true, size: m.size, tx: m.tx, n: m.n }
+  const batch = p.name === recoveryName && deps.experimentalRecovery === true &&
+    deps.experimentalReadBatch === true ? { batch: 2 } : {}
+  return { ok: true, found: true, size: m.size, tx: m.tx, n: m.n, ...batch }
 }
 
 export async function chunk(path, p, deps) {
+  if (p?.count !== undefined && !deps.db.atomic) return { ok: false, reason: 'unsupported' }
   return mutate(deps, d => readChunk(path, p, d))
 }
 
 async function readChunk(path, p, deps) {
   if (!path) return { ok: false, reason: 'not a document' }
   if (!validName(p?.name) || !validTx(p?.tx) || !Number.isInteger(p?.i) || p.i < 0) return { ok: false, reason: 'bad request' }
+  // A batched response is opt-in, recovery-only and bounded to two
+  // chunks. All members use one manifest and one atomic seal check.
+  if (p.count !== undefined && (p.name !== recoveryName || deps.experimentalRecovery !== true ||
+      deps.experimentalReadBatch !== true || p.count !== 2))
+    return { ok: false, reason: 'bad request' }
   if (p.name === recoveryName && await recoverySealed(path, deps.db)) return { ok: false, reason: 'sealed' }
   const m = await deps.db.get(mKey(path, p.name))
   if (!m || m.tx !== p.tx || p.i >= m.n) return { ok: false, reason: 'gone' } // replaced mid-read: the caller starts over
+  if (p.count === 2) {
+    if (p.i + 2 > m.n) return { ok: false, reason: 'bad request' }
+    const data = []
+    for (let i = p.i; i < p.i + 2; i++) {
+      const c = await deps.db.get(m.refs ? refKey(path, m.refs[i]) : cKey(path, p.name, p.tx, i))
+      if (typeof c !== 'string') return { ok: false, reason: 'missing chunk' }
+      if (c.length > Math.ceil(CHUNK / 3) * 4) return { ok: false, reason: 'chunk too large' }
+      data.push(c)
+    }
+    return { ok: true, chunks: data }
+  }
   const c = await deps.db.get(m.refs ? refKey(path, m.refs[p.i]) : cKey(path, p.name, p.tx, p.i))
   return c == null ? { ok: false, reason: 'missing chunk' } : { ok: true, data: c }
 }
@@ -300,6 +319,31 @@ export function recoveryStatus(path, _p, deps) {
   })
 }
 
+// Experimental streaming reads only expose committed canonical chunk refs.
+// No legacy full-value or member-key access through this operation.
+export function readRecoveryPart(path, p, deps) {
+  if (deps.experimentalRecovery !== true || deps.experimentalStreamRead !== true ||
+      deps.experimentalFileObservation !== true || deps.experimentalHostWriteCoordination !== true)
+    return Promise.resolve({ ok: false, reason: 'unsupported' })
+  return internalRecovery(path, deps, async db => {
+    if (await recoverySealed(path, db)) return { ok: false, reason: 'sealed' }
+    if (!validTx(p?.generation) || !Number.isInteger(p?.i) || p.i < 0 ||
+        p.i >= MAX_RECOVERY_CHUNKS || Object.keys(p).some(k => k !== 'generation' && k !== 'i'))
+      return { ok: false, reason: 'bad request' }
+    const { head, generation } = await recoveryHead(path, db)
+    if (generation !== p.generation) return { ok: false, reason: 'gone' }
+    if (!Array.isArray(head?.refs)) return { ok: false, reason: 'unsupported' }
+    const ref = head.refs[p.i]
+    if (!ref) return { ok: false, reason: 'bad request' }
+    if (!Number.isInteger(ref.size) || ref.size < 0 || ref.size > CHUNK)
+      return { ok: false, reason: 'invalid chunk' }
+    const data = await db.get(refKey(path, ref))
+    if (typeof data !== 'string' || data.length !== Math.ceil(ref.size / 3) * 4 ||
+        b64Len(data) !== ref.size) return { ok: false, reason: 'invalid chunk' }
+    return { ok: true, generation, i: p.i, size: ref.size, data }
+  })
+}
+
 async function cancelPending(path, db, pending) {
   if (!pending) return
   for (const ref of pending.refs) if (ref.tx === pending.tx) await db.del(refKey(path, ref))
@@ -411,13 +455,24 @@ export function abortRecovery(path, p, deps) {
  * become more restrictive; it cannot clear the latch with an unsealed
  * announcement. Purge and latch commit atomically. A fresh trusted unseal
  * authorization protocol is intentionally not implemented yet. */
+// A completed seal is an immutable denial epoch for this path. Every
+// recovery writer checks the latch in its own mutation transaction.
+// Older latch records have no epoch; upgrade them by purging again in
+// the same transaction before claiming a completed versioned seal.
+async function establishSeal(path, deps) {
+  const existing = await deps.db.get(sealKey(path))
+  if (existing?.version === 1 && validTx(existing.epoch))
+    return { ok: true }
+  const epoch = deps.txid()
+  if (!validTx(epoch)) throw Error('invalid host seal epoch')
+  await removeEntry(path, recoveryName, deps)
+  await deps.db.put(sealKey(path), { version: 1, epoch, at: existing?.at ?? deps.now() })
+  return { ok: true }
+}
+
 export function sealRecovery(path, p, deps) {
   if (p?.sealed !== true) return Promise.resolve({ ok: false, reason: 'bad request' })
-  return internalRecovery(path, deps, async db => {
-    await db.put(sealKey(path), { at: deps.now() })
-    await removeEntry(path, recoveryName, { ...deps, db })
-    return { ok: true }
-  })
+  return internalRecovery(path, deps, db => establishSeal(path, { ...deps, db }))
 }
 
 // ---------------------------------------------------------------- moved files
@@ -447,6 +502,81 @@ export async function blockHash(html, deps) {
 
 const hKey = (path) => `h${S}${path}`
 
+// The experimental save path uses the same conservative format-marker
+// observation as recordSaved. Seal BEFORE writing the encrypted file;
+// recordSaved's hash still describes only a successfully written file.
+// Bounded positive observation of the canonical on-disk document envelope.
+// The generated shells put #bento-doc early, and encodeDocBody serializes
+// the format field first. Anything else is inconclusive, NOT authorization
+// for plaintext persistence or unsealing. No full body parse or hash.
+export const RECOVERY_PROBE_BYTES = 64 * 1024
+export function classifyRecoveryPrefix(prefix) {
+  const at = prefix.indexOf(DOC_ATTR)
+  if (at < 0) return 'unknown'
+  const start = prefix.indexOf('>', at + DOC_ATTR.length)
+  if (start < 0) return 'unknown'
+  const head = prefix.slice(start + 1)
+  if (/^\s*\{\s*"format"\s*:\s*"bento\/enc"\s*[,}]/.test(head)) return 'encrypted'
+  if (/^\s*\{\s*"format"\s*:\s*"bento\/(?:slides|dash|spaces|type)"\s*[,}]/.test(head)) return 'plain'
+  return 'unknown'
+}
+
+/** Read at most a bounded prefix from a host-owned file response. The caller
+ *  supplies a response obtained by the worker, never bytes from the page.
+ *  Cancel the unread stream even when the prefix is inconclusive. */
+export async function probeRecoveryFile(response) {
+  if (!response?.ok || !response.body) return 'unknown'
+  const reader = response.body.getReader()
+  const prefix = new Uint8Array(RECOVERY_PROBE_BYTES)
+  let used = 0
+  try {
+    while (used < prefix.length) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const n = Math.min(value.byteLength, prefix.length - used)
+      prefix.set(value.subarray(0, n), used)
+      used += n
+      const observed = classifyRecoveryPrefix(new TextDecoder().decode(prefix.subarray(0, used)))
+      if (observed !== 'unknown') return observed
+    }
+    return 'unknown'
+  } catch {
+    return 'unknown'
+  } finally {
+    try { await reader.cancel() } catch { /* stream already closed or failed */ }
+    reader.releaseLock()
+  }
+}
+
+/** Positive disk evidence only; no negative or unknown result clears a latch.
+ *  A caller must still define the freshness and unknown-state refusal policy. */
+export async function observeRecoveryFile(path, response, deps) {
+  if (deps?.experimentalRecovery !== true || !path) return { ok: false, reason: 'unsupported' }
+  const observed = await probeRecoveryFile(response)
+  if (observed !== 'encrypted') return { ok: true, observed }
+  const result = await sealRecovery(path, { sealed: true }, deps)
+  return { ...result, observed }
+}
+
+function encryptedBlock(block) {
+  try { return block != null && JSON.parse(block)?.format === 'bento/enc' }
+  catch { return false }
+}
+
+export async function prepareRecoverySeal(path, html, deps) {
+  if (deps?.experimentalRecovery !== true) return { ok: true }
+  if (!path) return { ok: false, reason: 'not a document' }
+  if (!encryptedBlock(docBlock(String(html ?? '')))) {
+    // Coordinated host saves may not replace a sealed file with plaintext.
+    // No page-supplied content or unsealed marker grants unseal authority.
+    if (deps.experimentalHostWriteCoordination === true && await recoverySealed(path, deps.db))
+      return { ok: false, reason: 'sealed' }
+    return { ok: true }
+  }
+  return sealRecovery(path, { sealed: true }, deps)
+}
+
+
 /**
  * The extension just WROTE this file: remember which document it now holds.
  * Called from the worker's own save path with the bytes it wrote — never with
@@ -454,7 +584,24 @@ const hKey = (path) => `h${S}${path}`
  */
 export async function recordSaved(path, html, deps) {
   if (!path) return
-  const hash = await blockHash(html, deps)
+  const block = docBlock(String(html ?? ''))
+  const hash = block == null ? null : await deps.sha256(new TextEncoder().encode(block))
+  // Experimental host observation: a completed host-mediated write of an
+  // encrypted envelope is evidence to become more restrictive. No password,
+  // decryption or page-provided seal boolean is needed. This is deliberately
+  // conservative: a bento/enc marker is sufficient to deny plaintext
+  // recovery even if the rest of the envelope is malformed or unfamiliar.
+  // Never infer authorization to unseal from a later plaintext write.
+  if (deps.experimentalRecovery === true) {
+    if (!deps.db.atomic) throw Error('observed recovery seal requires atomic storage')
+    const encrypted = encryptedBlock(block)
+    await deps.db.atomic(async db => {
+      if (encrypted) await establishSeal(path, { ...deps, db })
+      if (hash) await db.put(hKey(path), { hash, at: deps.now() })
+      else await db.del(hKey(path))
+    })
+    return
+  }
   if (hash) await deps.db.put(hKey(path), { hash, at: deps.now() })
   else await deps.db.del(hKey(path))
 }

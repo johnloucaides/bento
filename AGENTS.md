@@ -14,6 +14,11 @@ channel, and optionally syncs E2EE through a blind relay. `slides/` is the
 shipped app. Starting now: **bento/spaces** (Notion/notes-like),
 **bento/dash** (spreadsheet + tables), **bento/vault** (document library).
 
+**This checkout is jlbento**: johnloucaides/bento, John Loucaides' fork of
+nyblnet/bento (see `NOTICE.md`). PR and issue numbers in jlbento docs refer
+to johnloucaides/bento. The update channel, release signing key and relay
+belong to upstream: do not cut or sign releases here.
+
 **Naming and casing — lowercase everywhere.** The platform is `bento`, the
 wordmark is `bento/.`, and apps are `bento/slides`, `bento/spaces`,
 `bento/dash`, `bento/vault`. This applies to UI strings and prose as well as
@@ -91,6 +96,11 @@ are in `docs/DECISIONS.md` — don't reopen them.
     in a browser when it's user-visible. Report failures honestly.
 
 ## Authoring a deck as an agent: the compact form
+
+A deck that has been shared live (`collab.sync` in its `#bento-doc` block) is
+not edited in place: use `scripts/bento-edit.ts` (published as
+`https://bento.page/tools/bento-edit.mjs`), or a later open can put the old
+text back. `docs/agents.md` (File harness) has the commands.
 
 The JSON in `#bento-doc` is the full document: every element carries every
 field, including a dozen defaults no author chose. Write the **compact** form

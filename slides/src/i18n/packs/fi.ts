@@ -1342,6 +1342,8 @@ export const strings: Catalog = {
   "Save without password": "Tallenna ilman salasanaa",
   "Save with password…": "Tallenna salasanalla…",
   "Print or save as PDF…": "Tulosta tai tallenna PDF:nä…",
+  "Print with click steps…": "Tulosta napsautusvaiheittain…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Jokainen dia omalla sivullaan ja yksi sivu jokaista napsautusvaihetta kohden — selaimen tulostusvalinta tallentaa PDF:n.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Jokainen dia omalle sivulleen — selaimen tulostusikkuna tallentaa PDF:n.",
   "Document properties…": "Asiakirjan ominaisuudet…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Otsikko, tekijä, yritys, aihe, tapahtuma ja avainsanat — {{author}} ja muut täyttyvät täältä.",
@@ -1386,4 +1388,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Koko esitykselle. Näkyy editorin yläpalkissa bento/slides-tekstin tilalla. Jätä tyhjäksi, niin näkyy vain logo.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Koko esitykselle. Kuva, joka näkyy editorin yläpalkissa bento/slides-merkin tilalla. Se tallennetaan tiedostoon.",
   "Optional. Used instead of Logo when the editor is dark.": "Valinnainen. Käytetään Logon sijaan, kun editori on tumma.",
+  "Kept because someone else changed it": "Säilytetty, koska joku muu muutti sitä",
 }

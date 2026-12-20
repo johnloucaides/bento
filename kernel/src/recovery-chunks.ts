@@ -23,8 +23,10 @@ export interface RecoveryChunkPlan {
   expected: string | null
   parts: Part[]
   sizes: number[]
-  /** Only new chunks, keyed by their destination index. */
+  /** Eager new chunks, keyed by destination index; empty in deferred mode. */
   fresh: ReadonlyMap<number, Uint8Array>
+  /** Immutable captured text slices, encoded one at a time by the transfer. */
+  deferred?: ReadonlyMap<number, string>
   /** Share immutable asset strings, not their encoded byte arrays. */
   accept(generation: string): RecoveryChunkBase
 }
@@ -37,6 +39,7 @@ const encoder = new TextEncoder()
 export function planRecoveryChunks(
   doc: KernelDoc, at: number, expected: string | null,
   base?: RecoveryChunkBase,
+  encoding: 'eager' | 'deferred' | 'bounded-ascii' = 'eager',
 ): RecoveryChunkPlan | null {
   const { collab: _collab, assets, ...metadata } = doc as KernelDoc & {
     collab?: unknown; assets?: unknown
@@ -52,6 +55,10 @@ export function planRecoveryChunks(
   const parts: Part[] = []
   const sizes: number[] = []
   const fresh = new Map<number, Uint8Array>()
+  const deferred = encoding === 'deferred' ? new Map<number, string>() : undefined
+  // Reuse one bounded scratch buffer to determine exact UTF-8 sizes for
+  // the begin manifest, rather than retain a byte array for every slice.
+  let scratch: Uint8Array | undefined
   const next = new Map<string, AssetBase>()
   let total = 0
   function add(part: Part, size: number, bytes?: Uint8Array): boolean {
@@ -68,10 +75,52 @@ export function planRecoveryChunks(
     for (let i = 0; i < text.length;) {
       let end = Math.min(text.length, i + Math.floor(RECOVERY_CHUNK_BYTES / 3))
       if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--
-      const bytes = encoder.encode(text.slice(i, end))
-      indices.push(parts.length); lengths.push(bytes.length)
-      if (!add({ size: bytes.length }, bytes.length, bytes)) return null
+      const slice = text.slice(i, end)
+      const index = parts.length
+      let size: number
+      if (deferred) {
+        scratch ??= new Uint8Array(RECOVERY_CHUNK_BYTES)
+        const result = encoder.encodeInto(slice, scratch)
+        if (result.read !== slice.length) return null
+        size = result.written
+        if (!add({ size }, size)) return null
+        deferred.set(index, slice)
+      } else {
+        const bytes = encoder.encode(slice)
+        size = bytes.length
+        if (!add({ size }, size, bytes)) return null
+      }
+      indices.push(index); lengths.push(size)
       i = end
+    }
+    return { indices, sizes: lengths }
+  }
+  // For printable ASCII assets without quote or backslash, double JSON
+  // escaping is exactly two escaped quotes around the original value.
+  // Encode the virtual string in the original planner's chunk boundaries
+  // without constructing or retaining a whole escaped copy. No raw Unicode
+  // or control characters are eligible for this specialized path.
+  function appendAsciiAsset(value: string): { indices: number[]; sizes: number[] } | null {
+    const indices: number[] = [], lengths: number[] = []
+    const length = value.length + 4
+    const cap = Math.floor(RECOVERY_CHUNK_BYTES / 3)
+    for (let i = 0; i < length; i += cap) {
+      const end = Math.min(length, i + cap)
+      const size = end - i
+      if (parts.length >= RECOVERY_MAX_CHUNKS || total + size > RECOVERY_MAX_BYTES) return null
+      const bytes = new Uint8Array(size)
+      const start = Math.max(i, 2), stop = Math.min(end, value.length + 2)
+      if (stop > start) {
+        const result = encoder.encodeInto(value.slice(start - 2, stop - 2), bytes.subarray(start - i, stop - i))
+        if (result.read !== stop - start || result.written !== stop - start) return null
+      }
+      // The virtual prefix and suffix are each backslash + double quote.
+      for (const position of [0, 1, length - 2, length - 1]) {
+        if (position >= i && position < end)
+          bytes[position - i] = position === 0 || position === length - 2 ? 92 : 34
+      }
+      indices.push(parts.length); lengths.push(size)
+      if (!add({ size }, size, bytes)) return null
     }
     return { indices, sizes: lengths }
   }
@@ -99,7 +148,8 @@ export function planRecoveryChunks(
           // Changed values alone are quoted and encoded. JSON.stringify(value)
           // produces exact inner JSON escaping, including lone surrogates.
           if (value.length > RECOVERY_MAX_BYTES - total) return null
-          const added = append(escaped(JSON.stringify(value)))
+          const added = encoding === 'bounded-ascii' && !/[^\x20-\x21\x23-\x5b\x5d-\x7e]/.test(value)
+            ? appendAsciiAsset(value) : append(escaped(JSON.stringify(value)))
           if (!added) return null
           next.set(key, { value, ...added })
         }
@@ -108,6 +158,7 @@ export function planRecoveryChunks(
     }
     if (!append('"}')) return null
   } catch { return null }
-  return { docId, expected, parts, sizes, fresh,
+  scratch = undefined
+  return { docId, expected, parts, sizes, fresh, ...(deferred ? { deferred } : {}),
     accept: generation => ({ docId, generation, assets: next, sizes: [...sizes] }) }
 }

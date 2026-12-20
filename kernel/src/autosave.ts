@@ -17,9 +17,10 @@
 
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
-import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, type DocStore, type RecoveryTransport } from './docstore.ts'
+import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, type DocStore, type RecoveryTransport } from './docstore.ts'
 import { planRecoveryChunks, type RecoveryChunkBase } from './recovery-chunks.ts'
 import { transferRecoveryChunks } from './recovery-transfer.ts'
+import { restoreRecoveryStream } from './recovery-restore.ts'
 import { isBodySealed, noteStoreRefusal } from './save.ts'
 
 /**
@@ -77,6 +78,13 @@ export interface Snapshot {
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+let dbUnavailable = false
+
+/** Once the page's cached database open has failed, later local captures
+ * cannot be persisted. Do not materialize their potentially huge JSON. */
+function localCaptureUnavailable(): boolean {
+  return dbUnavailable || (dbPromise === null && typeof indexedDB === 'undefined')
+}
 
 /** Open a database by name, creating this build's stores. */
 function open(name: string): Promise<IDBDatabase | null> {
@@ -194,9 +202,9 @@ function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
   dbPromise = (async () => {
     let name: string
-    try { name = dbName() } catch { return null } // configureApp() never ran
+    try { name = dbName() } catch { dbUnavailable = true; return null } // configureApp() never ran
     const db = await open(name)
-    if (!db) return null
+    if (!db) { dbUnavailable = true; return null }
     try { await migrateLegacy(db, name) } catch { /* best effort, never fatal */ }
     return db
   })()
@@ -300,7 +308,12 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     docStore() !== store || doc.docId !== docId
   try {
     const status = await transport.status()
-    if (cancelled() || !status.ok) { invalidateDelta(); return false }
+    if (cancelled() || !status.ok) {
+      invalidateDelta()
+      if (!status.ok && status.reason === 'sealed' && doc.docId === docId && docStore() === store)
+        await purgeObservedSealOrigin(docId)
+      return false
+    }
     const cached = deltaBase?.store === store ? deltaBase.base : undefined
     const base = cached?.docId === docId && cached.generation === status.generation &&
       status.sizes !== null && cached.sizes.length === status.sizes.length &&
@@ -308,18 +321,30 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
     // Capture at one instant after the probe. Do not await between the
     // recovery plan and a paired full version snapshot.
     const at = Date.now()
-    const plan = planRecoveryChunks(doc, at, status.generation, base)
+    const plan = planRecoveryChunks(doc, at, status.generation, base, 'bounded-ascii')
     if (!plan || cancelled()) { invalidateDelta(); return false }
     const snap = version ? { docId, at, title: doc.title, json: contentOnly(doc) } : undefined
     const result = await transferRecoveryChunks(transport, plan, cancelled)
-    if (cancelled() || result.kind !== 'stored') { invalidateDelta(); return false }
+    if (cancelled() || result.kind !== 'stored') {
+      invalidateDelta()
+      // A transfer may be cancelled for local reasons as well as host seal.
+      // Only an independent positive host status authorizes origin cleanup.
+      if (result.kind === 'sealed' && doc.docId === docId && docStore() === store) {
+        const observed = await transport.status()
+        if (!observed.ok && observed.reason === 'sealed') await purgeObservedSealOrigin(docId)
+      }
+      return false
+    }
     deltaBase = { store, base: result.base }
     // As with legacy host writes, never fall back to shared-origin recovery.
     // Do not write a paired plaintext version after an unacknowledged or sealed
     // host transfer. Full version history is unchanged on non-delta hosts.
     await tx(RECOVERY, 'readwrite', s => s.delete(docId))
     if (cancelled()) { invalidateDelta(); return false }
-    if (snap) await addCapturedVersion(snap)
+    if (snap && await versionAccess(docId, store) && !cancelled()) {
+      await addCapturedVersion(snap)
+      await versionAccess(docId, store)
+    }
     if (cancelled()) { invalidateDelta(); return false }
     return true
   } catch {
@@ -335,6 +360,7 @@ export async function putRecovery(doc: KernelDoc): Promise<boolean> {
   const transport = negotiatedRecoveryTransport(store)
   if (store && transport) return checkpointDelta(doc, false, store, transport)
   invalidateDelta()
+  if (!store && localCaptureUnavailable()) return false
   return putCapturedRecovery(capture(doc))
 }
 
@@ -372,6 +398,40 @@ async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
 export async function getRecovery(docId: string): Promise<Snapshot | null> {
   if (sealedRefusal()) return null
   const ds = docStore()
+  const transport = negotiatedRecoveryTransport(ds)
+  if (ds && transport) {
+    const reader = negotiatedRecoveryPartReader(ds)
+    if (reader) {
+      // A negotiated streaming attempt cannot silently downgrade to the
+      // assembled path or origin storage, even if capability disappears.
+      const epoch = deltaEpoch
+      const cancelled = () => isBodySealed() || deltaEpoch !== epoch ||
+        docStore() !== ds || !negotiatedRecoveryPartReader(ds)
+      const result = await restoreRecoveryStream(docId, () => transport.status(), reader, cancelled)
+      if (cancelled()) return null
+      if (result.kind === 'refused' && result.reason === 'sealed') {
+        invalidateDelta()
+        await purgeObservedSealOrigin(docId)
+        return null
+      }
+      return result.kind === 'snapshot' ? result.snapshot : null
+    }
+    // The opted-in host owns recovery authority. A null, refused, mismatched
+    // or unanswered host value must never reopen a stale origin snapshot.
+    try {
+      const status = await transport.status()
+      if (!status.ok) {
+        if (status.reason === 'sealed' && docStore() === ds) {
+          invalidateDelta()
+          await purgeObservedSealOrigin(docId)
+        }
+        return null
+      }
+      if (isBodySealed() || docStore() !== ds) return null
+      const held = await getJSON<Snapshot>(ds, 'recovery')
+      return !isBodySealed() && docStore() === ds && held?.docId === docId ? held : null
+    } catch { return null }
+  }
   if (ds) {
     try {
       // the entry is per FILE, so check it is this document's before using it
@@ -430,6 +490,31 @@ function deleteVersionKeysIn(store: IDBObjectStore, docId: string): void {
   }
 }
 
+// The host cannot access the document's browser origin. A current client
+// can best-effort purge its own docId after an explicit host seal response.
+// Open only existing databases: do not run migration, create stores, or
+// deserialize any snapshot bodies simply to delete them.
+async function purgeObservedSealOrigin(docId: string): Promise<void> {
+  let current: string
+  try { current = dbName() } catch { return }
+  for (const name of new Set([current, LEGACY_DB_NAME])) {
+    const db = await openExisting(name)
+    if (!db) continue
+    try {
+      await new Promise<void>(resolve => {
+        try {
+          const stores = [RECOVERY, VERSIONS].filter(n => db.objectStoreNames.contains(n))
+          if (!stores.length) { resolve(); return }
+          const t = db.transaction(stores, 'readwrite')
+          t.oncomplete = t.onabort = t.onerror = () => resolve()
+          if (stores.includes(RECOVERY)) t.objectStore(RECOVERY).delete(docId)
+          if (stores.includes(VERSIONS)) deleteVersionKeysIn(t.objectStore(VERSIONS), docId)
+        } catch { resolve() }
+      })
+    } finally { db.close() }
+  }
+}
+
 async function deleteVersionKeys(db: IDBDatabase, docId: string): Promise<void> {
   await new Promise<void>(resolve => {
     let t: IDBTransaction
@@ -480,9 +565,31 @@ async function purgeLegacy(docId: string, store: typeof RECOVERY | typeof VERSIO
   }
 }
 
+// Host status is the authority for cooperative version access, too. The
+// legacy/unhosted path retains its original local-seal semantics. Do not
+// cache positive permission across operations or across an async IDB read.
+async function versionAccess(docId: string, store: DocStore | null): Promise<boolean> {
+  if (isBodySealed() || docStore() !== store) return false
+  const transport = negotiatedRecoveryTransport(store)
+  if (!transport) return true
+  try {
+    const status = await transport.status()
+    if (docStore() !== store) return false
+    if (!status.ok && status.reason === 'sealed') {
+      invalidateDelta()
+      await purgeObservedSealOrigin(docId)
+      return false
+    }
+    return status.ok && !isBodySealed()
+  } catch { return false }
+}
+
 export async function addVersion(doc: KernelDoc): Promise<void> {
-  if (sealedRefusal()) return
+  if (sealedRefusal() || localCaptureUnavailable()) return
+  const store = docStore(), docId = doc.docId
+  if (!await versionAccess(docId, store) || doc.docId !== docId) return
   await addCapturedVersion(capture(doc))
+  await versionAccess(docId, store)
 }
 
 /** Capture recovery and the periodic/manual version at one instant, rather
@@ -496,63 +603,72 @@ export async function checkpointRecovery(doc: KernelDoc, version: boolean): Prom
   const transport = negotiatedRecoveryTransport(store)
   if (store && transport) return checkpointDelta(doc, true, store, transport)
   invalidateDelta()
+  if (!store && localCaptureUnavailable()) return false
   const snap = capture(doc)
   const stored = await putCapturedRecovery(snap)
   if (!isBodySealed()) await addCapturedVersion(snap)
   return stored
 }
 
+/** Insert and retain in one transaction. Below the cap, count only; above
+ * it, keep timestamps and keys rather than all snapshot bodies. The v1
+ * index visits equal docIds in primary-key order, preserving stable ties.
+ * An abort rolls back both the new version and all evictions. No new store
+ * or schema version; frozen writers continue to see the same records. */
 async function addCapturedVersion(snap: Snapshot): Promise<void> {
   if (isBodySealed()) return
-  const key = await tx(VERSIONS, 'readwrite', (s) => {
-    if (isBodySealed()) throw Error('body sealed before version write')
-    return s.add(snap)
-  })
-  if (key == null || isBodySealed()) return
-  await pruneVersionCount(snap.docId)
-}
-
-/** Below the cap, counting the index is sufficient: no version body is
- * loaded. Above the cap, keep only timestamps and keys while scanning, not
- * an array of every full document. Timestamp order (including clock jumps
- * and the original stable tie order) is unchanged. Scan and eviction share
- * one transaction so competing tabs cannot prune from stale metadata.
- * No schema upgrade, secondary plaintext store, or frozen-shell change. */
-async function pruneVersionCount(docId: string): Promise<void> {
   const db = await openDb()
   if (!db || isBodySealed()) return
   await new Promise<void>(resolve => {
     let t: IDBTransaction
     try { t = db.transaction(VERSIONS, 'readwrite') } catch { resolve(); return }
-    t.oncomplete = () => resolve()
-    t.onabort = () => resolve()
-    t.onerror = () => resolve()
-    const store = t.objectStore(VERSIONS)
-    const index = store.index('docId')
-    const range = IDBKeyRange.only(docId)
-    const count = index.count(range)
-    count.onsuccess = () => {
-      if (count.result <= MAX_VERSIONS || isBodySealed()) return
-      const rows: { key: IDBValidKey; at: number }[] = []
-      const request = index.openCursor(range)
-      request.onsuccess = () => {
-        if (isBodySealed()) { t.abort(); return }
-        const cursor = request.result
-        if (cursor) {
-          rows.push({ key: cursor.primaryKey, at: (cursor.value as Snapshot).at })
-          cursor.continue()
-        } else {
-          rows.sort((a, b) => b.at - a.at)
-          for (const row of rows.slice(MAX_VERSIONS)) store.delete(row.key)
+    t.oncomplete = t.onabort = t.onerror = () => resolve()
+    const abortIfSealed = (): boolean => {
+      if (!isBodySealed()) return false
+      t.abort()
+      return true
+    }
+    try {
+      if (abortIfSealed()) return
+      const store = t.objectStore(VERSIONS)
+      const index = store.index('docId')
+      const range = IDBKeyRange.only(snap.docId)
+      const added = store.add(snap)
+      added.onsuccess = () => {
+        if (abortIfSealed()) return
+        const count = index.count(range)
+        count.onsuccess = () => {
+          if (abortIfSealed() || count.result <= MAX_VERSIONS) return
+          const rows: { key: IDBValidKey; at: number }[] = []
+          const request = index.openCursor(range)
+          request.onsuccess = () => {
+            if (abortIfSealed()) return
+            const cursor = request.result
+            if (cursor) {
+              rows.push({ key: cursor.primaryKey, at: (cursor.value as Snapshot).at })
+              cursor.continue()
+            } else {
+              rows.sort((a, b) => b.at - a.at)
+              for (const row of rows.slice(MAX_VERSIONS)) {
+                const deleted = store.delete(row.key)
+                deleted.onsuccess = () => { abortIfSealed() }
+              }
+            }
+          }
         }
       }
+    } catch {
+      try { t.abort() } catch { resolve() }
     }
   })
 }
 
 export async function listVersions(docId: string): Promise<Snapshot[]> {
   if (sealedRefusal()) return []
-  return versionsOf(docId)
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return []
+  const rows = await versionsOf(docId)
+  return await versionAccess(docId, store) ? rows : []
 }
 
 /** Every version snapshot for a docId, newest first. The public caller
@@ -573,6 +689,52 @@ async function versionsOf(docId: string): Promise<Snapshot[]> {
     }
     req.onerror = () => resolve([])
   })
+}
+
+/** Timeline rows deliberately do not hold the document body. Version 1 has
+ * no timestamp index: each cursor value is still read by IndexedDB, but only
+ * small descriptors survive the iteration. Frozen shells remain compatible. */
+export interface VersionSummary {
+  id: number
+  at: number
+}
+
+export async function listVersionSummaries(docId: string): Promise<VersionSummary[]> {
+  if (sealedRefusal()) return []
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return []
+  const db = await openDb()
+  if (!db || isBodySealed()) return []
+  const rows = await new Promise<VersionSummary[]>(resolve => {
+    let t: IDBTransaction
+    try { t = db.transaction(VERSIONS, 'readonly') } catch { resolve([]); return }
+    const rows: VersionSummary[] = []
+    const req = t.objectStore(VERSIONS).index('docId').openCursor(IDBKeyRange.only(docId))
+    t.onabort = t.onerror = () => resolve([])
+    t.oncomplete = () => resolve(isBodySealed() ? [] : rows.sort((a, b) => b.at - a.at))
+    req.onsuccess = () => {
+      if (isBodySealed()) { t.abort(); return }
+      const cur = req.result
+      if (!cur) return
+      const at = (cur.value as Snapshot).at
+      if (typeof cur.primaryKey === 'number' && Number.isFinite(at)) rows.push({ id: cur.primaryKey, at })
+      cur.continue()
+    }
+  })
+  return await versionAccess(docId, store) ? rows : []
+}
+
+/** Fetch only the selected version, and verify it belongs to this document.
+ * A stale timeline row may have been pruned; never substitute another row. */
+export async function readVersion(docId: string, id: number): Promise<Snapshot | null> {
+  if (sealedRefusal() || !Number.isSafeInteger(id)) return null
+  const store = docStore()
+  if (!await versionAccess(docId, store)) return null
+  const snapshot = await tx<Snapshot>(VERSIONS, 'readonly', s => {
+    if (isBodySealed()) throw Error('body sealed before version read')
+    return s.get(id)
+  })
+  return await versionAccess(docId, store) && snapshot?.docId === docId && typeof snapshot.json === 'string' ? snapshot : null
 }
 
 /** Drop snapshots older than PRUNE_DAYS across all docs (housekeeping). */

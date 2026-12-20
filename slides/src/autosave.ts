@@ -12,16 +12,50 @@ import type { BentoDoc } from './model'
 
 export * from '../../kernel/src/autosave.ts'
 
-/** The content that actually matters for "did this change" — excludes volatile
- *  fields (modified timestamp, collab sync state) that churn without a real edit. */
+/** Content fields in the legacy comparison, excluding volatile timestamps
+ * and live collaboration state. */
+function metadata(doc: BentoDoc): unknown[] {
+  return [doc.title, doc.size, doc.theme, doc.slides, doc.layouts ?? null, doc.fonts ?? null]
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+    : value)
+}
+
+/** Retain the original full key for compatibility and unusual asset shapes. */
 export function docContentKey(doc: BentoDoc): string {
-  // Restore sanitizes documents and rebuilds element objects, so equivalent
-  // content can arrive with a different property order. Keep array order
-  // meaningful, but make object key order irrelevant to recovery comparison.
-  return JSON.stringify(
-    [doc.title, doc.size, doc.theme, doc.slides, doc.layouts ?? null, doc.fonts ?? null, doc.assets ?? null],
-    (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
-      : value,
-  )
+  return canonical([...metadata(doc), doc.assets ?? null])
+}
+
+/** Plain enumerable string maps are the normal embedded-media shape. Check
+ * descriptors rather than invoking accessors or custom JSON serialization. */
+function stringAssets(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value)) || 'toJSON' in value) return false
+  return Object.keys(value).every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    return !!descriptor && 'value' in descriptor && typeof descriptor.value === 'string'
+  })
+}
+
+/** Exact legacy content comparison, without serializing both media maps.
+ * No hashes, persistent cache, or mutation identity assumptions. Metadata
+ * retains canonical JSON semantics (including property order independence).
+ * Null/absent assets are equivalent; an empty map is distinct. */
+export function sameRecoveryContent(a: BentoDoc, b: BentoDoc): boolean {
+  const x = a.assets ?? null, y = b.assets ?? null
+  if ((x !== null && !stringAssets(x)) || (y !== null && !stringAssets(y))) {
+    return docContentKey(a) === docContentKey(b)
+  }
+  if (x === null || y === null) {
+    if (x !== y) return false
+  } else {
+    const keys = Object.keys(x)
+    if (keys.length !== Object.keys(y).length ||
+        keys.some(key => !Object.hasOwn(y, key) || x[key] !== y[key])) return false
+  }
+  // Keep the array slot of the old key (the asset map is replaced by null).
+  return canonical([...metadata(a), null]) === canonical([...metadata(b), null])
 }
