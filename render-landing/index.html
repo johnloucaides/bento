@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jlbento: office apps that fit in a file</title>
+<meta name="description" content="jlbento, a modified fork of bento: Slides, Dash, Spaces and Draw, each running in your browser.">
+<style>
+  :root {
+    --bg: #faf8f5; --fg: #1d1b18; --muted: #6b655d; --line: #e4dfd7;
+    --card: #ffffff; --accent: #b4532a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161513; --fg: #f1ede6; --muted: #a39c92; --line: #2e2b27;
+            --card: #1f1d1a; --accent: #e0875c; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 72px 24px 48px; }
+  h1 { font-size: clamp(2.2rem, 5vw, 3.2rem); line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+  .lede { font-size: 1.15rem; color: var(--muted); margin: 0 0 48px; max-width: 36em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; }
+  a.app {
+    display: flex; flex-direction: column; gap: 6px; padding: 22px 20px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    color: inherit; text-decoration: none; transition: border-color .15s, transform .15s;
+  }
+  a.app:hover, a.app:focus-visible { border-color: var(--accent); transform: translateY(-2px); outline: none; }
+  .app .name { font-weight: 650; font-size: 1.15rem; }
+  .app .name span { color: var(--accent); }
+  .app .what { color: var(--muted); font-size: .95rem; }
+  .app .go { margin-top: auto; padding-top: 10px; color: var(--accent); font-size: .9rem; font-weight: 600; }
+  footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>jlbento</h1>
+  <p class="lede">Office apps that fit in a single HTML file. Each one runs entirely in your browser, with no account and no install.</p>
+
+  <div class="grid">
+    <a class="app" href="https://jlbento.onrender.com/">
+      <div class="name"><span>bento/</span>slides</div>
+      <div class="what">Presentations with a built-in editor and presenter.</div>
+      <div class="go">Open Slides →</div>
+    </a>
+    <a class="app" href="https://jlbento-dash.onrender.com/">
+      <div class="name"><span>bento/</span>dash</div>
+      <div class="what">Spreadsheets and data.</div>
+      <div class="go">Open Dash →</div>
+    </a>
+    <a class="app" href="https://jlbento-spaces.onrender.com/">
+      <div class="name"><span>bento/</span>spaces</div>
+      <div class="what">Notes and pages.</div>
+      <div class="go">Open Spaces →</div>
+    </a>
+    <a class="app" href="https://jlbento-draw.onrender.com/">
+      <div class="name"><span>bento/</span>draw</div>
+      <div class="what">Diagrams and a whiteboard.</div>
+      <div class="go">Open Draw →</div>
+    </a>
+  </div>
+
+  <footer>
+    jlbento (<a href="https://github.com/johnloucaides/bento">johnloucaides/bento</a>) is a modified fork of
+    <a href="https://github.com/nyblnet/bento">bento</a> by The Bento authors, maintained by John Loucaides.
+    It is not the upstream project and is not endorsed by the bento authors. MIT License.
+  </footer>
+</main>
+</body>
+</html>
