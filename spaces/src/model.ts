@@ -719,6 +719,52 @@ export function docContentKey(doc: SpacesDoc): string {
   return kernelContentKey(doc, SPACES_FIELDS, SPACES_NOT_EDIT)
 }
 
+/**
+ * `docContentKey(a) === docContentKey(b)`, without building either string.
+ *
+ * The key is one JSON.stringify over the picked top-level fields, and for a
+ * space with pictures most of it is `assets`: every image as a data URL. Two
+ * such strings are each the size of the document. Here the picked field lists
+ * are compared, then each field on its own, and a plain string-valued `assets`
+ * map entry by entry, keys in the same order, with `===` on the strings — the
+ * same answer the two keys would give, since JSON.stringify of a string is
+ * one-to-one and of an object follows key order. Any other `assets` shape
+ * (accessors, `toJSON`, non-string values) is stringified as before.
+ */
+export function sameDocContent(a: SpacesDoc, b: SpacesDoc): boolean {
+  const ka = pickedKeys(a), kb = pickedKeys(b)
+  if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false
+  const x = a as unknown as Record<string, unknown>, y = b as unknown as Record<string, unknown>
+  for (const key of ka) {
+    if (key === 'assets' && plainStringMap(x[key]) && plainStringMap(y[key])) {
+      const m = x[key] as Record<string, string>, n = y[key] as Record<string, string>
+      const mk = Object.keys(m), nk = Object.keys(n)
+      if (mk.length !== nk.length || mk.some((k, i) => k !== nk[i] || m[k] !== n[k])) return false
+      continue
+    }
+    if (JSON.stringify(x[key]) !== JSON.stringify(y[key])) return false
+  }
+  return true
+}
+
+/** The fields `docContentKey` keeps, in its (sorted) order. */
+function pickedKeys(doc: SpacesDoc): string[] {
+  const src = doc as unknown as Record<string, unknown>
+  return Object.keys(src).sort().filter((key) =>
+    src[key] !== undefined && !SPACES_NOT_EDIT.has(key) && SPACES_FIELDS[key as keyof typeof SPACES_FIELDS] !== 'capability')
+}
+
+/** A plain object of own, enumerable data properties that are all strings —
+ *  checked by descriptor, so no accessor or custom serializer runs. */
+function plainStringMap(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value)) || 'toJSON' in value) return false
+  return Object.keys(value).every((key) => {
+    const d = Object.getOwnPropertyDescriptor(value, key)
+    return !!d && 'value' in d && typeof d.value === 'string'
+  })
+}
+
 // ---- derived, NEVER stored -------------------------------------------------
 // Stale the moment anything else writes the document (an agent editing
 // #bento-doc, a version restore, a future CRDT apply). Derived at load.

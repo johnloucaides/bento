@@ -22,7 +22,7 @@
 
 import { setEncryptionPassword, isEncryptionActive, isBodySealed } from '../../kernel/src/save.ts'
 import { setTabTitle } from './tabtitle.ts'
-import { clearVersions, clearRecovery, listVersions, type Snapshot } from '../../kernel/src/autosave.ts'
+import { clearVersions, clearRecovery, listVersionSummaries, readVersion, type VersionSummary } from '../../kernel/src/autosave.ts'
 import type { Dialog } from '../../kernel/src/ui/dialog.ts'
 import { t } from './i18n'
 import { ICONS } from './icons'
@@ -200,7 +200,11 @@ function openHistory(h: DocHost): void {
   narrow(h.openOverlay(t('Version history'), (body, close) => {
     const list = el('div', 'sp-ab-versions')
     body.append(list, el('p', 'sp-note', t('Versions are kept in this browser only — never in the file, never online. Restoring is undoable.')))
-    const render = (versions: Snapshot[]): void => {
+    // SUMMARIES, NOT BODIES: a row needs only its time, and each kept version
+    // is the whole space with every image in it. The chosen one is read on click.
+    const docId = h.store.doc.docId
+    let restoring = false
+    const render = (versions: VersionSummary[]): void => {
       list.textContent = ''
       if (!versions.length) {
         // isEncryptionActive, not isBodySealed: this note names the password.
@@ -214,15 +218,21 @@ function openHistory(h: DocHost): void {
         const b = el('button', 'sp-ab-version')
         b.type = 'button'
         b.append(el('span', 'sp-ab-when', when), el('span', 'sp-ab-vtag', i === 0 ? t('most recent') : ''), el('span', 'sp-ab-vdo', t('Restore')))
-        b.addEventListener('click', () => {
+        b.addEventListener('click', async () => {
           // FOREIGN INPUT, gated as the recovery banner gates it (restoregate.ts):
           // every file:// document shares this IndexedDB. A refusal applies
           // nothing and leaves the entry where it is.
           if (h.store.readOnly) { h.notice(t('This file is open read-only')); return }
+          if (restoring || isBodySealed() || h.store.doc.docId !== docId) return
+          restoring = true
+          let snap: Awaited<ReturnType<typeof readVersion>>
+          try { snap = await readVersion(docId, v.id) } finally { restoring = false }
+          if (!b.isConnected || isBodySealed() || h.store.doc.docId !== docId) return
+          if (!snap) { h.notice(t('That version could not be read')); return }
           // replaceDoc (inside restoreVersion) checkpoints undo first, so ⌘Z
           // walks this back — the same contract the recovery banner's Restore
           // honours. A version goes BACK: its content, the live history.
-          if (!restoreVersion(h.store, v.json)) { h.notice(t('That version could not be read')); return }
+          if (!restoreVersion(h.store, snap.json)) { h.notice(t('That version could not be read')); return }
           h.repaint()
           close()
           h.notice(t('Restored the version from {when} — ⌘Z undoes it', { when }))
@@ -233,7 +243,7 @@ function openHistory(h: DocHost): void {
     render([])
     // a sealed space lists nothing: any entry for it is a plaintext copy an
     // unsealed session left, which boot deletes (main.ts offerRecovery)
-    if (!isBodySealed()) void listVersions(h.store.doc.docId).then(render).catch(() => { /* no store, no history */ })
+    if (!isBodySealed()) void listVersionSummaries(docId).then(render).catch(() => { /* no store, no history */ })
   }))
 }
 

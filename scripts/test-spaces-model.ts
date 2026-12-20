@@ -247,6 +247,38 @@ for (const [label, input, err] of [
   ok(base.ok && other.ok && docContentKey(base.doc) !== docContentKey(other.doc),
     'and it DOES see a real one')
 }
+
+// sameDocContent: the recovery offer's comparison, without building two keys.
+// Read off the module so a build without it fails these rows, not the rig.
+{
+  const model = await import('../spaces/src/model.ts') as Record<string, unknown>
+  const same = model.sameDocContent as ((a: unknown, b: unknown) => boolean) | undefined
+  const base = parseDoc(doc())
+  if (!base.ok) throw new Error('fixture')
+  const png = (n: number) => `data:image/png;base64,${'A'.repeat(64)}${n}`
+  const withAssets = (assets: unknown, extra: Record<string, unknown> = {}) =>
+    ({ ...structuredClone(base.doc), assets, ...extra }) as typeof base.doc
+  const a = withAssets({ k1: png(1), k2: png(2) })
+  const cases: Array<[string, typeof base.doc]> = [
+    ['an identical copy', withAssets({ k1: png(1), k2: png(2) })],
+    ['one image changed', withAssets({ k1: png(1), k2: png(3) })],
+    ['the same images in another key order', withAssets({ k2: png(2), k1: png(1) })],
+    ['an image added', withAssets({ k1: png(1), k2: png(2), k3: png(3) })],
+    ['an image removed', withAssets({ k1: png(1) })],
+    ['no asset pool', withAssets(undefined)],
+    ['an empty asset pool', withAssets({})],
+    ['a non-string asset (the stringify path)', withAssets({ k1: png(1), k2: 2 })],
+    ['the title changed', withAssets({ k1: png(1), k2: png(2) }, { title: 'Other' })],
+    ['only modified changed', withAssets({ k1: png(1), k2: png(2) }, { modified: '2030-01-01T00:00:00Z' })],
+    ['only revisions changed', withAssets({ k1: png(1), k2: png(2) }, { revisions: [] })],
+    ['a new undeclared field', withAssets({ k1: png(1), k2: png(2) }, { zzz: 1 })],
+  ]
+  for (const [name, b] of cases) {
+    const want = docContentKey(a) === docContentKey(b)
+    ok(typeof same === 'function' && same(a, b) === want && same(b, a) === want,
+      `sameDocContent agrees with comparing docContentKey: ${name} (${want ? 'same' : 'different'})`)
+  }
+}
 {
   const r = parseDoc(doc({ home: 'p1' }))
   ok(r.ok && homePage(r.doc)?.id === 'p1', 'home names the landing page')
@@ -430,7 +462,7 @@ for (const [label, input, err] of [
 
   // the debounce body must stand down while the body is sealed: a password OR
   // the identity seal (isBodySealed; isEncryptionActive is only the password)
-  const guarded = /if \(isBodySealed\(\)\) return[\s\S]{0,200}?putRecovery/.test(main)
+  const guarded = /if \(isBodySealed\(\)\) return[\s\S]{0,600}?checkpointRecovery\(store\.doc/.test(main)
   ok(guarded, 'main.ts skips the recovery snapshot while a space is sealed (password or identity seal)')
 
   // and turning encryption ON must remove what was written before it
@@ -444,7 +476,7 @@ for (const [label, input, err] of [
   // has set a password is writing the file. Both guarded, or the timeline is a
   // plaintext copy of what the encryption was for.
   ok(/addVersion\(/.test(main), 'main.ts writes a version timeline at all')
-  const throttled = /Date\.now\(\) - lastVersionAt > VERSION_EVERY_MS[\s\S]{0,120}?addVersion/.test(main)
+  const throttled = /Date\.now\(\) - lastVersionAt > VERSION_EVERY_MS[\s\S]{0,200}?checkpointRecovery\(store\.doc, versionDue\)/.test(main)
   ok(throttled, '…on a throttle while editing, so one session cannot spend the cap')
   const saveGuarded = /if \(!isBodySealed\(\)\) \{ void addVersion/.test(main)
   ok(saveGuarded, '…and the SAVE path checks the seal itself, having no early return above it')
@@ -454,12 +486,13 @@ for (const [label, input, err] of [
   // The restore has to go through replaceDoc: it is the one path that
   // checkpoints undo first, which is what makes the note "Restoring is
   // undoable" true rather than reassuring.
-  ok(/listVersions\(/.test(about), 'Version history… reads the timeline')
+  ok(/listVersionSummaries\(/.test(about) && /readVersion\(docId, v\.id\)/.test(about),
+    'Version history… lists the timeline by summary and reads only the chosen version')
   // (through restoreVersion → restoreInto since the restore gate: the stored
   // entry is foreign input, gated first — restoregate.ts — and then handed to
   // replaceDoc, going 'back')
   const gate = fs.readFileSync(new URL('../spaces/src/restoregate.ts', import.meta.url), 'utf8')
-  ok(/restoreVersion\(h\.store, v\.json\)/.test(about) && /store\.replaceDoc\(g\.doc, direction/.test(gate) &&
+  ok(/restoreVersion\(h\.store, snap\.json\)/.test(about) && /store\.replaceDoc\(g\.doc, direction/.test(gate) &&
     /function restoreVersion\([^)]*\)[^{]*\{\s*return restoreInto\(store, json, 'back'\)/.test(gate),
     '…and restores through replaceDoc, so ⌘Z walks it back')
 }
