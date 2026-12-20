@@ -38,10 +38,30 @@ export function gateRestored(json: string, live: DrawDoc): DrawDoc | null {
   return keepIdentity(parsed.doc, live)
 }
 
+/** Per store: cancel a scheduled checkpoint (true when there was one), or
+ *  schedule one now. Set by wireAutosave; absent for a read-only store. */
+const checkpoints = new WeakMap<Store, { hold: () => boolean; schedule: () => void }>()
+
+/** A save is starting: hold the checkpoint the last edit scheduled. Typing
+ *  and then saving straight away left it to fire mid-save or just after,
+ *  writing a recovery copy of exactly the bytes being saved. The caller
+ *  hands the answer to `afterSave`. */
+export function holdCheckpoint(store: Store): boolean {
+  return checkpoints.get(store)?.hold() ?? false
+}
+
+/** The save finished. If it holds the drawing on screen (`savedNow` was
+ *  called) the held checkpoint is simply dropped; otherwise it is put back.
+ *  An edit made during the save scheduled its own either way. */
+export function afterSave(store: Store, held: boolean, saved: boolean): void {
+  if (held && !saved) checkpoints.get(store)?.schedule()
+}
+
 export function wireAutosave(store: Store, offer: (restore: () => void, discard: () => void) => void): void {
   if (store.readOnly) return
   void pruneOld()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let due = false
   let lastVersion = 0
   const write = async (): Promise<void> => {
     if (isBodySealed() || store.readOnly) return
@@ -52,10 +72,16 @@ export function wireAutosave(store: Store, offer: (restore: () => void, discard:
     if (versionDue) lastVersion = Date.now()
     await checkpointRecovery(store.doc, versionDue)
   }
-  store.on('doc', () => {
+  const schedule = (): void => {
     clearTimeout(timer)
-    timer = setTimeout(() => { void write() }, DEBOUNCE_MS)
+    due = true
+    timer = setTimeout(() => { due = false; void write() }, DEBOUNCE_MS)
+  }
+  checkpoints.set(store, {
+    hold: () => { const was = due; clearTimeout(timer); due = false; return was },
+    schedule,
   })
+  store.on('doc', schedule)
   void (async () => {
     const id = store.doc.docId
     if (isBodySealed()) { await clearRecovery(id); return }

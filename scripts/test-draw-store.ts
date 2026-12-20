@@ -597,5 +597,25 @@ H('re-routing is one step');
   ok(s.doc.router === 2, 'undoing a later step leaves the rules alone');
 }
 
+// ── a save holds the checkpoint the last edit scheduled (autosave.ts)
+{
+  console.log('\na save holds the pending checkpoint');
+  // read off the module, so a build without these fails the rows, not the rig
+  const auto = await import('../draw/src/autosave.ts') as Record<string, unknown>;
+  const hold = auto.holdCheckpoint as ((s: Store) => boolean) | undefined;
+  const after = auto.afterSave as ((s: Store, held: boolean, saved: boolean) => void) | undefined;
+  const have = typeof hold === 'function' && typeof after === 'function';
+  const s = mk([{ id: 'a', kind: 'shape', shape: 'rect', x: 0, y: 0, w: 10, h: 10 } as unknown as Item]);
+  (auto.wireAutosave as (s: Store, o: () => void) => void)(s, () => {});
+  ok(have && hold!(s) === false, 'with no edit since opening, there is nothing to hold');
+  s.change(() => { sh(s, 'a').x = 20; });
+  ok(have && hold!(s) === true, 'an edit schedules a checkpoint, and the save takes hold of it');
+  ok(have && hold!(s) === false, '…so it is no longer pending (it will not fire mid-save)');
+  if (have) after!(s, true, false);
+  ok(have && hold!(s) === true, 'a save that did not keep the drawing on screen puts it back');
+  if (have) after!(s, true, true);
+  ok(have && hold!(s) === false, 'a save that did drops it: the file holds what the checkpoint would have');
+}
+
 console.log(`\ntest-draw-store: ${checks - failures}/${checks} checks passed${failures ? `, ${failures} FAILED` : ''}`);
 if (failures) process.exit(1);

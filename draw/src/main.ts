@@ -33,7 +33,7 @@ import { KINDS, STICKY_COLORS, kindOf, lookOf, newShape } from './kinds.ts'
 import { Store } from './store.ts'
 import { Canvas, type Tool } from './canvas.ts'
 import { starterDoc } from './starter.ts'
-import { savedNow, wireAutosave } from './autosave.ts'
+import { afterSave, holdCheckpoint, savedNow, wireAutosave } from './autosave.ts'
 import { buildDrawPreview } from './preview.ts'
 import { ImportError, readDrawio, type Imported, type Lost } from './io/drawio.ts'
 
@@ -754,14 +754,19 @@ function mount(doc: DrawDoc, repaired: string[]): void {
   // ── saving
   async function save(forcePicker = false): Promise<void> {
     const rev = store.revision
+    // the last edit's checkpoint waits for this save (autosave.ts)
+    const held = holdCheckpoint(store)
     let result: Awaited<ReturnType<typeof saveFile>>
     try { result = await saveFile(store.doc, forcePicker) } catch (e) {
+      afterSave(store, held, false)
       toast(t('Could not save: {why}', { why: (e as Error).message }))
       return
     }
-    if (result === 'cancelled') return
     // 'copied' wrote a DIFFERENT file, so the open drawing is still unsaved
-    if (result !== 'copied' && store.revision === rev) { store.setDirty(false); savedNow(store) }
+    const saved = result !== 'cancelled' && result !== 'copied' && store.revision === rev
+    afterSave(store, held, saved)
+    if (result === 'cancelled') return
+    if (saved) { store.setDirty(false); savedNow(store) }
     paintStatus()
     if (result === 'downloaded') toast(t('This browser cannot write back to the file, so a copy was downloaded.'))
     else if (result === 'copied') toast(t('Copy saved'))
