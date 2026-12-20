@@ -1207,6 +1207,14 @@ export function renderPage(page: Page, doc: SpacesDoc, opts: RenderOpts = {}): H
   h.textContent = page.title
   inner.appendChild(h)
 
+  // A page holding another app's document (jlbento workspace) has no blocks
+  // to print: say so on the page instead of printing it empty as if complete.
+  if (page.app) {
+    const note = document.createElement('p')
+    note.className = 'sp-app-note'
+    note.textContent = t('This page holds a document from another app and is not printed here. Open it and print it from its app.')
+    inner.appendChild(note)
+  }
   inner.appendChild(renderBlocks(page, doc, opts))
   const feet = renderFootnotes(page, doc, opts)
   if (feet) inner.appendChild(feet)

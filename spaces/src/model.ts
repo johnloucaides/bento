@@ -328,6 +328,14 @@ export interface Page {
    */
   journal?: string
   /**
+   * This page IS another app's document (jlbento workspace, src/workspace.ts):
+   * `format` names the app and `block` is that document's `#bento-doc` body
+   * exactly as the app wrote it. A workspace opens it in that app; the page's
+   * `blocks` stay empty. Absent on every ordinary page, and a build that does
+   * not bundle the app shows a note and round-trips the field untouched.
+   */
+  app?: { format: string; block: string; langs?: string[] }
+  /**
    * How wide this page's column is: absent = the theme measure (prose),
    * 'wide' = room for a board, 'full' = the whole window.
    *

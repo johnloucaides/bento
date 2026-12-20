@@ -132,7 +132,40 @@ export function stripComments(doc: SpacesDoc): void {
   for (const page of doc.pages ?? []) {
     delete page.comments
     for (const b of page.blocks ?? []) delete b.comments
+    // a page holding another app's document (the jlbento workspace): its
+    // threads are inside that document, wherever its format keeps them
+    if (page.app) page.app = { ...page.app, block: withoutThreads(page.app.block) }
   }
+}
+
+/**
+ * A kept document (Page.app.block) without its comment threads, where its
+ * format keeps them: slides on each slide (`slides[*].comments`), dash on each
+ * sheet (`sheets[*].comments`, the foot of dash's model.ts); draw keeps none.
+ * Only those keys go: a dash column whose id is `comments` is data and stays.
+ * A format this does not know loses every `comments` key at any depth, so a
+ * reading copy fails toward leaving discussions out. A block that is not
+ * JSON (a password envelope) is sealed already and goes as it is.
+ */
+export function withoutThreads(block: string): string {
+  let doc: unknown
+  try { doc = JSON.parse(block) } catch { return block }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return block
+  const o = doc as Record<string, unknown>
+  const each = (list: unknown) => { if (Array.isArray(list)) for (const x of list) if (x && typeof x === 'object') delete (x as Record<string, unknown>).comments }
+  if (o.format === 'bento/slides') each(o.slides)
+  else if (o.format === 'bento/dash') each(o.sheets)
+  else if (o.format !== 'bento/draw') {
+    const strip = (v: unknown): void => {
+      if (Array.isArray(v)) { for (const x of v) strip(x); return }
+      if (!v || typeof v !== 'object') return
+      const r = v as Record<string, unknown>
+      delete r.comments
+      for (const k of Object.keys(r)) strip(r[k])
+    }
+    strip(o)
+  }
+  return JSON.stringify(o).replace(/</g, '\\u003c')
 }
 
 /**

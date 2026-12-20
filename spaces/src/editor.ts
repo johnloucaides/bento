@@ -63,7 +63,7 @@ import { applyTemplate, journalTemplate } from './templates.ts'
 import {
   type TemplateHost, openTemplates, openNewPagePicker, savePageAsTemplate,
 } from './templateui.ts'
-import { canWriteInPlace, parseEnvelope } from '../../kernel/src/save.ts'
+import { canWriteInPlace, encodeDocBody, parseEnvelope } from '../../kernel/src/save.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { withoutCaps } from '../../kernel/src/docfields.ts'
 import { startSharing } from '../../kernel/src/sync/online.ts'
@@ -71,6 +71,7 @@ import * as shareModule from './share.ts'
 import { readerNav, readingCopy } from './reading.ts'
 import { ICONS, type IconName } from './icons'
 import { barMenu, anchoredMenu, row, caption, extra, keys, type Menu } from './menus.ts'
+import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, type AppFormat } from './workspace.ts'
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
@@ -170,6 +171,15 @@ export class Editor {
   readonly store: Store
   private root: HTMLElement
   private main!: HTMLElement
+  /**
+   * Where a workspace page's app runs (src/workspace.ts), BESIDE `main`, not in
+   * it: paintPage empties `main` on every repaint, and an iframe taken out of
+   * the DOM is reloaded — losing whatever the app had not saved yet. Each app
+   * page opened this session keeps its frame here, shown only while it is the
+   * page in view.
+   */
+  private appLayer!: HTMLElement
+  private apps = new Map<string, { format: string; wrap: HTMLElement; synced(): string | null; dispose(): void }>()
   private sidebar!: HTMLElement
   private statusEl!: HTMLElement
   private overlay: HTMLElement | null = null
@@ -334,6 +344,15 @@ export class Editor {
 
   // ---- chrome -------------------------------------------------------------
   private build(): void {
+    // THE APP FRAMES OUTLIVE THE CHROME. A frame taken out of the document is
+    // unloaded, and with it whatever its app had not saved. Where the browser
+    // can move an element without unloading it (moveBefore), the live layer is
+    // parked on <body> and moved back once the new chrome stands; elsewhere
+    // the frames are closed and reopen on what the workspace stores.
+    const live = this.appLayer?.isConnected && 'moveBefore' in Element.prototype ? this.appLayer : null
+    type Mover = { moveBefore(node: Node, child: Node | null): void }
+    if (live) (document.body as unknown as Mover).moveBefore(live, null)
+    else this.closeApps()
     this.root.innerHTML = ''
     this.root.className = 'sp-app'
     // build() rewrites className outright, so the mode has to be re-applied or
@@ -588,6 +607,8 @@ export class Editor {
     this.sidebar = el('nav', 'sp-side')
     this.sidebar.setAttribute('aria-label', t('Pages'))
     this.main = el('main', 'sp-main')
+    this.appLayer = el('div', 'sp-applayer')
+    const parkedLayer = live
 
     this.inspector = el('aside', 'sp-insp')
     this.inspector.setAttribute('aria-label', t('Properties'))
@@ -622,8 +643,14 @@ export class Editor {
     this.readB.setAttribute('aria-pressed', String(this.reading))
     if (this.reading) this.readB.classList.add('sp-on')
     corner.append(this.readB)
-    body.append(this.pagesPanel.root, this.main, corner, this.inspPanel.root)
+    body.append(this.pagesPanel.root, this.main, this.appLayer, corner, this.inspPanel.root)
     this.root.append(bar, body)
+    if (parkedLayer) {
+      // (the root is in the page: a rebuild only ever follows the first build)
+      ;(body as unknown as Mover).moveBefore(parkedLayer, this.appLayer)
+      this.appLayer.remove()
+      this.appLayer = parkedLayer
+    }
 
     // WHICH BLOCK THE PANEL MEANS. Capture-phase on the page, because the
     // interesting blocks are the ones with no editable host to focus — a table,
@@ -1317,6 +1344,8 @@ export class Editor {
     // is about to replace every one of them.
     this.format?.close()
     this.main.innerHTML = ''
+    if (page?.app) { this.showApp(page); return }
+    this.hideApp()
     if (!page) { this.main.append(el('p', 'sp-empty', t('This space has no pages.'))); return }
 
     this.painting = true
@@ -5031,7 +5060,9 @@ export class Editor {
       row(m, { icon: ICONS.edit, label: t('Rename'), run: () => {
         s.goToPage(pageId)
         afterPaint(() => {
+          // an app page's title is in the app layer, not in main
           const h = this.main.querySelector<HTMLElement>('[data-page-title]')
+            ?? this.appLayer.querySelector<HTMLElement>(`[data-page-title="${CSS.escape(pageId)}"]`)
           if (h) { h.focus(); selectAll(h) }
         })
       } })
@@ -5045,7 +5076,9 @@ export class Editor {
           run: () => this.makeIssue(pageId) })
       }
 
-      if (!s.readOnly) {
+      // (an app page keeps its document outside `blocks`, which is all a
+      // template copies: no template from it until templates carry `app`)
+      if (!s.readOnly && !page.app) {
         row(m, { icon: ICONS.copy, label: t('Save as template'), hint: t('New pages can start as a copy of this one'),
           run: () => savePageAsTemplate(this.templateHost, page) })
       }
@@ -6415,6 +6448,7 @@ export class Editor {
 
   /** Turn the live session on (idempotent). Sharing a copy calls this first. */
   async goLive(): Promise<void> {
+    if (WORKSPACE) { this.notice(t('Live sharing is not available in jlbento workspace yet.')); return }
     if (!this.session || offlineEnabled()) return
     this.session.enableSharing()
     await startSharing(this.session, this.store)
@@ -6472,6 +6506,169 @@ export class Editor {
     row(m, { icon: ICONS.book, label: t("Today's journal"), kbd: keys('shift', 'mod', 'J'), run: () => this.openJournal() })
     row(m, { icon: ICONS.board, label: t('New issue'), kbd: keys('shift', 'mod', 'I'), run: () => this.newIssue() })
     row(m, { icon: ICONS.copy, label: t('Templates…'), run: () => openTemplates(this.templateHost) })
+    if (!WORKSPACE || this.store.readOnly) return
+    caption(m, t('Other apps'))
+    row(m, { icon: APP_ICON['bento/slides'], label: t('New deck'), run: () => this.newAppPage('bento/slides') })
+    row(m, { icon: APP_ICON['bento/dash'], label: t('New workbook'), run: () => this.newAppPage('bento/dash') })
+    row(m, { icon: APP_ICON['bento/draw'], label: t('New drawing'), run: () => this.newAppPage('bento/draw') })
+    row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook or drawing, kept in this space'), run: () => this.importAppFile() })
+  }
+
+  // ── workspace pages (src/workspace.ts) ──────────────────────────────────────
+
+  /** A page holding a new, empty document of `format`'s app. */
+  private newAppPage(format: AppFormat, title?: string, block?: string, langs: string[] = []): void {
+    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : t('Untitled drawing'))
+    const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name), ...(langs.length ? { langs } : {}) } })
+    this.store.commit(() => { this.store.doc.pages.push(page) })
+    this.store.goToPage(page.id)
+  }
+
+  /** Pick a .bento.html file and keep its document as a page of this space. */
+  private importAppFile(): void {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.html,.htm,text/html'
+    input.addEventListener('change', async () => {
+      const f = input.files?.[0]
+      if (!f) return
+      const got = readBentoFile(await f.text())
+      if ('error' in got) {
+        this.status(got.error === 'not-bento'
+          ? t('{name} is not a Bento file.', { name: f.name })
+          : t('{name} is a document this workspace cannot open.', { name: f.name }))
+        return
+      }
+      const fromName = f.name.replace(/\.bento\.html?$|\.html?$/i, '')
+      this.newAppPage(got.format, got.title || fromName, got.block, got.langs)
+    })
+    input.click()
+  }
+
+  /** Show `page`'s app, starting its frame the first time it is opened. */
+  private showApp(page: Page): void {
+    const app = page.app!
+    this.pruneApps()
+    this.main.style.display = 'none'
+    this.appLayer.style.display = 'flex'
+    let open = this.apps.get(page.id)
+    if (open && open.format !== app.format) { open.dispose(); open.wrap.remove(); this.apps.delete(page.id); open = undefined }
+    if (!open) {
+      const wrap = el('div', 'sp-appwrap')
+      const head = el('div', 'sp-apphead')
+      // The page's title, editable here as on any page (and what the page
+      // menu's Rename focuses: data-page-title)
+      const title = el('span', 'sp-apptitle', page.title || '')
+      title.dataset.pageTitle = page.id
+      title.dataset.ph = t('Untitled')
+      if (!this.store.readOnly && !this.sealed) {
+        title.contentEditable = 'plaintext-only'
+        title.spellcheck = false
+        title.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); title.blur() } })
+        title.addEventListener('input', () => {
+          const id = page.id
+          this.store.runEdit(`title:${id}`, () => {
+            const p = this.store.index.page.get(id)
+            if (p) p.title = (title.textContent ?? '').replace(/\n/g, ' ')
+          })
+          this.paintTreeSoon()
+        })
+      }
+      const save = el('button', 'sp-btn', t('Save as standalone file'))
+      save.type = 'button'
+      save.title = t('Download this document as its own .bento.html file')
+      save.addEventListener('click', () => {
+        const p = this.store.index.page.get(page.id)
+        if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title))
+      })
+      head.append(title, save)
+      wrap.append(head)
+      const id = page.id
+      const mounted = WORKSPACE && isAppFormat(app.format)
+        ? mountApp(app.format, exportName(page.title || page.id), {
+          block: () => this.store.index.page.get(id)?.app?.block ?? '',
+          langs: () => this.store.index.page.get(id)?.app?.langs ?? [],
+          // the app's own "Save a copy…": protected like the header's export
+          saveCopy: (name, block, langs) => this.exportProtected(app.format, block, langs, name),
+          // A commit, not a touch: each save from an app is one undo step and
+          // tells every 'doc' listener (recovery checkpoints, live sync).
+          // Read-only refuses, and the app is told its save did not happen.
+          write: (block, langs) => {
+            const p = this.store.index.page.get(id)
+            if (!p?.app || this.store.readOnly) return false
+            const format = p.app.format
+            this.store.commit(() => { p.app = { format, block, ...(langs.length ? { langs } : {}) } })
+            return true
+          },
+        })
+        : null
+      if (mounted) wrap.append(mounted.frame)
+      else {
+        save.disabled = true
+        wrap.append(el('p', 'sp-empty', WORKSPACE
+          ? t('This page holds a document this workspace cannot open ({format}).', { format: app.format })
+          : t('This page holds a {format} document. Open this file in jlbento workspace to edit it.', { format: app.format })))
+      }
+      open = { format: app.format, wrap, synced: () => mounted ? mounted.synced() : null, dispose: () => mounted?.dispose() }
+      this.apps.set(page.id, open)
+      this.appLayer.append(wrap)
+    }
+    for (const [id, a] of this.apps) a.wrap.style.display = id === page.id ? '' : 'none'
+    const t0 = open.wrap.querySelector('.sp-apptitle')
+    if (t0 && document.activeElement !== t0) t0.textContent = page.title || ''
+  }
+
+  /** Back to an ordinary page: the frames stay alive, out of sight. */
+  private hideApp(): void {
+    this.pruneApps()
+    this.main.style.display = ''
+    this.appLayer.style.display = 'none'
+  }
+
+  /**
+   * Download `block` as `format`'s own file, protected the way this workspace
+   * is: its password or its seal goes on the document (encodeDocBody, the
+   * bytes a save of this workspace would write), never a plain copy out of a
+   * protected file. A document its app encrypted is an envelope already and
+   * stays exactly that (apps unlock once; a second layer opens nowhere). If
+   * protecting fails (a seal key that would not import, say) nothing is
+   * written: the export fails closed, as a save would. Resolves true when a
+   * file was downloaded.
+   */
+  private async exportProtected(format: string, block: string, langs: readonly string[], name: string): Promise<boolean> {
+    let body = block
+    if (!parseEnvelope(block)) {
+      let doc: unknown
+      try { doc = JSON.parse(block) } catch { doc = undefined }
+      if (doc !== undefined) {
+        try { body = await encodeDocBody(doc as Parameters<typeof encodeDocBody>[0]) } catch {
+          this.notice(t('This document was not exported: it could not be protected like this workspace.'))
+          return false
+        }
+      }
+    }
+    const file = fileFor(format, body, langs)
+    if (!file) return false
+    download(name, file)
+    return true
+  }
+
+  /** Close every app frame (their pages reopen on what is stored). */
+  private closeApps(): void {
+    for (const a of this.apps.values()) { a.dispose(); a.wrap.remove() }
+    this.apps.clear()
+  }
+
+  /** Close the frames of pages that are gone or no longer hold a document,
+   *  and of pages whose document the workspace changed underneath its frame
+   *  (a restored version, an undo): the next visit opens what is stored. */
+  private pruneApps(): void {
+    for (const [id, a] of this.apps) {
+      const app = this.store.index.page.get(id)?.app
+      const synced = a.synced()
+      if (app && app.format === a.format && (synced === null || synced === app.block)) continue
+      a.dispose(); a.wrap.remove(); this.apps.delete(id)
+    }
   }
 
   private updateVersion: string | null = null

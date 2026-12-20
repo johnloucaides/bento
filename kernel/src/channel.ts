@@ -18,7 +18,7 @@
 // would turn the file into upstream's app and drop this fork's changes.
 // Rotating it orphans every file already shipped: guard the private key.
 
-export type ChannelApp = 'slides' | 'dash' | 'spaces' | 'draw'
+export type ChannelApp = 'slides' | 'dash' | 'spaces' | 'draw' | 'workspace'
 
 /** The site each app is served from, and where its releases live. */
 export const RELEASE_ORIGINS: Readonly<Record<ChannelApp, string>> = Object.freeze({
@@ -26,6 +26,8 @@ export const RELEASE_ORIGINS: Readonly<Record<ChannelApp, string>> = Object.free
   dash: 'https://jlbento-dash.onrender.com',
   spaces: 'https://jlbento-spaces.onrender.com',
   draw: 'https://jlbento-draw.onrender.com',
+  // spaces with slides, dash and draw inside it (spaces/src/workspace.ts)
+  workspace: 'https://jlbento-workspace.onrender.com',
 })
 
 /** The directory an app's release is published in, with no trailing slash. */
