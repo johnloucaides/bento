@@ -171,6 +171,10 @@ export async function runLargeDocBrowser(app) {
     await context.routeWebSocket('**/*', ws => ws.close())
     await context.addInitScript(() => {
       window.benchRecovery = []
+      // Recovery/version writes still running, and when the last one began:
+      // the settle step after the save waits for both to go quiet.
+      window.benchPending = 0
+      window.benchLastPut = performance.now()
       const proto = IDBObjectStore.prototype
       for (const method of ['put', 'add']) {
         const original = proto[method]
@@ -178,9 +182,14 @@ export async function runLargeDocBrowser(app) {
           const request = original.call(this, value, ...args)
           if ((this.name === 'recovery' || this.name === 'versions') && typeof value?.json === 'string') {
             const row = { store: this.name, chars: value.json.length, at: value.at, start: performance.now() }
+            window.benchPending++
+            window.benchLastPut = row.start
+            const done = () => { window.benchPending-- }
             this.transaction.addEventListener('complete', () => {
+              done()
               window.benchRecovery.push({ ...row, ackMs: performance.now() - row.start })
             }, { once: true })
+            this.transaction.addEventListener('abort', done, { once: true })
           }
           return request
         }
@@ -302,9 +311,26 @@ export async function runLargeDocBrowser(app) {
     const saved = JSON.parse(savedText.html.slice(s, e))
     app.check(app.loaded(expect, saved), expect, 'saved')
     if (app.savedProbe) assert.equal(app.savedProbe(saved), app.expected(edits), `${app.name}: the saved file carries the last edit`)
+    // 8. Let the session settle. Right after a save the app may still be
+    //    writing a recovery copy or a version to IndexedDB, and each write
+    //    holds a whole snapshot of the document until it completes — so the
+    //    'saved' sample can show a copy in flight as if it were retained.
+    //    Wait until no write is running and none has started for longer than
+    //    the apps' 2.5 s checkpoint debounce, then sample again.
+    phase = 'settle'
+    const settleStart = performance.now()
+    for (;;) {
+      const s = await page.evaluate(() => ({ pending: window.benchPending, idleMs: performance.now() - window.benchLastPut }))
+      if (s.pending === 0 && s.idleMs >= 4000) break
+      assert(performance.now() - settleStart < 120000, `${app.name}: recovery writes settle within 2 minutes: ` + JSON.stringify(s))
+      await new Promise(r => setTimeout(r, 250))
+    }
+    await sample('settled')
+    const postSave = (await page.evaluate(() => window.benchRecovery)).slice(report.recovery.length)
     assert.deepEqual(errors, [], `${app.name} has no runtime errors`)
 
     const sorted = report.editMs.slice().sort((a, b) => a - b)
+    const sampled = (label) => report.samples.find(s => s.label === label).usedSize
     const recoveryRows = report.recovery.filter(r => r.store === 'recovery')
     const metrics = {
       app: app.name, bodyBytes, mediaChars, assets: assetCount, edits,
@@ -317,9 +343,14 @@ export async function runLargeDocBrowser(app) {
       maxSampledHeapBytes: Math.max(...report.samples.map(s => s.beforeGcUsedSize)),
       // Edit-phase growth and what a save leaves behind are different
       // questions: report them apart, so a save transient never reads as a
-      // per-edit leak (or hides one).
-      editHeapGrowthBytes: report.samples.find(s => s.label === 'edit-' + edits).usedSize - report.samples[0].usedSize,
-      afterSaveHeapGrowthBytes: report.samples.at(-1).usedSize - report.samples.find(s => s.label === 'edit-' + edits).usedSize,
+      // per-edit leak (or hides one). `afterSave` is sampled the moment the
+      // save's file write closes, and so includes any recovery or version
+      // write still in flight; `settled` is sampled once those have finished,
+      // and is what the session actually holds.
+      editHeapGrowthBytes: sampled('edit-' + edits) - report.samples[0].usedSize,
+      afterSaveHeapGrowthBytes: sampled('saved') - sampled('edit-' + edits),
+      settledHeapGrowthBytes: sampled('settled') - report.samples[0].usedSize,
+      postSaveRecoveryWrites: postSave.map(r => r.store).join(',') || 'none',
       recoveryCount: recoveryRows.length,
       recoveryBytes: recoveryRows.reduce((n, r) => n + r.chars, 0),
       versionCount: report.recovery.filter(r => r.store === 'versions').length,
