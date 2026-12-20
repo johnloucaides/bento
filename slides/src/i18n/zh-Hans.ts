@@ -1319,4 +1319,5 @@ export const zhHans: Catalog = {
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "整个演示文稿适用。在编辑器顶栏中代替 bento/slides 标志显示的图片，保存在文件中。",
   "Optional. Used instead of Logo when the editor is dark.": "可选。编辑器为深色时代替“标志”使用。",
   "Kept because someone else changed it": "已保留，因为其他人更改了它",
+  "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
 }

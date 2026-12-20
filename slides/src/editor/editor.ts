@@ -11,6 +11,7 @@ import {
   instantiateLayout, isLightBg, layoutElementIds, newDocId, parseDoc, readableInk, syncLinkedChart, uid,
   paginates,
   type ChartElement, type ShapeKind, type ShapeElement, type Slide, type SlideElement, type TableElement } from '../model'
+import { releaseHost } from '../../../kernel/src/channel.ts'
 import { THEME_CHOICES, onThemeChange, setTheme, themeChoice } from '../../../kernel/src/theme.ts'
 import { isEqual, renderTopbarBrand, resolveBrand, type Brand } from './brand'
 import type { InPlaceOutcome } from '../update'
@@ -4890,7 +4891,10 @@ export class Editor {
     const updates = div('ed-about-updates')
     const cap = document.createElement('h3')
     cap.textContent = t('Updates')
-    updates.append(cap, status, row)
+    // Which app this is, and the one site its update check asks.
+    const source = div('ed-about-source')
+    source.textContent = t('This is jlbento. Updates come from {site}.', { site: releaseHost('slides') })
+    updates.append(cap, source, status, row)
     box.append(updates)
 
     const fine = div('ed-about-fine')

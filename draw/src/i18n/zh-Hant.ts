@@ -246,4 +246,5 @@ export const zhHant: Catalog = {
   "Connectors will go around shapes and meet turned shapes where they are drawn. Lines on every page may move. Your corners stay where you put them, and Undo puts it all back.": "連接線會繞過形狀，並在旋轉後的形狀的實際邊緣相連。所有頁面上的線條都可能移動。您放置的轉角會保持不變，復原即可全部還原。",
   "Once saved, older versions of bento/draw open this drawing read-only and may draw its connectors differently.": "儲存後，舊版本的 bento/draw 會以唯讀方式開啟此繪圖，其連接線的畫法可能不同。",
   "That drawing was made by a newer bento/draw, so it cannot replace this one here. Nothing was changed. Opened as its own file, it can be viewed.": "該繪圖由較新版本的 bento/draw 建立，因此無法在此取代目前的繪圖。未做任何變更。將其作為獨立檔案開啟即可檢視。",
+  "This is jlbento. Updates come from {site}.": "這是 jlbento。更新來自 {site}。",
 }

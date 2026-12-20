@@ -31,6 +31,9 @@ export const RELEASE_ORIGINS: Readonly<Record<ChannelApp, string>> = Object.free
 /** The directory an app's release is published in, with no trailing slash. */
 export const releaseChannel = (app: ChannelApp): string => `${RELEASE_ORIGINS[app]}/releases/${app}`
 
+/** The host an app's updates come from: what its About dialog names. */
+export const releaseHost = (app: ChannelApp): string => new URL(RELEASE_ORIGINS[app]).host
+
 /** The signed update manifest a shipped file of `app` asks for. */
 export const releaseManifestUrl = (app: ChannelApp): string => `${releaseChannel(app)}/manifest.json`
 

@@ -1000,4 +1000,5 @@ export const ja: Catalog = {
   "Keep the file": "ファイルを使う",
   "Restore anyway": "それでも復元",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "このスペースのクラッシュ復旧はオフです — 大きすぎてバックアップを保存できません。こまめに保存してください。",
+  "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
 }

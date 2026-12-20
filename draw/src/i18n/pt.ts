@@ -246,4 +246,5 @@ export const pt: Catalog = {
   "Connectors will go around shapes and meet turned shapes where they are drawn. Lines on every page may move. Your corners stay where you put them, and Undo puts it all back.": "Os conectores contornarão as formas e encontrarão as formas giradas onde elas estão desenhadas. As linhas de todas as páginas podem se mover. Os cantos que você colocou ficam no lugar, e Desfazer restaura tudo.",
   "Once saved, older versions of bento/draw open this drawing read-only and may draw its connectors differently.": "Depois de salvo, versões anteriores do bento/draw abrem este desenho somente para leitura e podem traçar os conectores de outra forma.",
   "That drawing was made by a newer bento/draw, so it cannot replace this one here. Nothing was changed. Opened as its own file, it can be viewed.": "Esse desenho foi criado em uma versão mais recente do bento/draw e, por isso, não pode substituir este aqui. Nada foi alterado. Aberto como um arquivo próprio, ele pode ser visualizado.",
+  "This is jlbento. Updates come from {site}.": "Este é o jlbento. As atualizações vêm de {site}.",
 }

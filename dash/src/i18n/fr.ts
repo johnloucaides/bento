@@ -974,4 +974,5 @@ export const fr: Catalog = {
   "These cells": "Ces cellules",
   "This column": "Cette colonne",
   "Time": "Heure",
+  "This is jlbento. Updates come from {site}.": "Ceci est jlbento. Les mises à jour viennent de {site}.",
 }
