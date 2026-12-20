@@ -1,7 +1,7 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {SampleLibrary,openSampleSlides,decodeSampleDeck}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
-const {openProtectedType,insertProtectedTable,formatBlock}=require('../../out/type/src/protected-type.js');
-const {insertCanvas,editCanvas}=require('../../out/slides/src/protected-canvas.js');
+const {SampleLibrary,openSampleSlides,decodeSampleDeck}=require('../out/demo/combined-ui-demo.js');
+const {openProtectedType,insertProtectedTable,formatBlock}=require('../out/type/src/protected-type.js');
+const {insertCanvas,editCanvas}=require('../out/slides/src/protected-canvas.js');
 const op=()=>require('node:crypto').randomBytes(16).toString('hex');
 function fixture(){const l=new SampleLibrary(),doc=l.create('bento/type'),slides=l.create('bento/slides');return {l,doc,slides};}
 test('mixed library contains both formats with independent identities',()=>{const {l,doc,slides}=fixture();a.deepEqual(l.list().map(x=>x.format),['bento/type','bento/slides']);a.notEqual(doc,slides);a.notEqual(l.list()[0].head,l.list()[1].head);});
@@ -12,20 +12,20 @@ test('cross-format, changed identity and malformed content are denied',async()=>
 test('exact retry only, changed request and stale head refuse',async()=>{const {l,doc}=fixture(),c=l.channel(doc,'edit'),v=await c.open(),q={base:v.revision,operation:op(),json:v.json};const r=await c.commit(q);a.equal(r.kind,'committed');a.deepEqual(await c.commit(q),r);a.equal((await c.commit({...q,json:'{}'})).kind,'conflict');a.equal((await c.commit({...q,operation:op()})).kind,'conflict');a.equal(l.list()[0].count,1);await c.close();a.equal((await c.commit(q)).kind,'denied');});
 test('read-only channel refuses direct writes',async()=>{const {l,slides}=fixture(),c=l.channel(slides,'view'),v=await c.open();a.equal((await c.commit({base:v.revision,operation:op(),json:v.json})).kind,'denied');await c.close();});
 test('sample slides reject active content, duplicate ids and external assets',async()=>{const {l,slides}=fixture(),c=l.channel(slides,'view'),v=await c.open(),d=JSON.parse(v.json);for(const bad of [{...d,assets:{}},{...d,slides:[d.slides[0],d.slides[0]]},{...d,slides:[{...d.slides[0],elements:[{...d.slides[0].elements[0],html:'<img src=x>'}]}]}])a.throws(()=>decodeSampleDeck(JSON.stringify(bad)));await c.close();});
-test('slide lifecycle validates bounds and preserves stable identities on moves',async()=>{const {changeSampleSlides}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');const {l,slides}=fixture(),s=await openSampleSlides(l.channel(slides,'edit'));const apply=(index,action)=>{let target;s.store.commit(()=>{target=changeSampleSlides(s.store.doc,index,action)});return target};const original=s.store.doc.slides.map(x=>x.id);a.equal(apply(0,'down'),1);a.deepEqual(s.store.doc.slides.map(x=>x.id),original.slice().reverse());a.equal(apply(1,'up'),0);a.deepEqual(s.store.doc.slides.map(x=>x.id),original);for(let i=2;i<50;i++)a.equal(apply(i-1,'add'),i);const before=JSON.stringify(s.store.doc),revision=s.store.revision;for(const [index,action] of [[49,'add'],[49,'duplicate'],[49,'down'],[0,'up'],[-1,'delete'],[0,'invalid']])a.throws(()=>apply(index,action));a.equal(JSON.stringify(s.store.doc),before);a.equal(s.store.revision,revision);a.equal(await s.save(),'saved');await s.close();});
+test('slide lifecycle validates bounds and preserves stable identities on moves',async()=>{const {changeSampleSlides}=require('../out/demo/combined-ui-demo.js');const {l,slides}=fixture(),s=await openSampleSlides(l.channel(slides,'edit'));const apply=(index,action)=>{let target;s.store.commit(()=>{target=changeSampleSlides(s.store.doc,index,action)});return target};const original=s.store.doc.slides.map(x=>x.id);a.equal(apply(0,'down'),1);a.deepEqual(s.store.doc.slides.map(x=>x.id),original.slice().reverse());a.equal(apply(1,'up'),0);a.deepEqual(s.store.doc.slides.map(x=>x.id),original);for(let i=2;i<50;i++)a.equal(apply(i-1,'add'),i);const before=JSON.stringify(s.store.doc),revision=s.store.revision;for(const [index,action] of [[49,'add'],[49,'duplicate'],[49,'down'],[0,'up'],[-1,'delete'],[0,'invalid']])a.throws(()=>apply(index,action));a.equal(JSON.stringify(s.store.doc),before);a.equal(s.store.revision,revision);a.equal(await s.save(),'saved');await s.close();});
 
 {
-const {deflateSync}=require('node:zlib');const {samplePNGSize,SAMPLE_PNG_BYTES}=require('../../out/slides/src/protected-canvas-media.js');
+const {deflateSync}=require('node:zlib');const {samplePNGSize,SAMPLE_PNG_BYTES}=require('../out/slides/src/protected-canvas-media.js');
 const sig=Buffer.from('89504e470d0a1a0a','hex');function crc(b){let c=-1;for(const x of b){c^=x;for(let i=0;i<8;i++)c=c&1?0xedb88320^(c>>>1):c>>>1}return (c^-1)>>>0}function chunk(type,data=Buffer.alloc(0)){const b=Buffer.concat([Buffer.from(type),data]),out=Buffer.alloc(12+data.length);out.writeUInt32BE(data.length);b.copy(out,4);out.writeUInt32BE(crc(b),8+data.length);return out}function header(w=1,h=1,depth=8,kind=6,interlace=0){const b=Buffer.alloc(13);b.writeUInt32BE(w);b.writeUInt32BE(h,4);b[8]=depth;b[9]=kind;b[12]=interlace;return chunk('IHDR',b)}const data=chunk('IDAT',deflateSync(Buffer.from([0,255,0,0,255]))),end=chunk('IEND'),png=Buffer.concat([sig,header(),data,end]);const uri=b=>'data:image/png;base64,'+b.toString('base64');const make=(...parts)=>uri(Buffer.concat([sig,...parts]));
 test('valid RGBA PNG',()=>a.deepEqual(samplePNGSize(uri(png)),{width:1,height:1}));test('allowed metadata',()=>a.deepEqual(samplePNGSize(make(header(),chunk('sRGB',Buffer.from([0])),data,end)),{width:1,height:1}));
 const bad=[['URL','https://example.com/x.png'],['SVG','data:image/svg+xml;base64,AAAA'],['JPEG','data:image/jpeg;base64,AAAA'],['bad signature',uri(Buffer.alloc(90))],['bad CRC',uri(Buffer.from(png).map((x,i)=>i===20?x^1:x))],['truncated',uri(png.subarray(0,-1))],['trailing',uri(Buffer.concat([png,Buffer.from([0])]))],['oversize',uri(Buffer.alloc(SAMPLE_PNG_BYTES+1))],['large dimensions',make(header(2049,1),data,end)],['zero width',make(header(0,1),data,end)],['palette',make(header(1,1,8,3),data,end)],['interlaced',make(header(1,1,8,6,1),data,end)],['duplicate IHDR',make(header(),header(),data,end)],['no IDAT',make(header(),end)],['empty IDAT',make(header(),chunk('IDAT'),end)],['APNG',make(header(),chunk('acTL',Buffer.alloc(8)),data,end)],['compressed metadata',make(header(),chunk('iCCP',Buffer.alloc(8)),data,end)],['late ancillary',make(header(),data,chunk('sRGB',Buffer.from([0])),end)],['duplicate ancillary',make(header(),chunk('sRGB',Buffer.from([0])),chunk('sRGB',Buffer.from([0])),data,end)],['unknown critical',make(header(),chunk('ABCD'),data,end)],['noncanonical base64',uri(png)+'=']];for(const [name,x] of bad)test('reject '+name,()=>a.equal(samplePNGSize(x),null));
-test('sample PNG round trip and object lifecycle',async()=>{const {changeCanvasObject,canEditCanvas}=require('../../out/slides/src/protected-canvas.js');const {l,slides}=fixture(),s=await openSampleSlides(l.channel(slides,'edit')),d=s.store.doc,id=op(),commit=f=>s.store.commit(f);commit(()=>d.slides[0].elements.push({id,type:'image',x:80,y:80,w:100,h:100,fit:'contain',src:uri(png)}));a(!canEditCanvas(d,0,id));a(canEditCanvas(d,0,id,true));a(editCanvas(d,0,id,{x:90,y:91,w:120,h:120},commit,true));const dup=op();a(changeCanvasObject(d,0,id,'duplicate',dup,commit));a(changeCanvasObject(d,0,dup,'delete',undefined,commit));a.equal(await s.save(),'saved');await s.close();const reopened=new SampleLibrary(l.exportSnapshot());const r=await openSampleSlides(reopened.channel(slides,'view'));const e=r.store.doc.slides[0].elements.find(e=>e.id===id);a.equal(e.src,uri(png));a.equal(e.x,90);a.equal(e.w,120);await r.close()});
+test('sample PNG round trip and object lifecycle',async()=>{const {changeCanvasObject,canEditCanvas}=require('../out/slides/src/protected-canvas.js');const {l,slides}=fixture(),s=await openSampleSlides(l.channel(slides,'edit')),d=s.store.doc,id=op(),commit=f=>s.store.commit(f);commit(()=>d.slides[0].elements.push({id,type:'image',x:80,y:80,w:100,h:100,fit:'contain',src:uri(png)}));a(!canEditCanvas(d,0,id));a(canEditCanvas(d,0,id,true));a(editCanvas(d,0,id,{x:90,y:91,w:120,h:120},commit,true));const dup=op();a(changeCanvasObject(d,0,id,'duplicate',dup,commit));a(changeCanvasObject(d,0,dup,'delete',undefined,commit));a.equal(await s.save(),'saved');await s.close();const reopened=new SampleLibrary(l.exportSnapshot());const r=await openSampleSlides(reopened.channel(slides,'view'));const e=r.store.doc.slides[0].elements.find(e=>e.id===id);a.equal(e.src,uri(png));a.equal(e.x,90);a.equal(e.w,120);await r.close()});
 test('sample PNG decoder refuses injected content and excess images',async()=>{const {l,slides}=fixture(),c=l.channel(slides,'view'),v=await c.open(),d=JSON.parse(v.json);const image=src=>({id:op(),type:'image',x:0,y:0,w:100,h:100,fit:'contain',src});for(const [,src] of bad){d.slides[0].elements=[image(src)];a.throws(()=>decodeSampleDeck(JSON.stringify(d)))}d.slides[0].elements=Array.from({length:5},()=>image(uri(png)));a.throws(()=>decodeSampleDeck(JSON.stringify(d)));d.slides[0].elements=[image(uri(png))];a.equal(decodeSampleDeck(JSON.stringify(d)).slides[0].elements.length,1);await c.close()});
 }
 
 {
-const {SampleLibrary,openSampleSlides,changeSampleSlides,SAMPLE_HISTORY_LIMITS}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
-const {changeCanvasObject,editCanvas}=require('../../out/slides/src/protected-canvas.js');
+const {SampleLibrary,openSampleSlides,changeSampleSlides,SAMPLE_HISTORY_LIMITS}=require('../out/demo/combined-ui-demo.js');
+const {changeCanvasObject,editCanvas}=require('../out/slides/src/protected-canvas.js');
 const id=()=>crypto.randomUUID().replaceAll('-','');
 async function fixture(){const l=new SampleLibrary(),d=l.create('bento/slides'),s=await openSampleSlides(l.channel(d,'edit'));return {l,d,s,store:s.store};}
 const json=s=>JSON.stringify(s.doc);
@@ -40,7 +40,7 @@ test('saved undo is new revision and history not serialized',async()=>{const {l,
 }
 
 {
-const {layerCanvas:layer,canLayerCanvas:can}=require('../../out/slides/src/protected-canvas.js');
+const {layerCanvas:layer,canLayerCanvas:can}=require('../out/slides/src/protected-canvas.js');
 const shape=id=>({id,type:'shape',shape:'rect',x:0,y:0,w:100,h:100,fill:'#123456'});
 const fixture=()=>({size:{width:960,height:540},slides:[{elements:['a','b','c','d'].map(shape)},{elements:[shape('e')]}]});const order=d=>d.slides[0].elements.map(e=>e.id).join('');const commit=f=>f();
 for(const [action,want] of [['forward','acbd'],['backward','bacd'],['front','acdb'],['back','bacd']])test('layer '+action+' preserves all object data',()=>{const d=fixture(),original=new Map(d.slides[0].elements.map(e=>[e.id,e]));a(can(d,0,'b',action));a(layer(d,0,'b',action,commit));a.equal(order(d),want);for(const e of d.slides[0].elements)a.equal(e,original.get(e.id));a.equal(d.slides[1].elements[0].id,'e')});
@@ -50,7 +50,7 @@ test('layer commits undo redo and saved reopen preserve order',async()=>{const l
 }
 
 {
-const {alignCanvas:align,canAlignCanvas:can}=require('../../out/slides/src/protected-canvas.js');
+const {alignCanvas:align,canAlignCanvas:can}=require('../out/slides/src/protected-canvas.js');
 const shape=(id,patch={})=>({id,type:'shape',shape:'rect',x:100,y:90,w:200,h:100,fill:'#123456',...patch});
 const fixture=(patch={})=>({size:{width:960,height:540},slides:[{elements:[shape('a',patch),shape('b')]},{elements:[shape('c')]}]});
 const commit=f=>f();const close=(x,y)=>a(Math.abs(x-y)<1e-7,`${x} != ${y}`);
@@ -62,7 +62,7 @@ test('alignment is one undoable saveable revision',async()=>{const l=new SampleL
 }
 
 {
-const {groupCanvas:g,canGroupCanvas:can}=require('../../out/slides/src/protected-canvas.js');
+const {groupCanvas:g,canGroupCanvas:can}=require('../out/slides/src/protected-canvas.js');
 const shape=(id,x,y,w=100,h=50,rotation=0)=>({id,type:'shape',shape:'rect',x,y,w,h,rotation,fill:'#123456'});
 const fixture=()=>({size:{width:960,height:540},slides:[{elements:[shape('a',10,20),shape('b',160,140,80,80),shape('c',410,400,120,60),shape('d',700,30)]}]});
 const commit=f=>f(),ids=['a','b','c'],near=(x,y)=>a(Math.abs(x-y)<1e-7,`${x} != ${y}`);

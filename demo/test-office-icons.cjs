@@ -1,5 +1,5 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {iconMarkup,decorateTool,setIcon}=require('../../out/protected-workspace/test-fixtures/office-icons.js');
+const {iconMarkup,decorateTool,setIcon}=require('../out/demo/office-icons.js');
 // A narrow fake DOM for decorator contract only; not a browser rendering test.
 function node(tag='button'){
  const n={tagName:tag.toUpperCase(),textContent:'',title:'',dataset:{},children:[],attrs:new Map(),classList:new Set(),disabled:false};

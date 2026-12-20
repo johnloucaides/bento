@@ -1,6 +1,6 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {blankText,decodeText,setTextStyle,caretTextStyles,rangeTextStyle,insertWithTypingMarks,replaceProtectedRange,clearInlineFormat,formatBlock,splitProtectedBlock,joinProtectedBlocks,openProtectedType}=require('../../out/type/src/protected-type.js');
-const {SampleLibrary}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
+const {blankText,decodeText,setTextStyle,caretTextStyles,rangeTextStyle,insertWithTypingMarks,replaceProtectedRange,clearInlineFormat,formatBlock,splitProtectedBlock,joinProtectedBlocks,openProtectedType}=require('../out/type/src/protected-type.js');
+const {SampleLibrary}=require('../out/demo/combined-ui-demo.js');
 const b=(text='abcdef')=>({id:'p',kind:'para',text});
 test('independent font size color highlight ranges',()=>{let x=b();for(const [k,v] of [['family','Georgia'],['size',24],['color','#1d4ed8'],['highlight','#fef08a']])x=setTextStyle(x,1,4,k,v);a.equal(x.text,'abcdef');a.equal(x.textStyles.length,4);a.equal(rangeTextStyle(x,1,4,'size'),24);a.equal(rangeTextStyle(x,0,4,'size'),'mixed');a.equal(rangeTextStyle(x,4,6,'size'),undefined);});
 test('override splits and merges only targeted style',()=>{let x=setTextStyle(b(),0,6,'size',12);x=setTextStyle(x,2,4,'size',24);a.deepEqual(x.textStyles.map(r=>[r.from,r.to,r.value]),[[0,2,12],[2,4,24],[4,6,12]]);x=setTextStyle(x,2,4,'size',12);a.equal(x.textStyles.length,1);});

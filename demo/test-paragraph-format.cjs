@@ -1,6 +1,6 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {blankText,decodeText,TextStore,splitProtectedBlock,joinProtectedBlocks,openProtectedType,insertProtectedTable}=require('../../out/type/src/protected-type.js');
-const {SampleLibrary}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
+const {blankText,decodeText,TextStore,splitProtectedBlock,joinProtectedBlocks,openProtectedType,insertProtectedTable}=require('../out/type/src/protected-type.js');
+const {SampleLibrary}=require('../out/demo/combined-ui-demo.js');
 const format={align:'center',lh:1.15,sb:12,sa:24};
 const sample=()=>{const d=blankText('doc-1');Object.assign(d.body[0],format,{text:'alpha beta'});return d;};
 test('all admitted paragraph presets round trip',()=>{for(const align of ['left','center','right','justify'])for(const lh of [1,1.15,1.5,2])for(const spacing of [0,6,12,18,24,36,48,72,96]){const d=sample();Object.assign(d.body[0],{align,lh,sb:spacing,sa:spacing});a.deepEqual(decodeText(JSON.stringify(d)),d);}});

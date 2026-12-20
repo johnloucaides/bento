@@ -1,9 +1,9 @@
 // Standalone sample only. The protected text decoder continues to reject image
 // fields. This is a model/profile checkpoint, not a host authorization boundary.
-import {decodeText,TextStore,type TextBlock,type TextDoc} from '../../type/src/protected-type.ts';
-import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
-import type {DocumentImageAdapter} from '../../type/src/protected-flow.ts';
-import {samplePNGSize,SAMPLE_PNG_BYTES} from '../../slides/src/protected-canvas-media.ts';
+import {decodeText,TextStore,type TextBlock,type TextDoc} from '../type/src/protected-type.ts';
+import {openProtectedDocument,type WorkspaceChannel} from '../slides/src/protected-document.ts';
+import type {DocumentImageAdapter} from '../type/src/protected-flow.ts';
+import {samplePNGSize,SAMPLE_PNG_BYTES} from '../slides/src/protected-canvas-media.ts';
 export const DOCUMENT_IMAGE_LIMITS={count:4,minWidth:16,maxWidth:2048,alt:128} as const;
 export type DocumentImage={src:string;width:number;alt:string};
 export type ImageBlock=TextBlock&{image:DocumentImage};

@@ -1,8 +1,8 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
 
 {
-const {decodeSampleImageDocument:decodeImages,SampleImageTextStore:ImageStore,isImageBlock,DOCUMENT_IMAGE_LIMITS}=require('../../out/protected-workspace/test-fixtures/sample-document-images.js');
-const {blankText,decodeText,TextStore,insertProtectedTable}=require('../../out/type/src/protected-type.js');
+const {decodeSampleImageDocument:decodeImages,SampleImageTextStore:ImageStore,isImageBlock,DOCUMENT_IMAGE_LIMITS}=require('../out/demo/sample-document-images.js');
+const {blankText,decodeText,TextStore,insertProtectedTable}=require('../out/type/src/protected-type.js');
 const src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
 const image=(patch={})=>({src,width:160,alt:'Test image',...patch});
 const fixture=()=>blankText('f'.repeat(32));

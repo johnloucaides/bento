@@ -2,13 +2,13 @@
 import {decorateTool} from './office-icons.ts';
 import {arrangeDocument,arrangePresentation} from './office-shell.ts';
 import {decodeSampleImageDocument,sampleDocumentImages} from './sample-document-images.ts';
-import {blankText} from '../../type/src/protected-type.ts';
-import {mountProtectedFlow} from '../../type/src/protected-flow.ts';
-import {openProtectedDocument,type WorkspaceChannel} from '../../slides/src/protected-document.ts';
-import {mountProtectedEditor,type EditorLabels,type SlideAction} from '../../slides/src/protected-editor.ts';
-import {mountProtectedCanvas,plainText,type CanvasElement,type CanvasDoc,type CanvasLabels} from '../../slides/src/protected-canvas.ts';
+import {blankText} from '../type/src/protected-type.ts';
+import {mountProtectedFlow} from '../type/src/protected-flow.ts';
+import {openProtectedDocument,type WorkspaceChannel} from '../slides/src/protected-document.ts';
+import {mountProtectedEditor,type EditorLabels,type SlideAction} from '../slides/src/protected-editor.ts';
+import {mountProtectedCanvas,plainText,type CanvasElement,type CanvasDoc,type CanvasLabels} from '../slides/src/protected-canvas.ts';
 
-import {samplePNGSize,SAMPLE_IMAGES_PER_SLIDE} from '../../slides/src/protected-canvas-media.ts';
+import {samplePNGSize,SAMPLE_IMAGES_PER_SLIDE} from '../slides/src/protected-canvas-media.ts';
 
 type Format='bento/type'|'bento/slides';
 type SampleDeck=CanvasDoc&{format:'bento/slides';docId:string;title:string;readonly?:boolean;slides:{id:string;notes:string;background:string;elements:CanvasElement[]}[]};
@@ -140,7 +140,8 @@ export const SAMPLE_HISTORY_LIMITS={entries:64,units:4_000_000} as const;
 // Retain only changed slide JSON and order/title metadata, not whole decks.
 // Existing whole-deck transaction validation remains; per-object history is future work.
 function historyDelta(before:SampleDeck,after:SampleDeck):SlideHistory|null{
- const a=new Map(before.slides.map(s=>[s.id,JSON.stringify(s)])),b=new Map(after.slides.map(s=>[s.id,JSON.stringify(s)]));
+ const pairs=(deck:SampleDeck)=>deck.slides.map((s):[string,string]=>[s.id as string,JSON.stringify(s)]);
+ const a=new Map<string,string>(pairs(before)),b=new Map<string,string>(pairs(after));
  const left:SlideCut={title:before.title,order:[...a.keys()],changed:[]},right:SlideCut={title:after.title,order:[...b.keys()],changed:[]};
  for(const id of new Set([...a.keys(),...b.keys()])){const x=a.get(id)??null,y=b.get(id)??null;if(x!==y){left.changed.push([id,x]);right.changed.push([id,y]);}}
  if(!left.changed.length&&left.title===right.title&&left.order.join()===right.order.join())return null;

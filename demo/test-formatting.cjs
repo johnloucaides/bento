@@ -1,6 +1,6 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {blankText,TextStore,caretMarks,rangeHasMark,formatBlock,insertWithTypingMarks,replaceProtectedRange,decodeText,openProtectedType}=require('../../out/type/src/protected-type.js');
-const {SampleLibrary}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
+const {blankText,TextStore,caretMarks,rangeHasMark,formatBlock,insertWithTypingMarks,replaceProtectedRange,decodeText,openProtectedType}=require('../out/type/src/protected-type.js');
+const {SampleLibrary}=require('../out/demo/combined-ui-demo.js');
 const b=(text='',marks)=>({id:'p',kind:'para',text,...(marks?{marks}:{})});
 test('each admitted mark toggles on selected text and back off',()=>{for(const t of ['b','i','u','s','code']){let x=formatBlock(b('alpha beta'),0,5,t);a(rangeHasMark(x,0,5,t));a(!rangeHasMark(x,0,10,t));a.deepEqual(formatBlock(x,0,5,t),b('alpha beta'));}});
 test('caret formatting works at the start of an empty paragraph',()=>{const x=insertWithTypingMarks(b(),0,0,'Hello',['b','i']);a.equal(x.text,'Hello');a(rangeHasMark(x,0,5,'b'));a(rangeHasMark(x,0,5,'i'));a.deepEqual(caretMarks(x,5),['b','i']);});

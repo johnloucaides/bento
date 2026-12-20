@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 if(process.argv.length!==3)throw Error('usage: build-document-ui-demo.mjs NEW_OUTPUT.html');
 const output=resolve(process.argv[2]);if(existsSync(output))throw Error('output already exists');
 const temp=mkdtempSync(join(tmpdir(),'bento-doc-ui-'));

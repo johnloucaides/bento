@@ -1,7 +1,7 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {SampleLibrary,openSampleSlides,serializeWorkspaceHTML,SAMPLE_LIMITS}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
-const {openProtectedType,insertProtectedTable,setTextStyle}=require('../../out/type/src/protected-type.js');
-const {editCanvas}=require('../../out/slides/src/protected-canvas.js');
+const {SampleLibrary,openSampleSlides,serializeWorkspaceHTML,SAMPLE_LIMITS}=require('../out/demo/combined-ui-demo.js');
+const {openProtectedType,insertProtectedTable,setTextStyle}=require('../out/type/src/protected-type.js');
+const {editCanvas}=require('../out/slides/src/protected-canvas.js');
 const shell='<!doctype html><html><body><template id="workspace-data">null</template><script>/* pristine executable */</script></body></html>';
 const extract=html=>html.match(/<template id="workspace-data">([^]*?)<\/template>/)[1];
 function fixture(){const l=new SampleLibrary(),doc=l.create('bento/type'),slides=l.create('bento/slides');return {l,doc,slides};}

@@ -72,7 +72,7 @@ export function insertAdjacentTableCells(doc:TextDoc,cellID:string,axis:TableIns
   if(t.cols>=TABLE_LIMITS.columns)throw Error('column limit');
   const col=t.col+offset,cols=t.cols+1,replacement:TextBlock[]=[];let target='';
   for(let row=0;row<t.rows;row++){
-    const head=t.head&&row===0,items=doc.body.slice(t.start+row*t.cols,t.start+(row+1)*t.cols).map(b=>({...b,cell:metadata(cols,head)}));
+    const head=t.head&&row===0,items:TextBlock[]=doc.body.slice(t.start+row*t.cols,t.start+(row+1)*t.cols).map(b=>({...b,cell:metadata(cols,head)}));
     const cell=empty(cols,head);items.splice(col,0,cell);replacement.push(...items);if(row===t.row)target=cell.id;
   }
   doc.body.splice(t.start,t.end-t.start,...replacement);return target;

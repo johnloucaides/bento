@@ -1,8 +1,8 @@
 // Preview-only layout: move existing controls, never replace their handlers.
 import {decorateTool,setIcon,iconLabel,type OfficeIcon} from './office-icons.ts';
-import type {SlideAction,SlideControls} from '../../slides/src/protected-editor.ts';
-import {embeddedPNG} from '../../slides/src/protected-canvas-media.ts';
-import {plainText,renderPlaybackSlide,type CanvasDoc,type CanvasElement} from '../../slides/src/protected-canvas.ts';
+import type {SlideAction,SlideControls} from '../slides/src/protected-editor.ts';
+import {embeddedPNG} from '../slides/src/protected-canvas-media.ts';
+import {plainText,renderPlaybackSlide,type CanvasDoc,type CanvasElement} from '../slides/src/protected-canvas.ts';
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;};
 const group=(label:string,nodes:Element[])=>{const g=make('div','office-toolgroup');const controls=make('div','office-controls');controls.append(...nodes);g.append(controls,make('small','office-group-label',label));return g;};
 // Keep the model's existing select and its validated change handler. Buttons

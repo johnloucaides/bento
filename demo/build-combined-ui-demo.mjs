@@ -5,19 +5,19 @@ import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} fr
 import {tmpdir} from 'node:os';
 import {dirname,join,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 if(process.argv.length!==3)throw Error('usage: build-combined-ui-demo.mjs NEW_OUTPUT.html');
 const output=resolve(process.argv[2]);if(existsSync(output))throw Error('output already exists');
 const temp=mkdtempSync(join(tmpdir(),'bento-combined-ui-'));
 try{
  const compiler=join(root,'slides/node_modules/.bin/tsc');
- execFileSync(compiler,['--strict','--noUnusedLocals','--noUnusedParameters','--isolatedModules','--target','ES2022','--module','commonjs','--moduleResolution','node','--lib','ES2022,DOM,DOM.Iterable','--rewriteRelativeImportExtensions','--rootDir','.','--outDir',temp,'protected-workspace/test-fixtures/combined-ui-demo.ts'],{cwd:root,stdio:'inherit'});
+ execFileSync(compiler,['--strict','--noUnusedLocals','--noUnusedParameters','--isolatedModules','--target','ES2022','--module','commonjs','--moduleResolution','node','--lib','ES2022,DOM,DOM.Iterable','--rewriteRelativeImportExtensions','--rootDir','.','--outDir',temp,'demo/combined-ui-demo.ts'],{cwd:root,stdio:'inherit'});
  const walk=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(join(dir,e.name)):e.name.endsWith('.js')?[join(dir,e.name)]:[]);
  const factories=walk(temp).sort().map(p=>`${JSON.stringify(relative(temp,p).split(sep).join('/'))}:function(module,exports,require){\n${readFileSync(p,'utf8')}\n}`).join(',\n');
  const code=`(()=>{'use strict';
 const factories={${factories}},cache=new Map();
 function load(id){if(cache.has(id))return cache.get(id).exports;if(!Object.hasOwn(factories,id))throw Error('unknown bundled module');const m={exports:{}};cache.set(id,m);function require(path){if(!path.startsWith('.'))throw Error('external module denied');const parts=id.split('/');parts.pop();for(const p of path.split('/')){if(p==='.')continue;if(p==='..'){if(!parts.length)throw Error('outside bundle');parts.pop();}else parts.push(p);}const target=parts.join('/');return load(target.endsWith('.js')?target:target+'.js');}factories[id](m,m.exports,require);return m.exports;}
-const {mountCombinedDemo,serializeWorkspaceHTML}=load('protected-workspace/test-fixtures/combined-ui-demo.js');
+const {mountCombinedDemo,serializeWorkspaceHTML}=load('demo/combined-ui-demo.js');
 const library=document.querySelector('#library'),editor=document.querySelector('#editor'),status=document.querySelector('#status');
 try{
  const data=document.querySelector('#workspace-data');

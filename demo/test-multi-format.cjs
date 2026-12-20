@@ -1,6 +1,6 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {blankText,TextStore,spanRanges,formatSpan,rangeHasMark,rangeTextStyle,insertProtectedTable,openProtectedType}=require('../../out/type/src/protected-type.js');
-const {SampleLibrary}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
+const {blankText,TextStore,spanRanges,formatSpan,rangeHasMark,rangeTextStyle,insertProtectedTable,openProtectedType}=require('../out/type/src/protected-type.js');
+const {SampleLibrary}=require('../out/demo/combined-ui-demo.js');
 function fixture(){const d=blankText('doc-1');d.body=[{id:'a',kind:'para',text:'alpha',marks:[{t:'b',from:2,to:5}]},{id:'b',kind:'para',text:'beta'},{id:'c',kind:'para',text:'gamma'}];return new TextStore(d);}
 const span={start:{id:'a',at:2},end:{id:'c',at:2}};
 test('model span clips first and last blocks',()=>{const s=fixture();a.deepEqual(spanRanges(s.doc,span),[{id:'a',from:2,to:5},{id:'b',from:0,to:4},{id:'c',from:0,to:2}]);a.deepEqual(spanRanges(s.doc,{start:{id:'a',at:5},end:{id:'c',at:0}}),[{id:'b',from:0,to:4}]);});

@@ -1,7 +1,7 @@
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {blankText,decodeText,TextStore,openProtectedType}=require('../../out/type/src/protected-type.js');
-const {pageFurniture,setPaperSize,DEFAULT_PAGE}=require('../../out/type/src/protected-text-profile.js');
-const {SampleLibrary}=require('../../out/protected-workspace/test-fixtures/combined-ui-demo.js');
+const {blankText,decodeText,TextStore,openProtectedType}=require('../out/type/src/protected-type.js');
+const {pageFurniture,setPaperSize,DEFAULT_PAGE}=require('../out/type/src/protected-text-profile.js');
+const {SampleLibrary}=require('../out/demo/combined-ui-demo.js');
 test('plain header and footer with numbered pages round trip',()=>{const d=blankText('doc-1');Object.assign(d.page,{header:'<Policy> 🧪',footer:'Internal sample',numbering:'total'});a.deepEqual(decodeText(JSON.stringify(d)),d);a.deepEqual(pageFurniture(d.page,2,5),{header:'<Policy> 🧪',footer:'Internal sample',number:'Page 2 of 5'});a.equal(pageFurniture(d.page,2000,2000,false).number,'Page 2000 of 2000+');});
 test('numbering modes and invalid page indices',()=>{for(const [numbering,expected] of [[undefined,''],['none',''],['number','2'],['total','Page 2 of 3']])a.equal(pageFurniture({...DEFAULT_PAGE,numbering},2,3).number,expected);for(const [n,c] of [[0,1],[2,1],[1,2001],[1.5,2]])a.throws(()=>pageFurniture(DEFAULT_PAGE,n,c));});
 test('reject invalid furniture text and numbering',()=>{for(const patch of [{header:'a'.repeat(129)},{footer:'\n'},{header:'\ud800'},{footer:'\u202e'},{header:null},{numbering:'roman'},{numbering:null},{footer:123}]){const d=blankText('doc-1');Object.assign(d.page,patch);a.throws(()=>decodeText(JSON.stringify(d)));}});
