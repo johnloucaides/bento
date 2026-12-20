@@ -87,7 +87,10 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 - An app page cannot be saved as a template (templates copy a page's blocks,
   and an app page keeps its document elsewhere).
 - A reading copy of the workspace carries no comment threads from inside its
-  pages' documents either.
+  pages' documents either (a deck's slide threads, a workbook's sheet
+  threads; its data is kept).
+- Printing or exporting the workspace to PDF does not print app pages: each
+  says what it holds. Print a deck, workbook or drawing from its own app.
 - Language packs installed in a deck, workbook or drawing stay with it: they
   are kept beside its document on the page and written back into its files.
 - A document kept in a page has no live room. Its live-session credentials

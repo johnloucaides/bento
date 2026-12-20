@@ -139,24 +139,33 @@ export function stripComments(doc: SpacesDoc): void {
 }
 
 /**
- * A kept document (Page.app.block) with every `comments` key taken out, at
- * any depth: slides keeps threads on slides, dash on sheets, cells and
- * charts, and a later format may keep them elsewhere, so this does not ask
- * where. A block that is not JSON (a password envelope) is sealed already
- * and goes as it is.
+ * A kept document (Page.app.block) without its comment threads, where its
+ * format keeps them: slides on each slide (`slides[*].comments`), dash on each
+ * sheet (`sheets[*].comments`, the foot of dash's model.ts); draw keeps none.
+ * Only those keys go: a dash column whose id is `comments` is data and stays.
+ * A format this does not know loses every `comments` key at any depth, so a
+ * reading copy fails toward leaving discussions out. A block that is not
+ * JSON (a password envelope) is sealed already and goes as it is.
  */
 export function withoutThreads(block: string): string {
   let doc: unknown
   try { doc = JSON.parse(block) } catch { return block }
-  const strip = (v: unknown): void => {
-    if (Array.isArray(v)) { for (const x of v) strip(x); return }
-    if (!v || typeof v !== 'object') return
-    const o = v as Record<string, unknown>
-    delete o.comments
-    for (const k of Object.keys(o)) strip(o[k])
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return block
+  const o = doc as Record<string, unknown>
+  const each = (list: unknown) => { if (Array.isArray(list)) for (const x of list) if (x && typeof x === 'object') delete (x as Record<string, unknown>).comments }
+  if (o.format === 'bento/slides') each(o.slides)
+  else if (o.format === 'bento/dash') each(o.sheets)
+  else if (o.format !== 'bento/draw') {
+    const strip = (v: unknown): void => {
+      if (Array.isArray(v)) { for (const x of v) strip(x); return }
+      if (!v || typeof v !== 'object') return
+      const r = v as Record<string, unknown>
+      delete r.comments
+      for (const k of Object.keys(r)) strip(r[k])
+    }
+    strip(o)
   }
-  strip(doc)
-  return JSON.stringify(doc).replace(/</g, '\\u003c')
+  return JSON.stringify(o).replace(/</g, '\\u003c')
 }
 
 /**

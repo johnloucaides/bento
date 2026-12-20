@@ -1014,6 +1014,7 @@ export const fr: Catalog = {
   "{name} is a document this workspace cannot open.": "{name} est un document que cet espace de travail ne peut pas ouvrir.",
   "This document was not exported: it could not be protected like this workspace.": "Ce document n’a pas été exporté : il n’a pas pu être protégé comme cet espace de travail.",
   "Live sharing is not available in jlbento workspace yet.": "Le partage en direct n’est pas encore disponible dans jlbento workspace.",
+  "This page holds a document from another app and is not printed here. Open it and print it from its app.": "Cette page contient un document d’une autre application et n’est pas imprimée ici. Ouvrez-la et imprimez-la depuis son application.",
   "Save as standalone file": "Enregistrer comme fichier autonome",
   "Download this document as its own .bento.html file": "Télécharger ce document comme son propre fichier .bento.html",
   "This page holds a document this workspace cannot open ({format}).": "Cette page contient un document que cet espace de travail ne peut pas ouvrir ({format}).",

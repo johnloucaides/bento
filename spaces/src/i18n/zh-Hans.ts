@@ -1014,6 +1014,7 @@ export const zh_Hans: Catalog = {
   "{name} is a document this workspace cannot open.": "{name} 是此工作区无法打开的文档。",
   "This document was not exported: it could not be protected like this workspace.": "此文档未导出：无法像此工作区一样对其进行保护。",
   "Live sharing is not available in jlbento workspace yet.": "jlbento workspace 暂不支持实时共享。",
+  "This page holds a document from another app and is not printed here. Open it and print it from its app.": "此页面包含来自其他应用的文档，不会在此打印。请打开它，并从其应用中打印。",
   "Save as standalone file": "另存为独立文件",
   "Download this document as its own .bento.html file": "将此文档下载为独立的 .bento.html 文件",
   "This page holds a document this workspace cannot open ({format}).": "此页面包含此工作区无法打开的文档（{format}）。",
