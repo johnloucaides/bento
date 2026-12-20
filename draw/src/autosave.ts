@@ -13,7 +13,7 @@
 // gets, and never brings its own identity or mode: docId, readonly and
 // template are the OPEN FILE's, whatever the snapshot says.
 
-import { addVersion, clearRecovery, getRecovery, pruneOld, putRecovery } from '../../kernel/src/autosave.ts'
+import { checkpointRecovery, clearRecovery, getRecovery, pruneOld } from '../../kernel/src/autosave.ts'
 import { isBodySealed } from '../../kernel/src/save.ts'
 import { frozenBy, keepIdentity, parseDoc, type DrawDoc } from './model.ts'
 import type { Store } from './store.ts'
@@ -45,12 +45,12 @@ export function wireAutosave(store: Store, offer: (restore: () => void, discard:
   let lastVersion = 0
   const write = async (): Promise<void> => {
     if (isBodySealed() || store.readOnly) return
-    const stored = await putRecovery(store.doc)
-    if (!stored) return
-    if (Date.now() - lastVersion > VERSION_EVERY_MS) {
-      lastVersion = Date.now()
-      await addVersion(store.doc)
-    }
+    // ONE CAPTURE for the recovery copy and, when one is due, the kept
+    // version: the kernel serializes the drawing once and writes both from
+    // it, where two calls serialized it twice.
+    const versionDue = Date.now() - lastVersion > VERSION_EVERY_MS
+    if (versionDue) lastVersion = Date.now()
+    await checkpointRecovery(store.doc, versionDue)
   }
   store.on('doc', () => {
     clearTimeout(timer)
