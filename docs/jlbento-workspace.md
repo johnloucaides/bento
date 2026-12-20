@@ -77,7 +77,15 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
   them are lost.
 - "Save as standalone file" protects the file the way the workspace is
   protected: with the workspace's password or seal when it has one. A
-  document that has its own password keeps exactly that one (never two).
+  document that has its own password keeps exactly that one (never two). An
+  app's own "Save a copy…" goes through the same export. If the protection
+  cannot be applied, nothing is downloaded.
+- No live sharing yet: the workspace never connects to the relay. An app
+  page's document syncs as one value, and a deck with large images can
+  outgrow the relay's message limit (its media are not offloaded like a
+  space's own). Share a document live from its own file.
+- An app page cannot be saved as a template (templates copy a page's blocks,
+  and an app page keeps its document elsewhere).
 - A reading copy of the workspace carries no comment threads from inside its
   pages' documents either.
 - Language packs installed in a deck, workbook or drawing stay with it: they

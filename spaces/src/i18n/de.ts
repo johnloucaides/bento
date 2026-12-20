@@ -1012,6 +1012,8 @@ export const de: Catalog = {
   "Untitled drawing": "Unbenannte Zeichnung",
   "{name} is not a Bento file.": "{name} ist keine Bento-Datei.",
   "{name} is a document this workspace cannot open.": "{name} ist ein Dokument, das dieser Arbeitsbereich nicht öffnen kann.",
+  "This document was not exported: it could not be protected like this workspace.": "Dieses Dokument wurde nicht exportiert: Es konnte nicht wie dieser Arbeitsbereich geschützt werden.",
+  "Live sharing is not available in jlbento workspace yet.": "Live-Freigabe ist in jlbento workspace noch nicht verfügbar.",
   "Save as standalone file": "Als eigenständige Datei speichern",
   "Download this document as its own .bento.html file": "Dieses Dokument als eigene .bento.html-Datei herunterladen",
   "This page holds a document this workspace cannot open ({format}).": "Diese Seite enthält ein Dokument, das dieser Arbeitsbereich nicht öffnen kann ({format}).",

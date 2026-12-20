@@ -1012,6 +1012,8 @@ export const ja: Catalog = {
   "Untitled drawing": "無題のドローイング",
   "{name} is not a Bento file.": "{name} は Bento ファイルではありません。",
   "{name} is a document this workspace cannot open.": "{name} はこのワークスペースで開けない文書です。",
+  "This document was not exported: it could not be protected like this workspace.": "このドキュメントはエクスポートされませんでした。このワークスペースと同じように保護できませんでした。",
+  "Live sharing is not available in jlbento workspace yet.": "jlbento workspace ではライブ共有はまだ利用できません。",
   "Save as standalone file": "単独のファイルとして保存",
   "Download this document as its own .bento.html file": "この文書を単独の .bento.html ファイルとしてダウンロード",
   "This page holds a document this workspace cannot open ({format}).": "このページには、このワークスペースで開けない文書が含まれています（{format}）。",

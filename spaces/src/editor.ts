@@ -5076,7 +5076,9 @@ export class Editor {
           run: () => this.makeIssue(pageId) })
       }
 
-      if (!s.readOnly) {
+      // (an app page keeps its document outside `blocks`, which is all a
+      // template copies: no template from it until templates carry `app`)
+      if (!s.readOnly && !page.app) {
         row(m, { icon: ICONS.copy, label: t('Save as template'), hint: t('New pages can start as a copy of this one'),
           run: () => savePageAsTemplate(this.templateHost, page) })
       }
@@ -6446,6 +6448,7 @@ export class Editor {
 
   /** Turn the live session on (idempotent). Sharing a copy calls this first. */
   async goLive(): Promise<void> {
+    if (WORKSPACE) { this.notice(t('Live sharing is not available in jlbento workspace yet.')); return }
     if (!this.session || offlineEnabled()) return
     this.session.enableSharing()
     await startSharing(this.session, this.store)
@@ -6574,19 +6577,9 @@ export class Editor {
       const save = el('button', 'sp-btn', t('Save as standalone file'))
       save.type = 'button'
       save.title = t('Download this document as its own .bento.html file')
-      // The standalone file is protected the way this workspace is: its
-      // password or its seal goes on the document (encodeDocBody, the bytes a
-      // save of this workspace would write), never a plain copy out of a
-      // protected file. A document that is already an envelope stays one.
-      save.addEventListener('click', async () => {
+      save.addEventListener('click', () => {
         const p = this.store.index.page.get(page.id)
-        if (!p?.app) return
-        // A document its app encrypted is an envelope already, and stays one:
-        // a second layer would make a file no app can open (apps unlock once).
-        let body = p.app.block
-        if (!parseEnvelope(body)) try { body = await encodeDocBody(JSON.parse(body)) } catch { /* not JSON: kept as is */ }
-        const file = fileFor(p.app.format, body, p.app.langs)
-        if (file) download(exportName(p.title), file)
+        if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title))
       })
       head.append(title, save)
       wrap.append(head)
@@ -6595,6 +6588,8 @@ export class Editor {
         ? mountApp(app.format, exportName(page.title || page.id), {
           block: () => this.store.index.page.get(id)?.app?.block ?? '',
           langs: () => this.store.index.page.get(id)?.app?.langs ?? [],
+          // the app's own "Save a copy…": protected like the header's export
+          saveCopy: (name, block, langs) => this.exportProtected(app.format, block, langs, name),
           // A commit, not a touch: each save from an app is one undo step and
           // tells every 'doc' listener (recovery checkpoints, live sync).
           // Read-only refuses, and the app is told its save did not happen.
@@ -6628,6 +6623,34 @@ export class Editor {
     this.pruneApps()
     this.main.style.display = ''
     this.appLayer.style.display = 'none'
+  }
+
+  /**
+   * Download `block` as `format`'s own file, protected the way this workspace
+   * is: its password or its seal goes on the document (encodeDocBody, the
+   * bytes a save of this workspace would write), never a plain copy out of a
+   * protected file. A document its app encrypted is an envelope already and
+   * stays exactly that (apps unlock once; a second layer opens nowhere). If
+   * protecting fails (a seal key that would not import, say) nothing is
+   * written: the export fails closed, as a save would. Resolves true when a
+   * file was downloaded.
+   */
+  private async exportProtected(format: string, block: string, langs: readonly string[], name: string): Promise<boolean> {
+    let body = block
+    if (!parseEnvelope(block)) {
+      let doc: unknown
+      try { doc = JSON.parse(block) } catch { doc = undefined }
+      if (doc !== undefined) {
+        try { body = await encodeDocBody(doc as Parameters<typeof encodeDocBody>[0]) } catch {
+          this.notice(t('This document was not exported: it could not be protected like this workspace.'))
+          return false
+        }
+      }
+    }
+    const file = fileFor(format, body, langs)
+    if (!file) return false
+    download(name, file)
+    return true
   }
 
   /** Close every app frame (their pages reopen on what is stored). */

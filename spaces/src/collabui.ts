@@ -32,6 +32,7 @@ import type { SyncSession } from './sync/session.ts'
 import { sharingOn, onlineTransport, joinFromDoc, stopSharing, rotateKeys } from '../../kernel/src/sync/online.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
+import { WORKSPACE } from './workspace.ts'
 
 export interface Peerish {
   actor: string
@@ -504,7 +505,10 @@ export class CollabUi {
    */
   tryJoin(): void {
     const s = this.host.session
-    if (sharingOn(this.host.store) && s.shareEligible() && !onlineTransport()) {
+    // jlbento workspace: no relay. An app page's document syncs as one value,
+    // which can outgrow the relay's frame (its media are not offloaded), so
+    // the workspace stays off the relay until that is solved (workspace.ts).
+    if (!WORKSPACE && sharingOn(this.host.store) && s.shareEligible() && !onlineTransport()) {
       joinFromDoc(s, this.host.store)
     }
     this.watchStatus()

@@ -182,6 +182,9 @@ export interface FrameHooks {
   /** The app wrote its document: store `block` on the page. False when the
    *  workspace cannot take it (read-only); the app is told its save failed. */
   write(block: string, langs: string[]): boolean
+  /** The app's own "Save a copy…": write `block` out as a file named `name`,
+   *  protected like the workspace. Resolves false when nothing was written. */
+  saveCopy(name: string, block: string, langs: string[]): Promise<boolean>
 }
 
 /** The sandbox an app runs in: its own scripts, downloads, dialogs, print. */
@@ -255,8 +258,15 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
         }
         reply(true, null)
       } else if (typeof m.name === 'string' && exports.has(m.name)) {
-        download(exports.get(m.name)!, m.text)
-        reply(true, null)
+        // never the frame's bytes as they are: the frame has its own (empty)
+        // password state, so a copy out of a protected workspace would be
+        // plain. The document goes out through the workspace's own export.
+        const got = blockOf(m.text)
+        if (got === null) { reply(false, 'not a Bento file'); return }
+        const name = exports.get(m.name)!
+        void hooks.saveCopy(name, withoutCapabilities(got), langsOf(m.text)).then(
+          (done) => reply(done, done ? null : 'the copy could not be protected'),
+          () => reply(false, 'the copy could not be written'))
       } else reply(false, 'unknown file')
     } else reply(false, 'unsupported')
   }

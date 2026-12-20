@@ -1012,6 +1012,8 @@ export const zh_Hant: Catalog = {
   "Untitled drawing": "未命名繪圖",
   "{name} is not a Bento file.": "{name} 不是 Bento 檔案。",
   "{name} is a document this workspace cannot open.": "{name} 是此工作區無法開啟的文件。",
+  "This document was not exported: it could not be protected like this workspace.": "此文件未匯出：無法像此工作區一樣對其進行保護。",
+  "Live sharing is not available in jlbento workspace yet.": "jlbento workspace 暫不支援即時共用。",
   "Save as standalone file": "另存為獨立檔案",
   "Download this document as its own .bento.html file": "將此文件下載為獨立的 .bento.html 檔案",
   "This page holds a document this workspace cannot open ({format}).": "此頁面包含此工作區無法開啟的文件（{format}）。",

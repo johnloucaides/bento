@@ -140,6 +140,25 @@ try {
   await page.locator('[role="menuitemradio"][lang="en"]').first().click()
   await page.waitForTimeout(300)
 
+  // ---- 3e: an app's own "Save a copy…" goes out through the workspace ----------
+  // (bridge.js's picker, as the app calls it: begin, then a write to the copy)
+  const copyDl = page.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+  const wrote = await page.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html').evaluate(async () => {
+    const h = await window.showSaveFilePicker({ suggestedName: 'my-copy.bento.html' })
+    const w = await h.createWritable()
+    await w.write('<!doctype html><html><head></head><body><script type="application/bento+json" id="bento-doc">' +
+      JSON.stringify({ ...window.bento.doc, title: 'COPYMARK' }).replace(/</g, '\\u003c') + '</script></body></html>')
+    await w.close()
+    return true
+  }).catch((e) => 'threw: ' + e.message)
+  const copied = await copyDl
+  let copyText = ''
+  if (copied) { const f = join(dir, 'copy.bento.html'); await copied.saveAs(f); copyText = readFileSync(f, 'utf8') }
+  ok(wrote === true && copied?.suggestedFilename() === 'my-copy.bento.html' && copyText.includes('COPYMARK') &&
+    (copyText.match(/id="bento-doc"/g) || []).length === 1 && !copyText.includes('bentoWs') &&
+    copyText.length > 100_000, // the workspace's whole slides shell, not the bytes the frame handed over
+  `an app's own "save a copy" downloads its document in a clean app file`)
+
   // ---- 3d: an app page is renamed from its own title -------------------------
   const head = page.locator('.sp-appwrap:visible [data-page-title]')
   await head.click()
