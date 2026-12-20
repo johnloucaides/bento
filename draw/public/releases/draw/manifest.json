@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-draw\",\"version\":\"0.1.0\",\"sha256\":\"96b8f66f78d03825846068eaf93d1e32af85c4ea561cc38fe7197a0a4376c407\",\"url\":\"https://jlbento-draw.onrender.com/releases/draw/Bento_Draw.bento.html\",\"notes\":\"First jlbento release\",\"at\":\"2026-12-20T06:39:28.251Z\"}",
-  "sig": "P8tjDC/rsJyXKr9q0nXIS9pTwQbLIST3Gq903+rrb8GtL/1qDtxJuggfBn2uQzEBlNUA9LltVTDZ/8lDmqHPfW4zsAYBj/7y8EdMtieRi/gKKaAKalYyTUhOAurQ9xb4"
+  "payload": "{\"app\":\"bento-draw\",\"version\":\"0.1.1\",\"sha256\":\"52199364a5c2c52141614547291e8c2c02cf29d566180fbb92ed15c4da8613e5\",\"url\":\"https://jlbento-draw.onrender.com/releases/draw/Bento_Draw.bento.html\",\"at\":\"2026-12-20T07:06:23.021Z\"}",
+  "sig": "smCee10lQB3gut0sKG7SgV7htasDstByQurryp2nP4nWKHmBhwzlFcF5tm81YbFAsAOAJvUx0UXY6hAbifw3oqDqUWsQlUThyFUoRezONWA40PJ7QS6RcS7izTUM3nlB"
 }
