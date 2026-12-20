@@ -31,8 +31,12 @@
 //     repeats, DEFER the last note to the next page: same page count as the
 //     alternatives, less wasted note area, and what a typesetter does.
 
-import type { PageSpec, TypeDoc } from './model.ts';
-import { atomize, breakY } from './layout.ts';
+import { atomize, breakY, type BreakBlock } from './page-breaks.ts';
+
+// Pagination reads only geometry, block break hints, and footnotes. Do not
+// import standalone editor registration or collaboration code here.
+export interface PageSpec { width:number; height:number; marginX:number; marginTop:number; marginBottom:number }
+export interface PaginationDocument { page:PageSpec; body:readonly BreakBlock[]; footnotes:Readonly<Record<string,string>> }
 
 export interface Page {
   n: number;
@@ -119,7 +123,7 @@ function notesIn(host: HTMLElement, page: PageSpec, start: number, end: number):
  * A wrong estimate here moves every page break after it.
  */
 let notesProbe: HTMLElement | null = null;
-function measureNotes(doc: TypeDoc, page: PageSpec, ids: string[]): number {
+function measureNotes(doc: PaginationDocument, page: PageSpec, ids: string[]): number {
   if (!ids.length) return 0;
   if (!notesProbe) {
     notesProbe = document.createElement('div');
@@ -146,7 +150,7 @@ const escapeHtml = (s: string) =>
  * When a state repeats — a genuine 2-cycle, not a hypothetical — the last note
  * is deferred to the next page and the loop ends.
  */
-export function paginate(doc: TypeDoc, host: HTMLElement): Metrics {
+export function paginate(doc: PaginationDocument, host: HTMLElement): Metrics {
   const t0 = performance.now();
   const page = doc.page;
   const H = bodyHeight(page);
@@ -229,7 +233,7 @@ export function paginate(doc: TypeDoc, host: HTMLElement): Metrics {
  * reserve room for them, so the page numbers are the ones the printed document
  * will have.
  */
-export function drawPages(doc: TypeDoc, host: HTMLElement, deco: HTMLElement, metrics: Metrics): void {
+export function drawPages(doc: PaginationDocument, host: HTMLElement, deco: HTMLElement, metrics: Metrics): void {
   const page = doc.page;
   deco.replaceChildren();
   const frag = document.createDocumentFragment();

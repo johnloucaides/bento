@@ -3,6 +3,7 @@
 export interface WorkspaceEntry {
   id: string; revision: string; title: string; canEdit: boolean
   availability: 'local' | 'remote' | 'synthetic'
+  format?: 'bento/slides' | 'bento/type'
 }
 export interface LibraryProvider {
   list(request: { query: string; cursor: string | null; limit: number }): Promise<{
@@ -16,8 +17,9 @@ export type LibraryState = 'idle' | 'loading' | 'ready' | 'error' | 'launching' 
 const id = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
 function entry(v: WorkspaceEntry): WorkspaceEntry {
   if (!v || !id(v.id) || !id(v.revision) || typeof v.title !== 'string' || v.title.length > 512 ||
+      (v.format !== undefined && v.format !== 'bento/slides' && v.format !== 'bento/type') ||
       typeof v.canEdit !== 'boolean' || !['local', 'remote', 'synthetic'].includes(v.availability)) throw Error('invalid descriptor')
-  return { id: v.id, revision: v.revision, title: v.title, canEdit: v.canEdit, availability: v.availability }
+  return { id: v.id, revision: v.revision, title: v.title, canEdit: v.canEdit, availability: v.availability, ...(v.format === undefined ? {} : {format:v.format}) }
 }
 export function createProtectedLibrary(provider: LibraryProvider, notify: () => void = () => {}) {
   let state: LibraryState = 'idle', query = '', cursor: string | null = null
