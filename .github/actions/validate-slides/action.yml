@@ -841,3 +841,22 @@ runs:
       # command still exists under its id.
       shell: bento-step {0}
       run: node scripts/test-protected-full-editor.ts
+    - name: Protected document (Type) model and channel
+      # Restricted bento/type model, blank document and conditional save
+      # through a synthetic channel. Not a broker or storage qualification.
+      shell: bento-step {0}
+      run: node scripts/test-protected-type.ts
+    - name: Protected document text store and undo
+      shell: bento-step {0}
+      run: node scripts/test-protected-text-store.ts
+    - name: Protected document text profile validation
+      # Client-side usability check; the Forge broker repeats it as the
+      # enforcing check.
+      shell: bento-step {0}
+      run: node scripts/test-protected-text-profile.ts
+    - name: Protected document review controller
+      shell: bento-step {0}
+      run: node scripts/test-protected-review-controller.ts
+    - name: Protected document page breaks
+      shell: bento-step {0}
+      run: node scripts/test-protected-page-breaks.ts
