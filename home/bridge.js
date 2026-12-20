@@ -151,6 +151,22 @@
   // queryPermission() before saving or truncate() to overwrite in place. Those
   // returned `undefined` and threw — measured against a live third-party page,
   // not guessed.
+  // STAMPS. The kernel refuses to write over a file that changed on disk
+  // since it was read (save.ts verifyUnchanged, #905), and it decides that by
+  // comparing `lastModified` and `size` from getFile() before and after.
+  // `new File(...)` with no lastModified is stamped with NOW, so every read
+  // looked like a different file and every in-place write after the first was
+  // refused as "changed by another program". A name keeps one stamp until its
+  // bytes change: our own write moves it, and so does a read that comes back a
+  // different size (another program wrote it). A same-size change by another
+  // program is not seen — the host transport carries no modification time.
+  const stamps = {}
+  const stampFor = (name, text) => {
+    const s = stamps[name]
+    if (s && s.size === text.length) return s.at
+    stamps[name] = { at: Date.now(), size: text.length }
+    return stamps[name].at
+  }
   function makeHandle(name) {
     return {
       kind: 'file',
@@ -162,7 +178,8 @@
       requestPermission: () => Promise.resolve('granted'),
       getFile: async () => {
         const text = await call('read', { name })
-        return new File([text == null ? '' : text], name, { type: 'text/html' })
+        const t = text == null ? '' : text
+        return new File([t], name, { type: 'text/html', lastModified: stampFor(name, t) })
       },
       createWritable: async (o) => {
         // keepExistingData means "start from what is on disk", which requires
@@ -207,7 +224,10 @@
           async seek(p) { pos = p || 0 },
           async truncate(size) { buf = buf.slice(0, size || 0); if (pos > buf.length) pos = buf.length },
           async abort() { buf = ''; pos = 0 },
-          async close() { await call('write', { name, text: buf }) },
+          async close() {
+            await call('write', { name, text: buf })
+            stamps[name] = { at: Date.now(), size: buf.length }
+          },
         }
       },
     }

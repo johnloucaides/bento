@@ -36,6 +36,7 @@ function page({ transport = true, refuseFirst = false, nativeLaunchQueue = false
   const sent = [], begins = []
   let vended = false, refused = !refuseFirst, n = 0
   const writes = []
+  const disk = { text: '<html>v1</html>' }
   const win = { File, Blob, TextDecoder, ArrayBuffer, Promise, setTimeout }
   if (transport) {
     win.webkit = { messageHandlers: { bentoFile: { postMessage(m) {
@@ -50,7 +51,8 @@ function page({ transport = true, refuseFirst = false, nativeLaunchQueue = false
           if (m.launch) return win.__bentoNativeReply(m.id, false, 'already handed out')
           return win.__bentoNativeReply(m.id, true, `export-${++n}.bento.html`)
         }
-        if (m.op === 'write') { writes.push(m.name); return win.__bentoNativeReply(m.id, true, null) }
+        if (m.op === 'write') { writes.push(m.name); disk.text = m.text; return win.__bentoNativeReply(m.id, true, null) }
+        if (m.op === 'read') return win.__bentoNativeReply(m.id, true, disk.text)
         win.__bentoNativeReply(m.id, true, '')
       }, 0)
     } } } }
@@ -60,7 +62,7 @@ function page({ transport = true, refuseFirst = false, nativeLaunchQueue = false
     { configurable: true, get: () => ({ setConsumer() {} }), set() {} })
   win.window = win
   vm.runInNewContext(SRC, win)
-  return { win, sent, writes, begins }
+  return { win, sent, writes, begins, disk }
 }
 const launch = (win) => new Promise((r) => win.launchQueue.setConsumer((p) => r(p)))
 
@@ -124,6 +126,24 @@ const launch = (win) => new Promise((r) => win.launchQueue.setConsumer((p) => r(
   try { win.launchQueue.setConsumer(null) } catch { threw = true }
   await tick()
   ok(!threw && sent.length === 0, 'setConsumer(non-function) is a no-op and asks nothing')
+}
+
+{ // 9. a file read twice is the SAME file: the kernel's changed-on-disk guard
+  //    compares getFile() stamps, so a stamp of "now" refused every later save
+  const { win, disk } = page()
+  const h = await win.showSaveFilePicker({})
+  const wait = () => new Promise((r) => setTimeout(r, 5))
+  const a = await h.getFile(); await wait()
+  const b = await h.getFile()
+  ok(a.lastModified === b.lastModified && a.size === b.size, 'two reads of an unchanged file carry the same stamp')
+  const w = await h.createWritable(); await w.write('<html>version two</html>'); await w.close(); await wait()
+  const c = await h.getFile(); await wait()
+  const d = await h.getFile()
+  ok(c.lastModified === d.lastModified && c.size === d.size && c.size === disk.text.length,
+    'after our own write, the file keeps one stamp again')
+  disk.text = '<html>edited by another program</html>'; await wait()
+  const e = await h.getFile()
+  ok(e.lastModified !== d.lastModified || e.size !== d.size, 'a file another program rewrote reads as changed')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
