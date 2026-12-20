@@ -138,6 +138,12 @@ jobs:
         # instead of re-running it and failing over the gate; unlocking
         # replaces it with the real workbook.
         run: node scripts/test-dash-gate-browser.mjs
+      - name: Large workbook edit, recovery and native save benchmark
+        # A 33 MB generated workbook (150,000 rows) in the packaged shell: cell
+        # edits, full recovery checkpoints, undo/redo and a bounded native save,
+        # read back. Metrics are the baseline for porting the slides
+        # performance work.
+        run: node scripts/test-dash-large-doc-browser.mjs
       - name: A sealed dash workbook writes no plaintext of itself
         # bento/connect §E on the shared sealed TEST document: recovery snapshots,
         # the version timeline, the preview, recovery read-back and drop-open

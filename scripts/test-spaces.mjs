@@ -91,6 +91,9 @@ const RIGS = [
   // a sealed space (identity seal or password) on the build:sealtest shell:
   // nothing readable in IndexedDB, no preview, neutral tab title, no notice
   { name: 'sealed-browser', file: 'scripts/test-spaces-sealed-browser.mjs' },
+  // a 126 MB generated space in the built shell: edits, recovery, undo and a
+  // bounded native save (docs/large-doc-benchmarks.md); about 35 s
+  { name: 'large-doc-browser', file: 'scripts/test-spaces-large-doc-browser.mjs' },
   // drives the BUILT shell in Chrome; self-skips outside CI without one
   { name: 'chrome',  file: 'scripts/test-spaces-chrome.ts' },
 ]
