@@ -11,6 +11,7 @@
     "build:sealtest": "rm -rf dist-sealtest && tsc -b && SINGLEFILE=1 BENTO_TEST_SEAL=1 vite build --outDir dist-sealtest && mv dist-sealtest/index.html dist-sealtest/Bento_Spaces.bento.html && node ../scripts/postbuild-compress.mjs dist-sealtest/Bento_Spaces.bento.html --generator bento-spaces --title \"bento/spaces\" && touch dist-sealtest/.complete",
     "preview": "vite preview",
         "build:workspace": "npm --prefix ../slides run build:single && npm --prefix ../dash run build:single && npm --prefix ../draw run build:single && npm run build:workspace-shell",
+    "build:workspace-site": "npm run build:workspace && cp dist-workspace/Bento_Workspace.bento.html dist-workspace/index.html",
     "build:workspace-shell": "tsc -b && rm -rf dist-workspace && SINGLEFILE=1 WORKSPACE=1 vite build --outDir dist-workspace && mv dist-workspace/index.html dist-workspace/Bento_Workspace.bento.html && node ../scripts/postbuild-compress.mjs dist-workspace/Bento_Workspace.bento.html --generator bento-workspace --title \"jlbento workspace\""
   },
   "devDependencies": {

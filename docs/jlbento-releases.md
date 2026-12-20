@@ -1,6 +1,7 @@
 # jlbento releases and "Check for updates"
 
-A downloaded jlbento file (bento/slides, dash, spaces or draw) checks for
+A downloaded jlbento file (bento/slides, dash, spaces, draw, or the jlbento
+workspace) checks for
 updates on that app's own Render site, not on upstream's bento.page. It
 accepts only releases signed with the jlbento key: ECDSA P-384, signing with
 SHA-384. The private key stays offline with you; the apps embed only its
@@ -13,6 +14,14 @@ from the key's curve, so both work.)
 | bento/dash | https://jlbento-dash.onrender.com | `/releases/dash/manifest.json` |
 | bento/spaces | https://jlbento-spaces.onrender.com | `/releases/spaces/manifest.json` |
 | bento/draw | https://jlbento-draw.onrender.com | `/releases/draw/manifest.json` |
+| jlbento workspace | https://jlbento-workspace.onrender.com | `/releases/workspace/manifest.json` |
+
+The workspace (docs/jlbento-workspace.md) is released on its own:
+`node scripts/jlbento-release.mjs workspace` builds it with slides, dash and
+draw inside (so all four apps' `node_modules` must be installed), signs it at
+spaces' `package.json` version, and stages it in
+`spaces/public-workspace/releases/workspace/`, which only the workspace build
+serves. A spaces release never updates a workspace file, nor the reverse.
 
 Slides also reads its signed language packs from `/releases/slides/` on its site.
 
@@ -36,7 +45,8 @@ All of this is set in one place, `kernel/src/channel.ts`.
 
 3. **Let downloaded files read the release folder.** A file opened from disk
    can only fetch from a site that allows it. In the Render dashboard, for each
-   of the four static sites, open Settings → Headers and add:
+   of the static sites, open Settings → Headers and add (render.yaml, the
+   Blueprint, already sets it):
 
    | Path | Name | Value |
    | --- | --- | --- |

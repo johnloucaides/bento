@@ -55,7 +55,17 @@ spaces': a spaces release would replace the workspace with an app that has
 none of the others inside it.
 
 `npm run build:workspace-shell --prefix spaces` rebuilds only the workspace
-from the app files already built.
+from the app files already built, and `npm run build:workspace-site --prefix
+spaces` is the site's build: the workspace, also as `index.html`.
+
+## The site and its releases
+
+https://jlbento-workspace.onrender.com serves the workspace (render.yaml,
+service `jlbento-workspace`, built from the repository root because it reads
+all four apps). Its releases live in `spaces/public-workspace/releases/workspace/`,
+which is the workspace build's public folder: plain spaces never serves them,
+and the workspace never serves spaces'. Cut one with
+`node scripts/jlbento-release.mjs workspace` (docs/jlbento-releases.md).
 
 Test: `node scripts/test-spaces-workspace-browser.mjs` (needs the slides,
 dash, draw and plain spaces single files). It builds the workspace shell and
@@ -89,8 +99,9 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 - A reading copy of the workspace carries no comment threads from inside its
   pages' documents either (a deck's slide threads, a workbook's sheet
   threads; its data is kept).
-- Printing or exporting the workspace to PDF does not print app pages: each
-  says what it holds. Print a deck, workbook or drawing from its own app.
+- Printing or exporting the workspace to PDF or Markdown does not include
+  app pages' documents: each page says what it holds. Print or save a deck,
+  workbook or drawing from its own app.
 - Language packs installed in a deck, workbook or drawing stay with it: they
   are kept beside its document on the page and written back into its files.
 - A document kept in a page has no live room. Its live-session credentials

@@ -654,6 +654,10 @@ export function toMarkdown(store: Store, opts: { page?: string } = {}): string {
   const walk = () => {
     for (const { page, depth } of one ? [{ page: one, depth: 0 }] : store.tree()) {
       out.push(`${'#'.repeat(Math.min(depth + 1, 6))} ${page.title}`, '')
+      // A page holding another app's document (jlbento workspace) has no
+      // blocks: say so, as print does, rather than export an empty note that
+      // reads as complete.
+      if (page.app) out.push(`> ${t('This page holds a document from another app and is not exported here. Open it and save it from its app.')}`, '')
       // Indent, blockquote markers and what separates one block from the next
       // are properties of the TREE, not of a block, so they come from the
       // registry in one pass (blocks.ts mdLayout).
