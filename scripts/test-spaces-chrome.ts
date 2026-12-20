@@ -154,7 +154,11 @@ ok(Object.values(SLIDES_MENU).every(Boolean), `slides' menu values can be read f
 // order wherever spaces has the same command. Slides' order is read from its
 // buildSaveAsItems; spaces' from doccmds.ts SAVE_ORDER, which the browser half
 // then holds the rendered menu to.
+// Slides' protected mode returns early with a shorter File menu of its own
+// (no import, export or clipboard JSON). Spaces has no protected mode, so
+// that branch is left out: only the ordinary menu is compared.
 const saveFn = slidesEd.slice(slidesEd.indexOf('  private buildSaveAsItems('), slidesEd.indexOf('  private fillPhoneSaveAs('))
+  .replace(/\n {4}if \(this\.prot\) \{[\s\S]*?\n {6}return\n {4}\}/, '')
 const slidesSave = [...saveFn.matchAll(/item\(ICONS\.\w+, t\('([^']+)'\)/g)].map((m) => m[1])
 const doccmds = read('doccmds.ts')
 const SAVE_ORDER: string[] = JSON.parse(('[' + (/export const SAVE_ORDER = \[([\s\S]*?)\]/.exec(doccmds)?.[1] ?? '') + ']').replace(/'/g, '"').replace(/,\s*\]$/, ']'))
@@ -167,7 +171,10 @@ const EQUIV: Record<string, string | null> = {
   'Save with password…': 'Encrypt with password…', 'Save without password': null,
   // …and what acts on the document moved to slides' File menu, which this
   // slice also reads; spaces has no counterpart for these
-  'Print or save as PDF…': null, 'Document properties…': null, 'Compress pictures in this deck…': null, 'About bento/slides': null,
+  'Print or save as PDF…': null,
+  // printing a page per click step: click steps are slides-only
+  'Print with click steps…': null,
+  'Document properties…': null, 'Compress pictures in this deck…': null, 'About bento/slides': null,
   'Version history…': 'Version history…', 'Copy document JSON': 'Copy document JSON',
   'Copy compact JSON (for agents)': null, 'Replace from JSON…': 'Replace from JSON…', 'Start from scratch…': null,
   // slides' way in from another format, in the slot spaces gives its own
