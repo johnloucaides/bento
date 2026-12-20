@@ -25,8 +25,9 @@ registerHooks({
 
 const { parseDoc } = await import('../dash/src/model.ts')
 const { Store } = await import('../dash/src/store.ts')
-const { savingFor, saveRevision, afterPendingWrites, copyLanding } = await import('../dash/src/saving.ts')
-const { FileWriteBack } = await import('../dash/src/writeback.ts')
+const { savingFor, saveRevision, afterPendingWrites, copyLanding, originOf } = await import('../dash/src/saving.ts')
+const { FileWriteBack, writeKey } = await import('../dash/src/writeback.ts')
+const { contentKey } = await import('../dash/src/recovery.ts')
 type DashDoc = import('../dash/src/model.ts').DashDoc
 
 let checks = 0, failures = 0
@@ -302,6 +303,58 @@ console.log('\nthe automatic write-back, driven through the queue the way main.t
   ok(disk.join() === '10' && a.cleaned === 0, `the cycle wrote 10 and left the dot on for 11 — disk ${disk.join()}`)
   await run()
   ok(disk.join() === '10,11' && a.cleaned === 1, `the next cycle writes 11 and only then clears it — disk ${disk.join()}`)
+}
+
+console.log('\nwrite-back knows "unchanged" by revision, not by stringifying the workbook')
+{
+  const s = new Store(fresh())
+  const disk: number[] = []
+  let serialized = 0
+  const wb = new FileWriteBack({
+    hasHandle: () => true,
+    writeDoc: async (d) => { disk.push(valueOf(d, 0) as number) },
+    serialize: async () => { serialized++; return '' },
+    write: async () => { throw new Error('the two-step path ran') },
+  })
+  const why: string[] = []
+  const cycle = () => saveRevision(s, async (snap) => {
+    const r = await wb.run(snap, false)
+    why.push(r.outcome.kind === 'skipped' ? r.outcome.why : r.outcome.kind)
+    return r
+  }, (r) => r.outcome.kind === 'wrote' ? 'open-file' : 'nowhere', { adopt: (d) => wb.adopt(d), clean: () => {} })
+  edit(s, 20)
+  await cycle()
+  ok(disk.join() === '20' && serialized === 0, `writeDoc wrote the snapshot in one step, no separate serialize — disk ${disk.join()}`)
+  await cycle()
+  ok(why.at(-1) === 'unchanged' && disk.length === 1, 'a cycle with no edit since is skipped as unchanged')
+  edit(s, 21)
+  await cycle()
+  ok(disk.join() === '20,21', `an edit is a new revision and is written — disk ${disk.join()}`)
+  // ⌘S adopts its own snapshot; the next write-back of that same revision skips
+  edit(s, 22)
+  await saveRevision(s, async () => 'saved' as const, landsInFile, { adopt: (d) => wb.adopt(d), clean: () => {} })
+  await cycle()
+  ok(why.at(-1) === 'unchanged' && disk.join() === '20,21', 'after ⌘S adopted revision N, write-back of revision N is skipped')
+  s.touch()
+  await cycle()
+  ok(disk.join() === '20,21,22', 'a touch() that changed only volatile fields still writes — one redundant write is the safe side')
+}
+
+console.log('\nthe revision key is only for queued snapshots')
+{
+  const s = new Store(fresh())
+  let snap: DashDoc | null = null
+  await saveRevision(s, async (d) => { snap = d; return 'saved' as const }, landsInFile, { adopt: () => {}, clean: () => {} })
+  ok(snap !== null && originOf(snap)?.live === s.doc && originOf(snap)?.revision === s.revision,
+    'a queued snapshot records the live document and revision it was copied from')
+  ok(writeKey(snap!).startsWith('rev:'), 'and keys by it')
+  const loose = fresh()
+  ok(writeKey(loose) === contentKey(loose), 'a document that did not come through the queue falls back to contentKey')
+  const other = new Store(fresh())
+  let snap2: DashDoc | null = null
+  await saveRevision(other, async (d) => { snap2 = d; return 'saved' as const }, landsInFile, { adopt: () => {}, clean: () => {} })
+  ok(s.revision === other.revision && writeKey(snap!) !== writeKey(snap2!),
+    'the same revision number on two different live documents is two different keys')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
