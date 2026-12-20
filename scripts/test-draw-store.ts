@@ -613,8 +613,13 @@ H('re-routing is one step');
   ok(have && hold!(s) === false, '…so it is no longer pending (it will not fire mid-save)');
   if (have) after!(s, true, false);
   ok(have && hold!(s) === true, 'a save that did not keep the drawing on screen puts it back');
-  if (have) after!(s, true, true);
+  const kept = have ? after!(s, true, true) : undefined;
   ok(have && hold!(s) === false, 'a save that did drops it: the file holds what the checkpoint would have');
+  ok(kept === true, '…but keeps the version it would have added, the first one being due');
+  s.change(() => { sh(s, 'a').x = 30; });
+  const again = have && hold!(s) ? after!(s, true, true) : undefined;
+  ok(again === false, 'a second save inside five minutes adds no version: the throttle still holds');
+  ok(have && after!(s, false, true) === false, 'and a save with nothing held adds none');
 }
 
 console.log(`\ntest-draw-store: ${checks - failures}/${checks} checks passed${failures ? `, ${failures} FAILED` : ''}`);
