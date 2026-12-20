@@ -1,0 +1,75 @@
+# The four jlbento static sites on Render, as a Render Blueprint.
+#
+# The sites were created before this file. The Blueprint adopts them, so
+# these settings are the ones they already have, plus the one thing Render's
+# API tools cannot set: a response header. Files opened from disk check for
+# updates at https://<site>/releases/<app>/manifest.json (kernel/src/channel.ts),
+# and a browser lets them read it only if the site allows any origin there.
+# The header is scoped to /releases/*, which holds only the signed release.
+#
+# The landing page (jlbento-apps) is not managed here.
+
+services:
+  - type: web
+    runtime: static
+    name: jlbento
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    rootDir: slides
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
+
+  - type: web
+    runtime: static
+    name: jlbento-dash
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    rootDir: dash
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
+
+  - type: web
+    runtime: static
+    name: jlbento-spaces
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    rootDir: spaces
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
+
+  - type: web
+    runtime: static
+    name: jlbento-draw
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    rootDir: draw
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
