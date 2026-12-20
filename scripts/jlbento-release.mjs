@@ -14,9 +14,11 @@
 //      (for slides, also the language packs and their signed index)
 //   4. verifies the manifest against the PUBLIC key in kernel/src/channel.ts,
 //      so a release signed with the wrong key is caught here, not by users
+//   5. for slides, regenerates schema/slides.json and its version-pinned twin
+//      (scripts/build-schema.mjs), which CI requires to match the version
 //
-// Then commit <app>/public/releases/ and push. Render copies public/ into the
-// site as-is, so files downloaded from it can find and verify the update at
+// Then commit <app>/public/releases/ (and, for slides, schema/) and push.
+// Render copies public/ into the site as-is, so files downloaded from it can find and verify the update at
 // https://<site>/releases/<app>/manifest.json (kernel/src/channel.ts).
 //
 // BUMP THE VERSION FIRST. A shipped file is offered an update only when the
@@ -48,7 +50,7 @@ const name = args.find((a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith
 // appId must match each app's configureApp({ appId }): a shell refuses a
 // manifest signed for another app.
 const CHANNEL = {
-  slides: { appId: 'bento-slides', dir: 'slides', shell: 'Bento_Slides.bento.html', label: 'bento/slides', packs: true },
+  slides: { appId: 'bento-slides', dir: 'slides', shell: 'Bento_Slides.bento.html', label: 'bento/slides', packs: true, schema: true },
   dash: { appId: 'bento-dash', dir: 'dash', shell: 'Bento_Dash.bento.html', label: 'bento/dash' },
   spaces: { appId: 'bento-spaces', dir: 'spaces', shell: 'Bento_Spaces.bento.html', label: 'bento/spaces' },
   draw: { appId: 'bento-draw', dir: 'draw', shell: 'Bento_Draw.bento.html', label: 'bento/draw' },
@@ -146,5 +148,19 @@ try {
   rmSync(stage, { recursive: true, force: true })
 }
 if (process.exitCode) process.exit()
+
+// Slides' JSON Schema is stamped with its version, and CI (build-schema.mjs
+// --check, test-slides-schema) fails a version bump that leaves it behind.
+// Regenerated only after the release staged, so a failed run changes nothing.
+if (app.schema) {
+  console.log('• regenerating schema/slides.json for ' + version)
+  try {
+    execFileSync('node', [join(root, 'scripts/build-schema.mjs')], { stdio: 'inherit' })
+  } catch {
+    console.error(`\n✗ the release is staged, but schema/slides.json was not regenerated: run node scripts/build-schema.mjs before committing.`)
+    process.exit(1)
+  }
+}
+const toCommit = `${app.dir}/public/releases/${name}/` + (app.schema ? ' and schema/' : '')
 console.log(`\n✓ ${app.label} ${version} staged in ${app.dir}/public/releases/${name}/`)
-console.log(`  Commit that folder and push; once Render deploys, files ask ${origin}/releases/${name}/manifest.json`)
+console.log(`  Commit ${toCommit} and push; once Render deploys, files ask ${origin}/releases/${name}/manifest.json`)
