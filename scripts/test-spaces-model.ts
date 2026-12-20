@@ -462,8 +462,16 @@ for (const [label, input, err] of [
 
   // the debounce body must stand down while the body is sealed: a password OR
   // the identity seal (isBodySealed; isEncryptionActive is only the password)
-  const guarded = /if \(isBodySealed\(\)\) return[\s\S]{0,600}?checkpointRecovery\(store\.doc/.test(main)
+  const guarded = /const scheduleCheckpoint = \(\): void => \{\s*clearTimeout\(timer\)\s*if \(isBodySealed\(\)\) \{ checkpointDue = false; return \}[\s\S]{0,600}?checkpointRecovery\(store\.doc/.test(main)
   ok(guarded, 'main.ts skips the recovery snapshot while a space is sealed (password or identity seal)')
+  // A save holds the checkpoint the last edit scheduled, and puts it back
+  // unless the save landed and is still the space on screen: otherwise it
+  // fired mid-save and wrote a recovery copy of the very bytes just saved.
+  ok(/const held = holdCheckpoint\(\)\s*const out = await saveRevision\(/.test(main) &&
+    /const inOpenFile = out\.kind === 'written' && \(out\.result === 'saved' \|\| out\.result === 'saved-as'\) && out\.current\s*if \(held && !inOpenFile\) scheduleCheckpoint\(\)/.test(main),
+    '⌘S holds the pending checkpoint and reschedules it unless the save landed in the open file, current')
+  ok(/if \(inOpenFile\) \{[\s\S]{0,600}?void clearRecovery\(out\.doc\.docId\)[\s\S]{0,300}?t\('Saved'\)/.test(main),
+    'a first save (saved-as) clears the recovery copy and says Saved, as an in-place save does')
 
   // and turning encryption ON must remove what was written before it
   ok(/clearVersions\(/.test(about) && /clearRecovery\(/.test(about),
