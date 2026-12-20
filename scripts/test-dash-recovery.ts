@@ -413,8 +413,10 @@ console.log('\nrestoring a whole workbook is reversible, from both surfaces')
   // older one would otherwise be offered on the next open); anything else
   // puts the checkpoint back.
   ok(/const held = holdCheckpoint\(\)\s*const out = await saveRevision\(store, \(snap\) => saveFile\(snap\)/.test(main) &&
-    /const inOpenFile = out\.kind === 'done' && out\.landed === 'open-file' && out\.current\s*if \(inOpenFile\) void clearRecovery\(out\.doc\.docId\)\s*else if \(held\) scheduleCheckpoint\(\)/.test(main),
+    /const inOpenFile = out\.kind === 'done' && out\.landed === 'open-file' && out\.current\s*if \(inOpenFile\) \{\s*void clearRecovery\(out\.doc\.docId\)\s*if \(held && versionDue\(\)\) void addVersion\(out\.doc\)\s*\} else if \(held\) scheduleCheckpoint\(\)/.test(main),
     '⌘S holds the pending checkpoint, clears recovery when it lands current in the open file, and reschedules otherwise')
+  ok(/import \{ addVersion, checkpointRecovery, clearRecovery,/.test(main),
+    '…and dropping it keeps the version it would have added, when the throttle says one is due')
 
   ok(/import \{[^}]*\bofferUndoRestore\b[^}]*\} from '\.\/recovery\.ts'/.test(about),
     'about.ts imports the shared offer rather than growing a second one')

@@ -30,7 +30,7 @@ import {
   currentFileName,
 } from '../../kernel/src/save.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
-import { checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
+import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
 import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
 import { runSql, sqlRows } from './sql.ts'
@@ -2469,13 +2469,18 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     // dropped and the recovery copy cleared (otherwise an older copy from
     // before the save would be offered on the next open). Any other outcome
     // schedules it again; an edit made during the save schedules its own.
+    // Dropping it keeps its version: the checkpoint is the only thing that
+    // adds to the version timeline, so when the throttle says one is due the
+    // saved workbook goes in instead (versionDue refuses a sealed body).
     const held = holdCheckpoint()
     const out = await saveRevision(store, (snap) => saveFile(snap),
       (r) => r === 'saved' || r === 'saved-as' ? 'open-file' : r === 'downloaded' ? 'download' : 'nowhere',
       ack)
     const inOpenFile = out.kind === 'done' && out.landed === 'open-file' && out.current
-    if (inOpenFile) void clearRecovery(out.doc.docId)
-    else if (held) scheduleCheckpoint()
+    if (inOpenFile) {
+      void clearRecovery(out.doc.docId)
+      if (held && versionDue()) void addVersion(out.doc)
+    } else if (held) scheduleCheckpoint()
     if (out.kind === 'failed') {
       const err = out.error
       toast(t('Save failed — {why}').replace('{why}', err instanceof Error ? err.message : String(err)))
