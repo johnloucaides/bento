@@ -405,6 +405,16 @@ console.log('\nrestoring a whole workbook is reversible, from both surfaces')
     readFileSync(new URL(`../dash/src/${rel}`, import.meta.url), 'utf8')
   const about = readSrc('about.ts')
   const recovery = readSrc('recovery.ts')
+  const main = readSrc('main.ts')
+
+  // ⌘S holds the checkpoint the last edit scheduled: left alone it fired
+  // mid-save and wrote a recovery copy of the bytes just saved. A save that
+  // lands in the open file, current, clears the recovery copy instead (an
+  // older one would otherwise be offered on the next open); anything else
+  // puts the checkpoint back.
+  ok(/const held = holdCheckpoint\(\)\s*const out = await saveRevision\(store, \(snap\) => saveFile\(snap\)/.test(main) &&
+    /const inOpenFile = out\.kind === 'done' && out\.landed === 'open-file' && out\.current\s*if \(inOpenFile\) void clearRecovery\(out\.doc\.docId\)\s*else if \(held\) scheduleCheckpoint\(\)/.test(main),
+    '⌘S holds the pending checkpoint, clears recovery when it lands current in the open file, and reschedules otherwise')
 
   ok(/import \{[^}]*\bofferUndoRestore\b[^}]*\} from '\.\/recovery\.ts'/.test(about),
     'about.ts imports the shared offer rather than growing a second one')
