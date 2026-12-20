@@ -95,7 +95,11 @@ Object.defineProperty(globalThis, 'crypto', {
 })
 
 // --- the channel ------------------------------------------------------------
-const CHANNEL = 'https://bento.page/releases/slides'
+// The default channel is jlbento's own (kernel/src/channel.ts). Read off the
+// module, with upstream's as the fallback, so a checkout without it still runs.
+const CHANNEL: string = await import('../kernel/src/channel.ts' as string)
+  .then((m: { releaseChannel?: (app: string) => string }) => m.releaseChannel?.('slides') ?? 'https://bento.page/releases/slides',
+    () => 'https://bento.page/releases/slides')
 const PACK_URL = 'packs/bento-slides-1.0.0-xx.pack.json'
 
 const pack = {
@@ -157,6 +161,9 @@ const listing = (sha256 = packHash, version = '1.0.0') => ({
 const goodIndex = async (sha256 = packHash) => index([listing(sha256)])
 
 // --- 1. the good path -------------------------------------------------------
+console.log('\nthe channel')
+ok(CHANNEL === 'https://jlbento.onrender.com/releases/slides', `packs come from jlbento's slides site, not upstream's (${CHANNEL})`)
+
 console.log('\nsigned index, matching hash')
 servedIndex = await goodIndex()
 servedPack = packBytes

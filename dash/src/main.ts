@@ -23,6 +23,7 @@
 import { csvField } from './csvout.ts'
 import './styles.css'
 import { configureApp, appConfig } from '../../kernel/src/app.ts'
+import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, saveFile,
   parseEnvelope, decryptEnvelope, setEncryptionPassword, isBodySealed,
@@ -179,7 +180,8 @@ const iconBtn = (act: string, icon: string, tip: string): string =>
 configureApp({
   appId: 'bento-dash',
   appName: 'bento/dash',
-  manifestUrl: 'https://bento.page/releases/dash/manifest.json',
+  manifestUrl: releaseManifestUrl('dash'),
+  publicKeyJwk: RELEASE_KEY_JWK,
 })
 
 capturePristine()

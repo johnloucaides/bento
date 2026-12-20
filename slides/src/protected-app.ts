@@ -19,6 +19,7 @@
 // app's catalogs.
 import './styles.css'
 import { configureApp } from '../../kernel/src/app.ts'
+import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { applyDirection } from './i18n'
 import { injectFonts } from './fonts'
 import { Editor } from './editor/editor'
@@ -61,7 +62,8 @@ export async function mountProtected(token: string, chrome: ProtectedChrome) {
     // protected use (Forge owner note on #1965, 2026-12-14)
     appName: 'bento/slides (A0 preview, not protected)',
     // never fetched: update checks are off in protected mode (and blocked)
-    manifestUrl: 'https://bento.page/releases/slides/manifest.json',
+    manifestUrl: releaseManifestUrl('slides'),
+    publicKeyJwk: RELEASE_KEY_JWK,
   })
   applyDirection() // chrome direction follows the viewer; the document never mirrors
 

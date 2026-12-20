@@ -27,8 +27,10 @@ import { netFetch, sharedStorageOrigin } from '../../kernel/src/net.ts'
 // under plain node — scripts/test-packs.ts exercises the real thing.
 import { PACKED } from './i18n/packed.ts'
 import { lsGet } from '../../kernel/src/storage.ts'
+import { releaseChannel } from '../../kernel/src/channel.ts'
 
-const DEFAULT_CHANNEL = 'https://bento.page/releases/slides'
+// jlbento publishes slides' packs beside its own release (kernel/src/channel.ts)
+const DEFAULT_CHANNEL = releaseChannel('slides')
 
 /**
  * Where the release channel publishes the pack index and the packs.

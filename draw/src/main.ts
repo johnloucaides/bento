@@ -13,6 +13,7 @@ import './styles.css'
 import '../../kernel/src/ui/menu.css'
 import '../../kernel/src/ui/dialog.css'
 import { configureApp } from '../../kernel/src/app.ts'
+import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
   capturePristine, readEmbeddedDoc, saveFile, serializeAuto, currentFileName, canWriteInPlace, parseEnvelope,
   decryptEnvelope, setEncryptionPassword, isEncryptionActive, registerPreview, type EncEnvelope,
@@ -42,7 +43,8 @@ import { ImportError, readDrawio, type Imported, type Lost } from './io/drawio.t
 configureApp({
   appId: 'bento-draw',
   appName: 'bento/draw',
-  manifestUrl: 'https://bento.page/releases/draw/manifest.json',
+  manifestUrl: releaseManifestUrl('draw'),
+  publicKeyJwk: RELEASE_KEY_JWK,
 })
 
 // The pristine capture must happen BEFORE any DOM mutation: saves re-serialize

@@ -11,6 +11,7 @@ import './styles.css'
 // specificity, and the tie goes to the later sheet.
 import './designs.css'
 import { configureApp } from '../../kernel/src/app.ts'
+import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, registerPreview,
@@ -53,7 +54,8 @@ import { downloadMarkdown, launchUpdateCheck } from './about'
 configureApp({
   appId: 'bento-spaces',
   appName: 'bento/spaces',
-  manifestUrl: 'https://bento.page/releases/spaces/manifest.json',
+  manifestUrl: releaseManifestUrl('spaces'),
+  publicKeyJwk: RELEASE_KEY_JWK,
 })
 
 // Every save writes a still render of the home page into the shell, for the

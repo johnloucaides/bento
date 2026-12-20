@@ -7,6 +7,7 @@ import './styles.css'
 import { derive, deriveMemory } from './derive'
 import { anim } from './anim'
 import { configureApp } from '../../kernel/src/app.ts'
+import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { deckWindowTitle } from './wintitle'
 import { startTheme } from '../../kernel/src/theme.ts'
 import { allowHostRelay, startNetGuard } from '../../kernel/src/net.ts'
@@ -46,7 +47,8 @@ import { onlineTransport, startSharing, stopSharing, disconnectOnline, joinFromD
 configureApp({
   appId: 'bento-slides',
   appName: 'bento/slides',
-  manifestUrl: 'https://bento.page/releases/slides/manifest.json',
+  manifestUrl: releaseManifestUrl('slides'),
+  publicKeyJwk: RELEASE_KEY_JWK,
 })
 
 // Every save writes a static rendering of page one into the shell, so file
