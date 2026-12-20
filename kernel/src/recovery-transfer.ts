@@ -42,8 +42,13 @@ export async function transferRecoveryChunks(
     if (!begun.ok) return refused(begun.reason)
     tx = begun.tx
     if (begun.size !== plan.sizes.reduce((a, b) => a + b, 0)) return { kind: 'refused' }
-    for (const [index, bytes] of plan.fresh) {
+    const encoder = plan.deferred ? new TextEncoder() : undefined
+    for (const index of (plan.deferred ?? plan.fresh).keys()) {
       if (sealed()) return { kind: 'sealed' }
+      // Encode only the next captured slice, after the cancellation check.
+      // Never materialize a collection of encoded deferred chunks.
+      const bytes = plan.deferred ? encoder!.encode(plan.deferred.get(index)!) : plan.fresh.get(index)!
+      if (bytes.byteLength !== plan.sizes[index]) return { kind: 'refused' }
       const staged = await transport.stage(tx, index, bytes)
       if (!staged.ok) return refused(staged.reason)
     }

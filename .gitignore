@@ -7,6 +7,8 @@ dist/
 dist-single/
 # sealed TEST shells (npm run build:sealtest): never shipped
 dist-sealtest/
+# the protected entry's static directory (npm run build:protected): built, never committed
+dist-protected/
 
 # local test decks — never committed (may contain confidential content)
 testing/

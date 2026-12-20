@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: MIT
+   Copyright (c) 2026 The Bento authors
+   The protected entry's own chrome (protected.html). Imported by
+   protected-boot.ts only; the standalone shell never loads it. */
+
+body.bento-protected {
+  display: flex;
+  flex-direction: column;
+}
+body.bento-protected #app {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
+#bento-protected-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 12px;
+  font: 600 12px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background: #7a1010;
+  color: #fff;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+#bento-protected-banner .bp-unverified { letter-spacing: 0.12em; }
+#bento-protected-banner .bp-mode { opacity: 0.85; }
+#bento-protected-banner .bp-preview { opacity: 0.85; font-size: 0.92em; }
+#bento-protected-banner .bp-status { margin-inline-start: auto; font-weight: 500; }
+#bento-protected-banner .bp-status[data-state='saved'] { color: #c8f7c5; }
+#bento-protected-banner .bp-status[data-state='retry'],
+#bento-protected-banner .bp-status[data-state='conflict'],
+#bento-protected-banner .bp-status[data-state='denied'] { color: #ffd166; font-weight: 700; }
+
+.bp-fatal {
+  margin: 48px auto;
+  max-width: 560px;
+  padding: 20px 24px;
+  border-radius: 8px;
+  background: #fff;
+  color: #7a1010;
+  font: 500 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
+}
+
+/* View only: no inspector or token editing surfaces (their fields edit the
+   document in place); the canvas, the slide list and the show stay. */
+body.bento-protected-view .ed-props,
+body.bento-protected-view .ed-side-tokens,
+body.bento-protected-view .ed-resizer { display: none !important; }
+
+/* A backstop for the browser's own Print command, which no page can cancel:
+   nothing of the document is printed. */
+@media print {
+  body.bento-protected > *,
+  body > .bento-present-overlay { display: none !important; }
+}

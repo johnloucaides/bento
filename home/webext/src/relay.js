@@ -105,20 +105,56 @@ chrome.runtime.sendMessage({ op: 'hello' }).catch(() => {
 const STORE_CHUNK = 3 * 1024 * 1024
 const STORE_MAX = 64 * 1024 * 1024
 const toB64 = (u8) => {
+  // Native typed-array codec avoids the full intermediate binary string.
+  // Keep standard padded base64 and the existing fallback on older browsers.
+  if (typeof u8.toBase64 === 'function') return u8.toBase64()
   let s = ''
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
   return btoa(s)
 }
 const fromB64 = (b64) => {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64)
   const s = atob(b64)
   const u8 = new Uint8Array(s.length)
   for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i)
   return u8
 }
+// Decode into the final owned buffer. Native setFromBase64 may consume
+// only the input that fits, so check both consumed characters and written
+// bytes. The fallback preserves the existing decoder on older browsers.
+function decodeInto(out, at, data) {
+  if (typeof data !== 'string' || data.length > Math.ceil(STORE_CHUNK / 3) * 4)
+    throw Error('invalid recovery chunk')
+  const target = out.subarray(at, Math.min(out.length, at + STORE_CHUNK))
+  if (typeof target.setFromBase64 === 'function') {
+    const { read, written } = target.setFromBase64(data)
+    if (read !== data.length || !Number.isInteger(written) || written < 0 || written > target.length)
+      throw Error('invalid recovery chunk length')
+    return written
+  }
+  const part = fromB64(data)
+  if (part.length > target.length) throw Error('invalid recovery chunk length')
+  target.set(part)
+  return part.length
+}
 const ask = (op, payload) => chrome.runtime.sendMessage({ op, payload })
 
 async function storeRequest(op, payload) {
   if (op === 'store.recovery.status') return ask(op, {})
+  if (op === 'store.recovery.readPart') {
+    // Do not accept a page-selected partition, key name or extra fields.
+    if (!payload || Object.keys(payload).some(k => k !== 'generation' && k !== 'i'))
+      return { ok: false, reason: 'bad request' }
+    const r = await ask(op, { generation: payload.generation, i: payload.i })
+    if (!r?.ok) return r
+    if (r.generation !== payload.generation || r.i !== payload.i ||
+        !Number.isInteger(r.size) || r.size < 0 || r.size > STORE_CHUNK ||
+        typeof r.data !== 'string' || r.data.length !== Math.ceil(r.size / 3) * 4)
+      return { ok: false, reason: 'invalid response' }
+    const bytes = new Uint8Array(r.size)
+    if (decodeInto(bytes, 0, r.data) !== r.size) return { ok: false, reason: 'invalid response' }
+    return { ok: true, generation: r.generation, i: r.i, bytes }
+  }
   if (op === 'store.recovery.seal') return ask(op, { sealed: payload?.sealed })
   if (op === 'store.recovery.begin') return ask(op, { expected: payload?.expected, parts: payload?.parts })
   if (op === 'store.recovery.stage') {
@@ -151,14 +187,26 @@ async function storeRequest(op, payload) {
       const out = new Uint8Array(m.size)
       let at = 0
       let gone = false
-      for (let i = 0; i < m.n; i++) {
-        const c = await ask('store.chunk', { name: payload.name, tx: m.tx, i })
+      for (let i = 0; i < m.n;) {
+        // Only the worker's head response can opt this read into batching.
+        // Never request more than two chunks or batch member key reads.
+        const paired = payload.name === 'recovery' && m.batch === 2 && i + 2 <= m.n
+        const c = await ask('store.chunk', { name: payload.name, tx: m.tx, i, ...(paired ? { count: 2 } : {}) })
         if (!c?.ok) { if (c?.reason === 'gone') { gone = true; break } return c }
-        const part = fromB64(c.data)
-        out.set(part, at)
-        at += part.length
+        if (paired) {
+          if (!Array.isArray(c.chunks) || c.chunks.length !== 2)
+            return { ok: false, reason: 'invalid recovery batch' }
+          for (const data of c.chunks) at += decodeInto(out, at, data)
+          i += 2
+        } else {
+          at += decodeInto(out, at, c.data)
+          i++
+        }
       }
-      if (!gone) return { ok: true, bytes: out }
+      if (!gone) {
+        if (at !== out.length) return { ok: false, reason: 'invalid recovery length' }
+        return { ok: true, bytes: out }
+      }
     }
     return { ok: false, reason: 'changed while reading' }
   }
@@ -177,7 +225,13 @@ window.addEventListener('message', async (ev) => {
   if (typeof d.op === 'string' && d.op.startsWith('store.')) {
     let result
     try { result = await storeRequest(d.op, d.payload) } catch (e) { result = { ok: false, reason: String(e?.message || e) } }
-    window.postMessage({ [CH]: true, dir: 'res', id: d.id, result }, '*')
+    const response = { [CH]: true, dir: 'res', id: d.id, result }
+    // The successful get owns a fresh, complete byte buffer. Transfer
+    // ownership to the page rather than structured-cloning the entire
+    // restored document; nothing in the relay uses it after posting.
+    if ((d.op === 'store.get' || d.op === 'store.recovery.readPart') && result?.ok && result.bytes instanceof Uint8Array) {
+      window.postMessage(response, '*', [result.bytes.buffer])
+    } else window.postMessage(response, '*')
     return
   }
 

@@ -1338,6 +1338,8 @@ export const strings: Catalog = {
   "Save without password": "שמירה ללא סיסמה",
   "Save with password…": "שמירה עם סיסמה…",
   "Print or save as PDF…": "הדפסה או שמירה כ־PDF…",
+  "Print with click steps…": "הדפסה עם שלבי לחיצה…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "כל שקופית בעמוד משלה, ועוד עמוד לכל שלב לחיצה — תיבת ההדפסה של הדפדפן שומרת PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "כל שקופית בעמוד משלה — חלון ההדפסה של הדפדפן שומר PDF.",
   "Document properties…": "מאפייני המסמך…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "כותרת, מחבר, חברה, נושא, אירוע ומילות מפתח — {{author}} ושאר השדות מתמלאים מכאן.",
@@ -1382,4 +1384,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "לכל המצגת. מוצג בסרגל העליון של העורך במקום bento/slides. השאירו ריק כדי להציג רק את הלוגו.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "לכל המצגת. תמונה שמוצגת בסרגל העליון של העורך במקום הסמל של bento/slides. היא נשמרת בקובץ.",
   "Optional. Used instead of Logo when the editor is dark.": "אופציונלי. משמש במקום הלוגו כשהעורך כהה.",
+  "Kept because someone else changed it": "נשמר כי מישהו אחר שינה אותו",
 }

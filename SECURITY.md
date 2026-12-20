@@ -5,6 +5,30 @@ self-contained, and secret collaboration keys are generated and held
 client-side. This document explains how to report a vulnerability and summarizes
 the security posture so reports can be precise.
 
+## jlbento (this fork)
+
+This repository is jlbento
+([johnloucaides/bento](https://github.com/johnloucaides/bento)), a fork of
+upstream bento modified by John Loucaides (see [NOTICE.md](NOTICE.md)).
+
+- **Code jlbento changed** (the recovery, autosave, save body-part and
+  version-history code in `kernel/src/`, bento/slides undo, store and save
+  code in `slides/src/`, and `home/webext/src/`; the full list is in
+  NOTICE.md): do not post vulnerability details publicly. Open an issue on
+  [johnloucaides/bento](https://github.com/johnloucaides/bento/issues) that
+  says only that you have a security report and asks John Loucaides for a
+  private contact; the details are exchanged privately after that. GitHub's
+  private vulnerability reporting is not yet enabled on johnloucaides/bento;
+  once it is, its form
+  (`https://github.com/johnloucaides/bento/security/advisories/new`) becomes
+  the preferred route and this section will say so.
+- **Code jlbento did not change:** report to upstream as described below.
+- jlbento has no signed release channel. Fixes to jlbento reach users only
+  when they rebuild from this repository; the in-app update channel described
+  below is upstream's.
+
+The rest of this policy is upstream bento's.
+
 ## Reporting a vulnerability
 
 **Please do not open a public GitHub issue for security vulnerabilities.**

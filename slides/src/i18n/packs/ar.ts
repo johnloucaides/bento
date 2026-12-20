@@ -1345,6 +1345,8 @@ export const strings: Catalog = {
   "Save without password": "حفظ دون كلمة مرور",
   "Save with password…": "حفظ بكلمة مرور…",
   "Print or save as PDF…": "طباعة أو حفظ بصيغة PDF…",
+  "Print with click steps…": "طباعة بخطوات النقر…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "كل شريحة في صفحتها، بالإضافة إلى صفحة لكل خطوة نقر — يحفظ مربع حوار الطباعة في المتصفح ملف PDF.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "كل شريحة في صفحة مستقلة — يحفظ مربع الطباعة في المتصفح ملف PDF.",
   "Document properties…": "خصائص المستند…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "العنوان والمؤلف والشركة والموضوع والحدث والكلمات المفتاحية — تُملأ {{author}} وأمثالها من هنا.",
@@ -1389,4 +1391,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "على مستوى العرض كله. يظهر في الشريط العلوي للمحرر بدلًا من bento/slides. اتركه فارغًا لإظهار الشعار وحده.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "على مستوى العرض كله. صورة تظهر في الشريط العلوي للمحرر بدلًا من شعار bento/slides. تُحفظ في الملف.",
   "Optional. Used instead of Logo when the editor is dark.": "اختياري. يُستخدم بدلًا من الشعار عندما يكون المحرر داكنًا.",
+  "Kept because someone else changed it": "تم الإبقاء عليه لأن شخصًا آخر غيّره",
 }

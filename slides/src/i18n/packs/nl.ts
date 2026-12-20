@@ -1333,6 +1333,8 @@ export const strings: Catalog = {
   "Save without password": "Opslaan zonder wachtwoord",
   "Save with password…": "Opslaan met wachtwoord…",
   "Print or save as PDF…": "Afdrukken of opslaan als pdf…",
+  "Print with click steps…": "Afdrukken met klikstappen…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "Elke dia op een eigen pagina, plus één pagina per klikstap — het afdrukvenster van de browser slaat een PDF op.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "Elke dia op een eigen pagina — het afdrukvenster van de browser bewaart een pdf.",
   "Document properties…": "Documenteigenschappen…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "Titel, auteur, bedrijf, onderwerp, evenement en trefwoorden — {{author}} en de rest worden hier ingevuld.",
@@ -1377,4 +1379,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "Voor de hele presentatie. Staat in de bovenbalk van de editor in plaats van bento/slides. Laat leeg om alleen het logo te tonen.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "Voor de hele presentatie. Een afbeelding in de bovenbalk van de editor in plaats van het bento/slides-teken. Wordt in het bestand bewaard.",
   "Optional. Used instead of Logo when the editor is dark.": "Optioneel. Gebruikt in plaats van Logo als de editor donker is.",
+  "Kept because someone else changed it": "Behouden omdat iemand anders het heeft gewijzigd",
 }

@@ -302,9 +302,58 @@ export async function claim(sender, deps) {
 }
 
 /** Write the sender's own file. Re-resolves, so no state is carried. */
+const coordinatedBy = new WeakMap()
+const coordinated = deps => deps?.experimentalRecovery === true && deps?.experimentalHostWriteCoordination === true
+
+// Worker-local per-path serialization; no page-controlled lock identity.
+// Rejection releases the queue, and unrelated paths can proceed independently.
+async function withRecoveryPath(path, deps, fn) {
+  if (!coordinated(deps) || !path) return fn()
+  if (!coordinatedBy.has(deps)) coordinatedBy.set(deps, new Map())
+  const paths = coordinatedBy.get(deps)
+  const previous = paths.get(path) ?? Promise.resolve()
+  const run = previous.then(fn)
+  const tail = run.then(() => {}, () => {})
+  paths.set(path, tail)
+  try { return await run }
+  finally { if (paths.get(path) === tail) paths.delete(path) }
+}
+
 export async function write(sender, text, deps = {}) {
+  const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  return withRecoveryPath(path, deps.recoveryStore, async () => {
+    const result = await writeResolved(sender, text, deps)
+    // Keep the saved-file hash update ordered with the file write, rather
+    // than letting an earlier asynchronous hash overwrite a later one.
+    if (result.ok && coordinated(deps.recoveryStore))
+      await noteSaved(sender, text, deps.recoveryStore)
+    return result
+  })
+}
+
+async function writeResolved(sender, text, deps) {
   const r = await resolveAny(sender, deps)
   if (!r.ok) return { ok: false, reason: r.reason }
+  // The experimental recovery gate is owned by the worker, not the page.
+  // Complete the purge transaction before any encrypted bytes are written.
+  // A subsequent disk failure never removes this conservative seal.
+  if (deps.recoveryStore?.experimentalRecovery === true) {
+    try {
+      const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+      // The existing disk file may have been encrypted outside this worker.
+      // Observe the resolved sender path inside the same coordination queue,
+      // before preparing a replacement or opening its writer.
+      if (coordinated(deps.recoveryStore) && deps.recoveryStore.experimentalFileObservation === true) {
+        const observation = await recoveryObservation('store.recovery.status', path, {}, deps.recoveryStore)
+        if (!observation.ok) return observation
+      }
+      const prepared = await docstore.prepareRecoverySeal(path, text, deps.recoveryStore)
+      if (prepared?.reason === 'sealed') return { ok: false, reason: 'sealed document requires trusted unseal authorization' }
+      if (!prepared?.ok) return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
+    } catch {
+      return { ok: false, reason: 'recovery seal could not be established', recoverySeal: 'failed' }
+    }
+  }
   try {
     if (r.via === 'downloads') {
       const bytes = await (deps.writeViaDownloads ?? writeViaDownloads)(r.rel, text, deps.filegrant)
@@ -353,6 +402,9 @@ export function docstoreDeps() {
         const r = await fetch(`file://${path.split('/').map(encodeURIComponent).join('/')}`)
         return r.ok ? docstore.blockHash(await r.text(), storeDeps) : null
       },
+      // Independent observation of the browser-stamped local file, not
+      // of the editor's potentially stale in-memory document.
+      readRecoveryFile: path => fetch(`file://${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' }),
       // "gone" only as a grant whose location is proven sees it
       gone: async (path) => {
         const at = await knownPrefixes()
@@ -370,15 +422,18 @@ export function docstoreDeps() {
  * answered, so the page never reads an empty partition that is about to fill.
  */
 const carriedBy = new WeakMap() // deps → Map(path → Promise): one store, one decision per path
+const settledCarries = new WeakSet() // track completion, including refused carry
 export function ensureCarried(path, deps = docstoreDeps()) {
   if (!path) return Promise.resolve(null)
   if (!carriedBy.has(deps)) carriedBy.set(deps, new Map())
   const carried = carriedBy.get(deps)
   if (!carried.has(path)) {
-    carried.set(path, docstore.carry(path, deps).then((r) => {
+    const pending = docstore.carry(path, deps).then((r) => {
       if (r?.carried) console.info('[bento/home] recovery followed a moved document from', r.carried, 'to', path)
       return r
-    }, () => null))
+    }, () => null)
+    carried.set(path, pending)
+    void pending.then(() => settledCarries.add(pending))
   }
   return carried.get(path)
 }
@@ -393,17 +448,63 @@ const RECOVERY_OPS = Object.freeze({
   'store.recovery.commit': docstore.commitRecovery,
   'store.recovery.abort': docstore.abortRecovery,
   'store.recovery.seal': docstore.sealRecovery,
+  'store.recovery.readPart': docstore.readRecoveryPart,
 })
 
+// Separate experimental gate; do not turn it on by advertising delta
+// transport alone. Probe at logical recovery boundaries, not each chunk.
+// An inconclusive file is refused, not treated as proof of plaintext.
+async function recoveryObservation(op, path, payload, deps) {
+  if (deps.experimentalRecovery !== true || deps.experimentalFileObservation !== true)
+    return { ok: true }
+  const boundary = ['store.recovery.status', 'store.recovery.begin', 'store.recovery.commit', 'store.recovery.readPart'].includes(op) ||
+    (payload?.name === 'recovery' && (['store.get', 'store.set', 'store.commit'].includes(op) ||
+      (op === 'store.put' && payload.i === 0)))
+  if (!boundary) return { ok: true }
+  try {
+    const observed = await docstore.observeRecoveryFile(path, await deps.readRecoveryFile(path), deps)
+    if (!observed.ok) return { ok: false, reason: 'recovery observation failed' }
+    if (observed.observed === 'unknown') return { ok: false, reason: 'recovery file state unknown' }
+    return observed
+  } catch {
+    return { ok: false, reason: 'recovery observation failed' }
+  }
+}
+
+// A first carry may wait on file hashing, old grants and an IDB move.
+// Never dispatch using plaintext evidence obtained before that wait.
+// A completed carry requires no additional read on ordinary boundaries.
+function carryAlreadySettled(path, deps) {
+  return settledCarries.has(carriedBy.get(deps)?.get(path))
+}
+
+async function observationAfterCarry(observation, op, path, payload, deps, wasSettled) {
+  if (!observation.ok || observation.observed === 'encrypted') return observation
+  await ensureCarried(path, deps)
+  if (observation.observed === 'plain' && !wasSettled)
+    return recoveryObservation(op, path, payload, deps)
+  return observation
+}
+
 export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
+  const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  return withRecoveryPath(path, deps, () => storeOpResolved(op, sender, payload, deps))
+}
+
+async function storeOpResolved(op, sender, payload, deps) {
   if (Object.hasOwn(RECOVERY_OPS, op)) {
     if (deps.experimentalRecovery !== true) return { ok: false, reason: 'unsupported' }
+    if (op === 'store.recovery.readPart' && (deps.experimentalStreamRead !== true ||
+        deps.experimentalFileObservation !== true || deps.experimentalHostWriteCoordination !== true || !deps.db.atomic))
+      return { ok: false, reason: 'unsupported' }
     const path = sender?.frameId === 0 ? pathFromSender(sender) : null
     if (!path) return { ok: false, reason: 'not a document' }
     // No page-controlled name or path. Only the existing recovery partition.
     if (payload?.name !== undefined || payload?.path !== undefined)
       return { ok: false, reason: 'bad request' }
-    await ensureCarried(path, deps)
+    const wasSettled = carryAlreadySettled(path, deps)
+    const observation = await observationAfterCarry(await recoveryObservation(op, path, payload, deps), op, path, payload, deps, wasSettled)
+    if (!observation.ok) return observation
     return RECOVERY_OPS[op](path, payload ?? {}, deps)
   }
   const fn = STORE_OPS[op]
@@ -411,14 +512,29 @@ export async function storeOp(op, sender, payload, deps = docstoreDeps()) {
   // Top frame only, here too: the content scripts never run in a sub-frame,
   // but a partition is too valuable to rest on that alone.
   const path = sender?.frameId === 0 ? pathFromSender(sender) : null
+  if (path) {
+    const wasSettled = carryAlreadySettled(path, deps)
+    const observation = await recoveryObservation(op, path, payload, deps)
+    if (!observation.ok) return observation
+    if (observation.observed === 'encrypted') return fn(path, payload ?? {}, deps)
+    if (observation.observed === 'plain') {
+      const fresh = await observationAfterCarry(observation, op, path, payload, deps, wasSettled)
+      if (!fresh.ok) return fresh
+      return fn(path, payload ?? {}, deps)
+    }
+  }
   if (path) await ensureCarried(path, deps)
   return fn(path, payload ?? {}, deps)
 }
 
 /** After the extension wrote the sender's file: which document it now holds (store.js recordSaved). */
-function noteSaved(sender, text) {
+function noteSaved(sender, text, explicitDeps) {
+  const deps = explicitDeps ?? docstoreDeps()
+  // Coordinated writes record the hash inside their lock; do not repeat
+  // the old fire-and-forget update after releasing it.
+  if (!explicitDeps && coordinated(deps)) return
   const path = sender?.frameId === 0 ? pathFromSender(sender) : null
-  if (path) void docstore.recordSaved(path, text, docstoreDeps()).catch(() => {})
+  if (path) return docstore.recordSaved(path, text, deps).catch(() => {})
 }
 
 // ---------------------------------------------------------------- assistant
@@ -681,7 +797,7 @@ async function serveWrite(sender, payload) {
   if (typeof path !== 'string' || !path.startsWith('/') || !path.endsWith('.bento.html') || path.includes('\u0000')) return { ok: false, reason: 'bad path' }
   const as = { url: 'file://' + path.split('/').map(encodeURIComponent).join('/'), frameId: 0 }
   const text = typeof payload?.text === 'string' ? payload.text : ''
-  const r = await write(as, text)
+  const r = await write(as, text, { recoveryStore: docstoreDeps() })
   if (r?.ok) noteSaved(as, text)
   return r
 }
@@ -794,8 +910,28 @@ const SAVEAS_WAIT_MS = 170000
 /** The sender's own path — top frame only, like every store and save op. */
 const topPath = (sender) => (sender?.frameId === 0 ? pathFromSender(sender) : null)
 
+// Legacy save-as approves a destination, not a plaintext transition.
+// Keep that interface closed for sealed or inconclusive sources when all
+// experimental gates are active; a trusted export is a separate workflow.
+export async function authorizeSaveasSource(path, recoveryStore) {
+  if (!coordinated(recoveryStore) || recoveryStore.experimentalFileObservation !== true) return { ok: true }
+  if (!path) return { ok: false, reason: 'not a document' }
+  try {
+    const observation = await recoveryObservation('store.recovery.status', path, {}, recoveryStore)
+    if (!observation.ok) return observation
+    const status = await docstore.recoveryStatus(path, {}, recoveryStore)
+    if (!status.ok) return { ok: false, reason: status.reason === 'sealed' ? 'sealed document requires trusted export authorization' : 'source authorization refused' }
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: 'source authorization refused' }
+  }
+}
+
 export function saveasDeps(sender, deps = {}) {
+  const recoveryStore = deps.recoveryStore ?? docstoreDeps()
   return {
+    authorizeSource: path => authorizeSaveasSource(path, recoveryStore),
+    withSource: (path, fn) => withRecoveryPath(path, recoveryStore, fn),
     db: deps.db ?? saveas.idb(),
     now: deps.now ?? (() => Date.now()),
     token: deps.token ?? (() => crypto.randomUUID()),
@@ -859,7 +995,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       : msg?.op === 'filegrant.answered' ? Promise.resolve(offerAnswered(sender, msg))
       : msg?.op === 'save.status' ? saveStatus(sender, msg.url)
       : msg?.op === 'save.rebadge' ? (async () => { const tabs = await chrome.tabs.query({ url: 'file:///*.bento.html' }).catch(() => []); for (const tb of tabs) await badgeTab(tb.id, { url: tb.url, frameId: 0, tab: tb }); return { ok: true } })()
-      : msg?.op === 'write' ? write(sender, msg.payload?.text ?? '').then((r) => { if (r?.ok) noteSaved(sender, msg.payload?.text ?? ''); return r })
+      : msg?.op === 'write' ? write(sender, msg.payload?.text ?? '', { recoveryStore: docstoreDeps() }).then((r) => { if (r?.ok) noteSaved(sender, msg.payload?.text ?? ''); return r })
       : msg?.op === 'serve.write' ? serveWrite(sender, msg.payload)
       : msg?.op === 'backup' ? backup(sender, msg.payload?.text ?? '', msg.payload?.name)
       : msg?.op === 'assistant.consent' ? recordConsent(sender, msg)

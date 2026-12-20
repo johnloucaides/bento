@@ -1,6 +1,12 @@
 # Bento — self-contained office documents
 
 One HTML file = the document + viewer + editor. See `README.md` for the vision.
+
+**This checkout is jlbento**: johnloucaides/bento, John Loucaides' fork of
+nyblnet/bento (see `NOTICE.md`). PR and issue numbers in jlbento docs refer
+to johnloucaides/bento. The update channel, release signing key and relay
+belong to upstream: do not cut or sign releases here.
+
 `slides/` is the first app (PowerPoint replacement); **Bento Spaces**
 (Notion/notes-like) and **Bento Dash** (data/spreadsheet) are starting —
 names provisional.

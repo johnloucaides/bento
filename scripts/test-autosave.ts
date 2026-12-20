@@ -40,6 +40,10 @@ import { setEncryptionPassword } from '../kernel/src/save.ts'
 import { recoveryDelta, materializeRecovery } from '../kernel/src/autosave-delta.ts'
 import { createRecoveryJournalStores, readRecoveryJournal, commitRecoveryJournal, purgeRecoveryJournal } from '../kernel/src/autosave-journal.ts'
 import { putRecovery, getRecovery, addVersion, listVersions, recoveryLooksOlder, checkpointRecovery, clearRecovery, clearVersions } from '../kernel/src/autosave.ts'
+import * as autosave from '../kernel/src/autosave.ts'
+// Red-on-base runs the new rig over the old implementation.
+const listVersionSummaries: (docId: string) => Promise<{ id: number; at: number }[]> = Reflect.get(autosave, 'listVersionSummaries') ?? listVersions
+const readVersion: (docId: string, id: number) => Promise<import('../kernel/src/autosave.ts').Snapshot | null> = Reflect.get(autosave, 'readVersion') ?? (async (docId, id) => (await listVersions(docId)).find(v => v.id === id) ?? null)
 
 const APP = process.env.BENTO_TEST_APP || 'bento-slides'
 const EXPECTED_DB = `${APP}-autosave`
@@ -121,6 +125,55 @@ if (process.argv.includes('--populated-migration')) {
   const child = spawnSync(process.execPath, [...process.execArgv, process.argv[1], '--populated-migration'],
     { env: process.env, stdio: 'inherit' })
   ok(child.status === 0 && !child.error, 'fresh populated-page migration regression passes')
+}
+
+// A separate page for each failure mode: the kernel caches an open result.
+if (process.argv.includes('--missing-idb-capture') || process.argv.includes('--failed-idb-capture')) {
+  const missing = process.argv.includes('--missing-idb-capture')
+  configureApp({ appId: APP, appName: APP, manifestUrl: 'https://example.invalid/m.json' })
+  resetDocStoreForTest(null)
+  const idbDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')!
+  const originalOpen = IDBFactory.prototype.open
+  if (missing) Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: undefined })
+  else {
+    IDBFactory.prototype.open = function() { throw Error('simulated storage denial') }
+    ok(await getRecovery('capture-unavailable') === null, 'database open failure is observed before capture')
+  }
+  const doc = { docId: 'capture-unavailable', title: 'large deck', assets: { image: 'A'.repeat(4_000_000) } }
+  const original = JSON.stringify
+  let captures = 0
+  JSON.stringify = ((value: unknown, ...args: unknown[]) => {
+    if (value && typeof value === 'object' && (value as any).docId === doc.docId && (value as any).assets) captures++
+    return Reflect.apply(original, JSON, [value, ...args])
+  }) as typeof JSON.stringify
+  try {
+    ok(!await putRecovery(doc), 'unavailable standalone recovery is not acknowledged')
+    ok(!await checkpointRecovery(doc, true), 'unavailable paired checkpoint is not acknowledged')
+    await addVersion(doc)
+    ok(captures === 0, 'unavailable local storage does not serialize any full document')
+    let held: Uint8Array | null = null
+    resetDocStoreForTest({
+      async set(_name, bytes) { held = bytes; return 'stored' },
+      async get() { return held },
+      async list() { return held ? ['recovery'] : [] },
+      async delete() { held = null; return true },
+    })
+    ok(await checkpointRecovery(doc, true), 'host recovery still succeeds despite local storage failure')
+    const hosted = await getRecovery(doc.docId)
+    ok(!!hosted && JSON.parse(hosted.json).assets.image === doc.assets.image, 'host recovery preserves exact content')
+    ok(captures === 1, 'host recovery captures once; only local-only captures are skipped')
+  } finally {
+    JSON.stringify = original
+    resetDocStoreForTest(null)
+    IDBFactory.prototype.open = originalOpen
+    if (missing) Object.defineProperty(globalThis, 'indexedDB', idbDescriptor)
+  }
+  process.exit(failures ? 1 : 0)
+}
+for (const mode of ['--missing-idb-capture', '--failed-idb-capture']) {
+  const child = spawnSync(process.execPath, [...process.execArgv, process.argv[1], mode],
+    { env: process.env, stdio: 'inherit' })
+  ok(child.status === 0 && !child.error, 'fresh page unavailable capture regression: ' + mode)
 }
 
 // ---- seed the shared legacy database, as a pre-upgrade user would have it ---
@@ -1033,6 +1086,442 @@ console.log('\nversion retention and key-only purge')
   } finally {
     p.count = originalCount; p.openCursor = originalCursor; p.openKeyCursor = originalKeyCursor
     db.close(); legacy.close()
+  }
+}
+
+console.log('\nmetadata-only timeline and selected restore')
+{
+  const docId = 'lazy-version-history'
+  const other = 'lazy-version-other'
+  const body = 'A'.repeat(1_000_000)
+  for (let i = 0; i < 20; i++) await addVersion({ docId, title: 'v' + i, assets: { image: body } } as any)
+  await addVersion({ docId: other, title: 'unrelated' })
+  const old = await listVersions(docId)
+  const rows = await listVersionSummaries(docId)
+  ok(rows.length === 20 && rows.every((v, i) => v.id === old[i].id && v.at === old[i].at),
+    'summary preserves exact ordering and keys of legacy timeline')
+  ok(rows.every(v => !Object.hasOwn(v, 'json')) && JSON.stringify(rows).length < 2000,
+    'twenty-version timeline retains descriptors only, not twenty document bodies')
+  const selected = rows[7]
+  const read = await readVersion(docId, selected.id)
+  ok(!!read && read.json === old[7].json, 'selected read returns exact legacy body')
+  ok(await readVersion(other, selected.id) === null, 'selected read refuses other-document key')
+  ok(await readVersion(docId, Number.MAX_SAFE_INTEGER) === null, 'missing version is not substituted')
+  await clearVersions(docId)
+  ok(await readVersion(docId, selected.id) === null, 'pruned version cannot be restored from stale row')
+  const unrelated = (await listVersionSummaries(other))[0]
+  setEncryptionPassword('lazy-version-seal')
+  try {
+    ok((await listVersionSummaries(other)).length === 0, 'sealed timeline returns no descriptors')
+    ok(await readVersion(other, unrelated.id) === null, 'sealed selected read returns no body')
+  } finally { setEncryptionPassword(null) }
+}
+
+console.log('\natomic version insertion and retention')
+{
+  const docId = 'atomic-version-fixture'
+  const other = 'atomic-version-other'
+  const db = await open(EXPECTED_DB, 1)
+  const now = Date.now()
+  const seed = async () => {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction('versions', 'readwrite')
+      const s = t.objectStore('versions')
+      for (let i = 0; i < 20; i++) s.add({
+        docId, at: now - 100000 + i, title: 'old-' + i, json: '{}',
+      })
+      s.add({ docId: other, at: now, title: 'other', json: '{}' })
+      t.oncomplete = () => resolve()
+      t.onabort = () => reject(t.error)
+    })
+  }
+  await seed()
+  const before = await listVersions(docId)
+  const p = IDBDatabase.prototype
+  const originalTx = p.transaction
+  let writes = 0
+  p.transaction = function(...args) {
+    const [names, mode] = args
+    if (mode === 'readwrite' && (names === 'versions' || Array.isArray(names) && names.includes('versions'))) writes++
+    return originalTx.apply(this, args)
+  }
+  const os = IDBObjectStore.prototype
+  const originalDelete = os.delete
+  let evictionReached = false
+  os.delete = function(key) {
+    const req = originalDelete.call(this, key)
+    if (this.name === 'versions') {
+      evictionReached = true
+      req.addEventListener('success', () => this.transaction.abort(), { once: true })
+    }
+    return req
+  }
+  try {
+    await addVersion({ docId, title: 'interrupted' })
+    ok(evictionReached, 'abort injection reaches eviction after insertion')
+    ok(writes === 1, 'version insertion and eviction use one readwrite transaction')
+    const after = await listVersions(docId)
+    ok(JSON.stringify(after) === JSON.stringify(before), 'eviction abort rolls back new version and preserves every old version')
+  } finally {
+    os.delete = originalDelete
+    p.transaction = originalTx
+  }
+  // Independently reset the fixture so a regression does not contaminate
+  // the successful/concurrent checks on the old base.
+  await clearVersions(docId)
+  await clearVersions(other)
+  await seed()
+  await Promise.all([
+    addVersion({ docId, title: 'new-a' }),
+    addVersion({ docId, title: 'new-b' }),
+  ])
+  const kept = await listVersions(docId)
+  ok(kept.length === 20 && kept.some(v => v.title === 'new-a') && kept.some(v => v.title === 'new-b') &&
+    !kept.some(v => v.title === 'old-0' || v.title === 'old-1'),
+    'concurrent inserts keep the newest twenty')
+  ok((await listVersions(other)).length === 1, 'atomic eviction preserves other documents')
+  db.close()
+}
+
+console.log('\nnegotiated recovery read authority and observed seal cleanup')
+{
+  const id = 'observed-seal-origin-fixture', other = 'observed-seal-origin-other'
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  const row = (docId: string) => ({ docId, title: 'origin fixture', at: Date.now(), json: '{}' })
+  const seed = (db: IDBDatabase) => new Promise<void>((resolve, reject) => {
+    const t = db.transaction(['recovery', 'versions'], 'readwrite')
+    for (const docId of [id, other]) {
+      t.objectStore('recovery').put(row(docId))
+      t.objectStore('versions').add(row(docId))
+    }
+    t.oncomplete = () => resolve()
+    t.onabort = () => reject(t.error)
+  })
+  await seed(current); await seed(legacy)
+  let mode = 'absent', hostReads = 0, bodyReads = 0, keyScans = 0
+  const transport: RecoveryTransport = {
+    status: async () => mode === 'sealed' ? { ok: false, reason: 'sealed' } :
+      mode === 'unknown' ? { ok: false, reason: 'recovery file state unknown' } :
+      mode === 'timeout' ? { ok: false, reason: 'timeout' } :
+      { ok: true, generation: null, sizes: null },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class OriginHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+    async get() {
+      hostReads++
+      if (mode === 'error') throw Error('unanswered')
+      if (mode === 'mismatch') return new TextEncoder().encode(JSON.stringify(row(other)))
+      return null
+    }
+  }
+  const host = new OriginHost(), globals = globalThis as any, previous = globals.__bentoHost
+  resetDocStoreForTest(host)
+  globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+  const os = IDBObjectStore.prototype, idx = IDBIndex.prototype
+  const originalGet = os.get, originalAll = os.getAll, originalCursor = idx.openCursor, originalKey = idx.openKeyCursor
+  os.get = function(...args) { if (this.name === 'recovery') bodyReads++; return originalGet.apply(this, args) }
+  os.getAll = function(...args) { if (['recovery', 'versions'].includes(this.name)) bodyReads++; return originalAll.apply(this, args) }
+  idx.openCursor = function(...args) { if (this.name === 'docId') bodyReads++; return originalCursor.apply(this, args) }
+  idx.openKeyCursor = function(...args) { if (this.name === 'docId') keyScans++; return originalKey.apply(this, args) }
+  try {
+    for (const state of ['absent', 'mismatch', 'error', 'unknown', 'timeout']) {
+      mode = state
+      ok(await getRecovery(id) === null, 'negotiated host ' + state + ' never falls back to origin recovery')
+    }
+    ok(hostReads === 3 && bodyReads === 0 && keyScans === 0,
+      'unknown or absent host state does not read or purge local snapshots')
+    mode = 'sealed'
+    ok(await getRecovery(id) === null && hostReads === 3 && bodyReads === 0 && keyScans === 2,
+      'confirmed host seal refuses recovery and purges both origin databases by keys')
+    await seed(current); await seed(legacy)
+    const before = keyScans
+    ok(!(await putRecovery({ docId: id, title: 'stale' })) && keyScans === before + 2 && bodyReads === 0,
+      'sealed checkpoint status purges both origin databases without capturing or loading snapshot bodies')
+  } finally {
+    os.get = originalGet; os.getAll = originalAll
+    idx.openCursor = originalCursor; idx.openKeyCursor = originalKey
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+  }
+  for (const [name, db] of [['current', current], ['legacy', legacy]] as const) {
+    const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+    ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+      recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+      name + ' seal purge removes only the observed document recovery and versions')
+    db.close()
+  }
+}
+
+console.log('\nnegotiated version-history authorization')
+{
+  const id = 'version-authority-fixture', other = 'version-authority-other'
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  const seed = (db: IDBDatabase) => new Promise<number>((resolve, reject) => {
+    const t = db.transaction(['recovery', 'versions'], 'readwrite')
+    let key = 0
+    for (const docId of [id, other]) {
+      const row = { docId, title: 'authority fixture', at: Date.now(), json: '{"title":"fixture"}' }
+      t.objectStore('recovery').put(row)
+      const req = t.objectStore('versions').add(row)
+      if (docId === id) req.onsuccess = () => { key = Number(req.result) }
+    }
+    t.oncomplete = () => resolve(key)
+    t.onabort = () => reject(t.error)
+  })
+  const key = await seed(current)
+  await seed(legacy)
+  let mode = 'plain', probes = 0, flipAfter = 0, captured = 0
+  const transport: RecoveryTransport = {
+    status: async () => {
+      probes++
+      if (flipAfter && probes >= flipAfter) mode = 'sealed'
+      if (mode === 'plain') return { ok: true, generation: null, sizes: null }
+      if (mode === 'throw') throw Error('fixture unavailable')
+      return { ok: false, reason: mode === 'sealed' ? 'sealed' : 'recovery file state unknown' }
+    },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class VersionHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+  }
+  const host = new VersionHost(), globals = globalThis as any, previous = globals.__bentoHost
+  resetDocStoreForTest(host)
+  globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+  const doc = { docId: id, title: 'new version', get assets() { captured++; return { media: 'A'.repeat(1000) } } }
+  const os = IDBObjectStore.prototype, ix = IDBIndex.prototype
+  const origGet = os.get, origCursor = ix.openCursor, origAdd = os.add
+  let reads = 0, writes = 0
+  os.get = function(...args) { if (this.name === 'versions') reads++; return origGet.apply(this, args) }
+  ix.openCursor = function(...args) { if (this.name === 'docId') reads++; return origCursor.apply(this, args) }
+  os.add = function(...args) { if (this.name === 'versions') writes++; return origAdd.apply(this, args) }
+  try {
+    ok((await listVersionSummaries(id)).some(v => v.id === key) && (await readVersion(id, key))?.docId === id,
+      'authorized host permits ordinary timeline and selected version')
+    await addVersion(doc)
+    ok(captured > 0 && writes === 1, 'authorized version capture remains available')
+    const before = { captured, reads, writes }
+    for (const state of ['unknown', 'throw']) {
+      mode = state
+      await addVersion(doc)
+      ok((await listVersions(id)).length === 0 && (await listVersionSummaries(id)).length === 0 &&
+        await readVersion(id, key) === null, 'inconclusive host ' + state + ' refuses all version access')
+    }
+    ok(captured === before.captured && reads === before.reads && writes === before.writes,
+      'inconclusive host avoids version capture and body reads')
+    ok((await readAll(current, 'versions')).some(v => v.id === key) &&
+      (await readAll(legacy, 'versions')).some(v => v.docId === id),
+      'inconclusive host leaves origin history intact')
+    mode = 'plain'
+    flipAfter = probes + 2
+    ok(await readVersion(id, key) === null,
+      'seal observed after selected-version read suppresses its result')
+    flipAfter = 0
+    mode = 'sealed'
+    const beforeSeal = { captured, reads, writes }
+    await addVersion(doc)
+    ok((await listVersions(id)).length === 0 && (await listVersionSummaries(id)).length === 0 &&
+      await readVersion(id, key) === null && captured === beforeSeal.captured &&
+      reads === beforeSeal.reads && writes === beforeSeal.writes,
+      'confirmed seal denies independent version capture and reads without touching bodies')
+    for (const [name, db] of [['current', current], ['legacy', legacy]] as const) {
+      const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+      ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+        recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+        name + ' version access seal purges scoped rows only')
+    }
+  } finally {
+    os.get = origGet; ix.openCursor = origCursor; os.add = origAdd
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+    current.close(); legacy.close()
+  }
+}
+
+console.log('\nnegotiated streaming autosave authority')
+{
+  const id = 'stream-autosave-fixture', other = 'stream-autosave-other'
+  const doc = { docId: id, title: 'stream fixture', assets: { media: 'A'.repeat(3200001) } }
+  const plan = planRecoveryChunks(doc, 1797033600000, null)!
+  const generation = 'stream-fixture-0001'
+  const pieces = plan.sizes.map((_, i) => plan.fresh.get(i)!)
+  const bytes = new Uint8Array(Buffer.concat(pieces))
+  const current = await open(EXPECTED_DB, 1), legacy = await open(LEGACY, 1)
+  for (const db of [current, legacy]) {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(['recovery', 'versions'], 'readwrite')
+      for (const docId of [id, other]) {
+        const row = { docId, title: 'origin fixture', at: 1, json: '{}' }
+        t.objectStore('recovery').put(row)
+        t.objectStore('versions').add(row)
+      }
+      t.oncomplete = () => resolve()
+      t.onabort = () => reject(t.error)
+    })
+  }
+  const globals = globalThis as any, previous = globals.__bentoHost
+  const advertise = () => { globals.__bentoHost = { ops: ['store', 'recovery-delta-v1', 'recovery-stream-read-v1'] } }
+  let mode = 'plain', probes = 0, reads = 0, assembled = 0
+  const transport: RecoveryTransport = {
+    status: async () => {
+      probes++
+      if (mode === 'final-seal' && probes === 2) return { ok: false, reason: 'sealed' }
+      if (mode === 'final-change' && probes === 2) return { ok: true, generation: 'replacement-0002', sizes: plan.sizes }
+      if (mode === 'legacy') return { ok: true, generation, sizes: null }
+      return { ok: true, generation, sizes: plan.sizes }
+    },
+    begin: async () => ({ ok: false, reason: 'unused' }),
+    stage: async () => ({ ok: false, reason: 'unused' }),
+    commit: async () => ({ ok: false, reason: 'unused' }),
+    abort: async () => ({ ok: true }),
+  }
+  class StreamHost extends ExtensionBackend {
+    recoveryTransport() { return transport }
+    recoveryPartReader() {
+      return { readPart: async (_generation: string, i: number, _size: number) => {
+        reads++
+        if (i === 1) {
+          if (mode === 'unknown') return { ok: false as const, reason: 'recovery file state unknown' }
+          if (mode === 'part-seal') return { ok: false as const, reason: 'sealed' }
+          if (mode === 'capability-loss') globals.__bentoHost = { ops: ['store', 'recovery-delta-v1'] }
+          if (mode === 'store-change') resetDocStoreForTest(null)
+          if (mode === 'local-seal') setEncryptionPassword('stream-fixture-only')
+        }
+        return { ok: true as const, bytes: pieces[i] }
+      } }
+    }
+    async get() { assembled++; return bytes }
+  }
+  const host = new StreamHost()
+  const run = async (state: string) => {
+    mode = state; probes = reads = assembled = 0
+    resetDocStoreForTest(host); advertise()
+    try { return await getRecovery(id) }
+    finally { if (state === 'local-seal') setEncryptionPassword(null) }
+  }
+  try {
+    const held = await run('plain')
+    ok(held?.docId === id && JSON.parse(held.json).assets.media === doc.assets.media &&
+      probes === 2 && reads === pieces.length && assembled === 0,
+      'autosave chooses bounded pinned streaming and never assembles whole host value')
+    for (const state of ['unknown', 'capability-loss', 'store-change', 'local-seal', 'final-change', 'legacy']) {
+      ok(await run(state) === null && assembled === 0, 'streaming autosave refuses without downgrade: ' + state)
+    }
+    for (const db of [current, legacy]) {
+      ok((await readAll(db, 'recovery')).some(v => v.docId === id) &&
+        (await readAll(db, 'versions')).some(v => v.docId === id), 'inconclusive streaming result leaves origin rows intact')
+    }
+    ok(await run('final-seal') === null && assembled === 0, 'final host seal suppresses streaming autosave result')
+    for (const db of [current, legacy]) {
+      const recovery = await readAll(db, 'recovery'), versions = await readAll(db, 'versions')
+      ok(!recovery.some(v => v.docId === id) && !versions.some(v => v.docId === id) &&
+        recovery.some(v => v.docId === other) && versions.some(v => v.docId === other),
+        'final streaming seal purges only matching document origin rows')
+    }
+    ok(await run('part-seal') === null && assembled === 0, 'midstream seal refuses without assembled fallback')
+  } finally {
+    resetDocStoreForTest(null)
+    if (previous === undefined) delete globals.__bentoHost; else globals.__bentoHost = previous
+    current.close(); legacy.close()
+  }
+}
+
+console.log('\ndeferred recovery encoding')
+{
+  const doc = { docId: 'deferred-fixture', title: 'before 🚀', assets: {
+    media: 'A'.repeat(3200001) + '🚀\\\n"\ud800', other: '☃',
+  }, slides: [{ notes: 'original' }] }
+  const eager = planRecoveryChunks(doc, 123, null)!
+  const lazy = planRecoveryChunks(doc, 123, null, undefined, 'deferred')!
+  ok(lazy.fresh.size === 0 && lazy.deferred?.size === eager.fresh.size &&
+    JSON.stringify(lazy.parts) === JSON.stringify(eager.parts) &&
+    JSON.stringify(lazy.sizes) === JSON.stringify(eager.sizes),
+    'deferred planner retains no encoded fresh chunk arrays and preserves exact manifest')
+  const captured = new Map([...eager.fresh].map(([i,b]) => [i, Buffer.from(b)]))
+  doc.title = 'after'; doc.assets.media = 'different'; doc.slides[0].notes = 'changed'
+  let staged = 0, commits = 0, aborts = 0, exact = true, encodes = 0
+  let cancelled = false
+  const originalEncode = TextEncoder.prototype.encode
+  const transport: RecoveryChunkTransport = {
+    begin: async () => ({ ok: true, tx: 'deferred-test-001', size: lazy.sizes.reduce((a,b) => a+b,0) }),
+    stage: async (_tx, i, bytes) => {
+      staged++
+      exact &&= Buffer.from(bytes).equals(captured.get(i)!)
+      return { ok: true }
+    },
+    commit: async () => { commits++; return { ok: true, generation: 'deferred-test-001' } },
+    abort: async () => { aborts++; return { ok: true } },
+  }
+  TextEncoder.prototype.encode = function(input) { encodes++; return originalEncode.call(this,input) }
+  try {
+    const result = await transferRecoveryChunks(transport, lazy, () => cancelled)
+    ok(result.kind === 'stored' && exact && staged === captured.size && encodes === staged && commits === 1,
+      'deferred transfer encodes only at stage and preserves synchronously captured bytes after mutation')
+    if (result.kind === 'stored') {
+      const next = planRecoveryChunks({ ...doc, assets: { media: 'A'.repeat(3200001) + '🚀\\\n"\ud800', other: '☃' } },
+        124, result.base.generation, result.base, 'deferred')!
+      ok(next.parts.some(p => 'reuse' in p) && next.fresh.size === 0 &&
+        (next.deferred?.size ?? Infinity) < captured.size,
+        'deferred checkpoint retains generation-bound asset reuse')
+    }
+    staged = commits = encodes = 0
+    const cancelledTransfer = await transferRecoveryChunks({
+      ...transport,
+      stage: async (...args) => {
+        const reply = await transport.stage(...args)
+        cancelled = true
+        return reply
+      },
+    }, lazy, () => cancelled)
+    ok(cancelledTransfer.kind === 'sealed' && staged === 1 && encodes === 1 && commits === 0 && aborts === 1,
+      'deferred transfer cancels before encoding the next part and aborts staging')
+  } finally { TextEncoder.prototype.encode = originalEncode }
+}
+
+console.log('\nbounded ASCII asset encoding')
+{
+  const cap = Math.floor(RECOVERY_CHUNK_BYTES / 3)
+  const media = 'data:image/png;base64,' + 'A'.repeat(cap * 2 + 1)
+  const doc = { docId: 'bounded-ascii-fixture', title: 'quote " and 🚀', assets: {
+    media, empty: '', punctuation: ' !#$%&()*+,-./09:;<=>?@AZ[]^_' + String.fromCharCode(96) + 'az{|}~',
+    before: 'B'.repeat(cap - 5), boundary: 'C'.repeat(cap - 4),
+    split: 'D'.repeat(cap - 3), after: 'E'.repeat(cap - 2),
+    escaped: 'F"\\\n\u0000🚀\ud800\u007f',
+  } }
+  const eager = planRecoveryChunks(doc, 123, null, undefined, 'eager')!
+  const original = JSON.stringify
+  let wholeMediaQuotes = 0, escapedQuotes = 0
+  JSON.stringify = function(value, ...args) {
+    if (value === media) wholeMediaQuotes++
+    if (value === doc.assets.escaped) escapedQuotes++
+    return original.apply(JSON, [value, ...args] as any)
+  } as typeof JSON.stringify
+  let bounded: ReturnType<typeof planRecoveryChunks>
+  try { bounded = planRecoveryChunks(doc, 123, null, undefined, 'bounded-ascii') }
+  finally { JSON.stringify = original }
+  ok(!!bounded && wholeMediaQuotes === 0 && escapedQuotes > 0 &&
+    bounded.fresh.size === eager.fresh.size && !bounded.deferred,
+    'bounded ASCII planner bypasses whole media JSON escaping but retains eager bytes and general escaping')
+  const equal = !!bounded && JSON.stringify(bounded.parts) === JSON.stringify(eager.parts) &&
+    JSON.stringify(bounded.sizes) === JSON.stringify(eager.sizes) &&
+    [...eager.fresh].every(([i, bytes]) => {
+      const actual = bounded!.fresh.get(i)
+      return actual && Buffer.from(actual).equals(Buffer.from(bytes))
+    })
+  ok(equal, 'ASCII fast path preserves exact chunk boundaries and bytes including split escape quotes and Unicode fallback')
+  if (bounded) {
+    const base = eager.accept('ascii-base-0001')
+    const next = planRecoveryChunks({ ...doc, title: 'edited' }, 124, base.generation, base, 'bounded-ascii')!
+    const reference = planRecoveryChunks({ ...doc, title: 'edited' }, 124, base.generation, base, 'eager')!
+    ok(next.parts.some(p => 'reuse' in p) && JSON.stringify(next.parts) === JSON.stringify(reference.parts) &&
+      [...reference.fresh].every(([i, bytes]) => Buffer.from(next.fresh.get(i)!).equals(Buffer.from(bytes))),
+      'bounded ASCII planner preserves reference reuse across encoding modes')
   }
 }
 

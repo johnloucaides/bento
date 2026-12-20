@@ -560,6 +560,19 @@ runs:
           --outfile="$RUNNER_TEMP/test-slide-store.mjs"
         node "$RUNNER_TEMP/test-slide-store.mjs"
 
+    - name: Slides undo index against the reference
+      # The undo index is kept incrementally and applyBack copies without a
+      # JSON round trip (#87); on random decks and steps, with others'
+      # changes between, it must index, fold and undo exactly as the frozen
+      # upstream module (scripts/lib/undodelta-reference.ts) does. Then the
+      # bounds: one change re-indexes one unit, and the undo and redo stacks
+      # keep to their byte budget. Bundled for the store rig's reason.
+      shell: bento-step {0}
+      run: |
+        slides/node_modules/.bin/esbuild scripts/test-undodelta-incremental.ts --bundle --platform=node --format=esm \
+          --outfile="$RUNNER_TEMP/test-undodelta-incremental.mjs"
+        node "$RUNNER_TEMP/test-undodelta-incremental.mjs"
+
     - name: Slides share-copy rig
       # The view-only and editor copies (slides/src/share.ts) carry only the
       # kernel allowlist — no private key, a fresh invite, no sync on a reader —
@@ -773,6 +786,42 @@ runs:
         slides/node_modules/.bin/esbuild scripts/test-slides-brand.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/test-slides-brand.mjs"
         node "$RUNNER_TEMP/test-slides-brand.mjs"
 
+    - name: Profile packaged large-deck operation memory
+      shell: bento-step {0}
+      run: BENTO_BENCH_EDITS=30 node scripts/test-slides-phase-memory-browser.mjs
+
+    - name: Profile native save memory and recovery overlap
+      shell: bento-step {0}
+      run: BENTO_BENCH_EDITS=30 node scripts/test-slides-save-memory-browser.mjs
+
+    - name: Compare immediate and recovery-drained save scheduling
+      shell: bento-step {0}
+      run: node scripts/test-slides-save-schedule-benchmark.mjs
+
+    - name: Matched current upstream and fork large-deck measurement
+      shell: bento-step {0}
+      run: BENTO_BENCH_EDITS=30 node scripts/test-slides-upstream-benchmark.mjs
+    - name: A box keeps its text field when its type changes
+      # The store fills an empty text field on an element whose local change
+      # (a fence, a layout, Replace from JSON, a version restore, undo, redo)
+      # took it away, so the change reaches collaborators as text edits. Rows
+      # drive the real Store and engine; RECEIVER_CRDT runs the receivers on
+      # another tree's engine.
+      shell: bento-step {0}
+      run: node scripts/test-slides-textfield.ts
+    - name: Editing a saved file outside Bento (scripts/bento-edit.ts)
+      # the tool writes the edited document and its live-sync state together;
+      # rows open, reload and merge the result with live peers in every order,
+      # and run the copies on another tree's engine with RECEIVER_CRDT
+      shell: bento-step {0}
+      run: node scripts/test-bento-edit.ts
+    - name: Undo takes back only this person's step
+      # each value the step changed goes back only if it is still as the step
+      # left it; what the step added stays if someone changed it since; a
+      # slide brought back gets what others added to it. RECEIVER_CRDT runs
+      # the other copies on another tree's engine.
+      shell: bento-step {0}
+      run: node scripts/test-slides-undo.ts
     - name: Protected slides model and store round trip
       # Synthetic scoped channel, real model/Store, identity and save receipt.
       # Not an OpenTDF, native IPC or independent confinement qualification.
@@ -783,3 +832,12 @@ runs:
       # The graphical browser and native host gates remain separate.
       shell: bento-step {0}
       run: node scripts/test-protected-canvas.ts
+    - name: Protected full-editor entry host transport
+      # bento.tdf A0 (Forge-carried): the #cap= capability is taken and
+      # stripped, the RPC is exactly the host contract (POST, JSON, capability
+      # header, no-store, no credentials, non-200 is an error), protected.html
+      # carries the contract's CSP and no inline script, only protected-app.ts
+      # constructs the editor in protected mode, and every removed output
+      # command still exists under its id.
+      shell: bento-step {0}
+      run: node scripts/test-protected-full-editor.ts

@@ -1329,6 +1329,8 @@ export const strings: Catalog = {
   "Save without password": "암호 없이 저장",
   "Save with password…": "암호를 걸어 저장…",
   "Print or save as PDF…": "인쇄 또는 PDF로 저장…",
+  "Print with click steps…": "클릭 단계별로 인쇄…",
+  "Every slide on its own page, plus one page per click step — your browser’s print dialog saves a PDF.": "각 슬라이드를 한 페이지에, 클릭 단계마다 한 페이지씩 추가 — 브라우저 인쇄 대화상자에서 PDF로 저장할 수 있습니다.",
   "Every slide on its own page — your browser’s print dialog saves a PDF.": "슬라이드마다 한 페이지씩 — 브라우저 인쇄 대화상자에서 PDF로 저장합니다.",
   "Document properties…": "문서 속성…",
   "Title, author, company, subject, event and keywords — {{author}} and friends fill in from here.": "제목, 작성자, 회사, 주제, 행사, 키워드 — {{author}} 등이 여기서 채워집니다.",
@@ -1373,4 +1375,5 @@ export const strings: Catalog = {
   "Deck-wide. Shown in the editor’s top bar in place of bento/slides. Leave it empty to show the logo alone.": "프레젠테이션 전체에 적용됩니다. 편집기 상단 바에서 bento/slides 대신 표시됩니다. 비워 두면 로고만 표시됩니다.",
   "Deck-wide. A picture shown in the editor’s top bar in place of the bento/slides mark. It is stored in the file.": "프레젠테이션 전체에 적용됩니다. 편집기 상단 바에서 bento/slides 마크 대신 표시되는 이미지입니다. 파일에 저장됩니다.",
   "Optional. Used instead of Logo when the editor is dark.": "선택 사항. 편집기가 어두울 때 로고 대신 사용됩니다.",
+  "Kept because someone else changed it": "다른 사람이 변경해서 그대로 두었습니다",
 }
