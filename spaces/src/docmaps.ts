@@ -18,11 +18,15 @@
  * in one week must both keep theirs; as one whole-value register, one of them
  * would silently lose a period and every chart that names it.
  *
+ * `apps` (the apps a workspace keeps from imported files, workspace.ts) is
+ * here for the same reason: two people importing files that bring different
+ * apps must both keep theirs, or one page is left with no app to open in.
+ *
  * `trail` is NOT here, and must never be: it is the kernel's `history` class
  * (docclass.ts), which the sync shape skips outright — each replica keeps its
  * own record of what it saw, the way each keeps its own `revisions`.
  */
-export const DOC_MAPS = ['periods'] as const
+export const DOC_MAPS = ['periods', 'apps'] as const
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v)

@@ -1,0 +1,120 @@
+/* kernel/src/ui/menu.css */
+.bkm {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.bkm-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + var(--bkm-gap, 6px));
+  inset-inline-start: 0;
+  flex-direction: column;
+  min-width: var(--bkm-min-width, 200px);
+  padding: 5px;
+  background: var(--bkm-bg, var(--surface, var(--field, #fff)));
+  border: 1px solid var(--bkm-border, var(--line-strong, var(--line, #e3e8ef)));
+  border-radius: var(--bkm-radius, var(--radius-lg, var(--radius, 10px)));
+  box-shadow: var(--bkm-shadow, var(--shadow-pop, 0 12px 32px rgb(20 30 45 / 0.16)));
+  z-index: var(--bkm-z, 60);
+}
+.bkm.bkm-open > .bkm-menu {
+  display: flex;
+}
+.bkm.bkm-end > .bkm-menu {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+}
+.bkm-menu {
+  max-width: calc(100vw - 16px);
+}
+.bkm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  font: inherit;
+  font-size: var(--bkm-font-size, 13px);
+  color: var(--bkm-ink, var(--ink-2, var(--ink, #1e2a3a)));
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--bkm-item-radius, 7px);
+  padding: 7px 9px;
+  cursor: pointer;
+}
+.bkm-item:hover {
+  background: var(--bkm-hover, var(--hover, var(--chrome-2, rgb(0 0 0 / 0.05))));
+}
+.bkm-item:focus-visible {
+  outline: 2px solid var(--bkm-focus, var(--accent-ink, currentColor));
+  outline-offset: -2px;
+  background: var(--bkm-hover, var(--hover, var(--chrome-2, rgb(0 0 0 / 0.05))));
+}
+.bkm-item.bkm-off {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+.bkm-item.bkm-selected .bkm-text {
+  font-weight: 700;
+}
+.bkm-ico {
+  display: inline-flex;
+  color: var(--bkm-ico, var(--muted, #6b7789));
+  flex: none;
+}
+.bkm-ico svg {
+  display: block;
+}
+.bkm-body {
+  display: block;
+  min-width: 0;
+}
+.bkm-hint {
+  display: block;
+  font-size: var(--bkm-hint-size, 12px);
+  line-height: 1.35;
+  color: var(--muted, #6b7789);
+  white-space: normal;
+}
+.bkm-text {
+  display: block;
+}
+.bkm-sep {
+  height: 1px;
+  background: var(--bkm-border, var(--line, #e3e8ef));
+  margin: 4px 6px;
+}
+.bkm-menu.bkm-scroll {
+  max-height: var(--bkm-max-height, calc(100dvh - 96px));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.bkm-menu.bkm-scroll .bkm-menu {
+  position: static;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-block: 1px solid var(--bkm-border, var(--line, #e3e8ef));
+  margin-block: 3px;
+  padding-inline: 6px;
+}
+.bkm-fixed.bkm-open > .bkm-menu {
+  position: fixed;
+  top: calc(var(--bkm-bar-bottom, 56px) + var(--bkm-gap, 6px));
+  inset-inline-end: max(6px, env(safe-area-inset-right), var(--tray-safe-right, 0px));
+  inset-inline-start: auto;
+}
+@media (max-width: 700px) {
+  .bkm-item {
+    padding-block: 11px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+}

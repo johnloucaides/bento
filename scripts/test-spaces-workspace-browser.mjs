@@ -276,7 +276,10 @@ try {
     await typePage.close()
     const typeFile = join(dir, 'note.bento.html')
     writeFileSync(typeFile, readFileSync(typeUrl, 'utf8').replace(/(<script type="application\/bento\+json" id="bento-doc">)[\s\S]*?(<\/script>)/,
-      (_m, a, b) => a + JSON.stringify(typeDoc).replace(/</g, '\\u003c') + b))
+      (_m, a, b) => a + JSON.stringify(typeDoc).replace(/</g, '\\u003c') + b)
+      // and a first-page preview, as kernel save.ts writes beside a saved
+      // document: the document in plain HTML, which must not stay in the app
+      .replace(/<body[^>]*>/, (b) => b + '<div data-bento-preview="1"><div>PREVIEWMARK</div></div><script data-bento-preview="1">/* remover */</script>'))
     const chooser8 = fresh.waitForEvent('filechooser')
     await fresh.locator('.sp-newmenu').first().click()
     await fresh.getByRole('menuitem', { name: 'Import a Bento file…' }).click()
@@ -284,10 +287,10 @@ try {
     await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app?.format === 'bento/type'), null, { timeout: 10000 }).catch(() => {})
     const kept = await fresh.evaluate(() => {
       const d = window.bento.doc, p = d.pages.find((x) => x.app?.format === 'bento/type')
-      return { key: p?.app.shell ?? '', apps: Object.keys(d.apps ?? {}), format: d.apps?.[p?.app.shell]?.format, title: p?.title, empty: (d.apps?.[p?.app.shell]?.html ?? '').includes('KEPTMARK') }
+      return { key: p?.app.shell ?? '', apps: Object.keys(d.apps ?? {}), format: d.apps?.[p?.app.shell]?.format, title: p?.title, empty: /KEPTMARK|PREVIEWMARK|data-bento-preview/.test(d.apps?.[p?.app.shell]?.html ?? '') }
     })
     ok(kept.title === 'KEPTMARK note' && /^[0-9a-f]{64}$/.test(kept.key) && kept.apps.length === 1 && kept.apps[0] === kept.key && kept.format === 'bento/type' && !kept.empty,
-      'a file from an app the workspace does not bundle is kept: a page, and its app once in the space (without the document)')
+      'a file from an app the workspace does not bundle is kept: a page, and its app once in the space (without the document or its preview)')
     const typeFrame = () => fresh.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html')
     const bootedAs = async (loc) => { for (let i = 0; i < 80; i++) { const f = await loc().evaluate(() => window.bento?.format ?? null).catch(() => null); if (f) return f; await fresh.waitForTimeout(250) } return null }
     ok(await bootedAs(typeFrame) === 'bento/type', 'the page opens in the app the file brought (no question: importing it was the go-ahead)')
@@ -306,8 +309,8 @@ try {
     await fresh.getByText('KEPTMARK note', { exact: true }).first().click()
     await fresh.locator('.sp-appwrap:visible').getByRole('button', { name: 'Save as standalone file' }).click()
     const typeOut = readFileSync(await (await dl8).path(), 'utf8')
-    ok((typeOut.match(/id="bento-doc"/g) || []).length === 1 && /content="bento-type"/.test(typeOut) && typeOut.includes('TYPEMARK'),
-      'its standalone file is that app with the document in it')
+    ok((typeOut.match(/id="bento-doc"/g) || []).length === 1 && /content="bento-type"/.test(typeOut) && typeOut.includes('TYPEMARK') && !typeOut.includes('PREVIEWMARK'),
+      'its standalone file is that app with the document in it, and no preview of the file it was imported from')
 
     // another browser, which has never run this app: asked first
     const saved8 = join(dir, 'kept.bento.html')

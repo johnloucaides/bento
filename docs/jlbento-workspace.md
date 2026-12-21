@@ -52,9 +52,13 @@ nothing in the workspace's release.
 
 - Importing such a file keeps its document as a page (`Page.app`, as for the
   bundled apps) and its app once in the space: `SpacesDoc.apps`, keyed by the
-  SHA-256 of the shell with the document block emptied, the language packs out
-  and the title reset (`keptShell`), so every document from one build of an
-  app shares one copy. The page names it in `Page.app.shell`.
+  SHA-256 of the shell with the document block emptied, the language packs
+  and any first-page preview out (the preview is the document in plain HTML,
+  and every export is built from this shell) and the title reset
+  (`keptShell`), so every document from one build of an app shares one copy.
+  A file whose preview cannot be taken out cleanly is refused. The page names
+  it in `Page.app.shell`. `apps` syncs per key (`DOC_MAPS`), so two people
+  importing different apps both keep theirs.
 - The page runs in that app exactly as a bundled app runs: the same sandboxed
   frame, the same bridge, saves into the workspace, Save as standalone file.
   Each page keeps the build it came with; a newer file brings a newer build,

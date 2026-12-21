@@ -177,10 +177,38 @@ const TITLE_RE = /<title>[\s\S]*?<\/title>/i
  */
 export function keptShell(html: string): string | null {
   if ((html.match(/id="bento-doc"/g) ?? []).length !== 1 || !BLOCK_RE.test(html)) return null
-  return html
+  const shell = withoutPreview(html
     .replace(BLOCK_RE, (_m, open: string, _b: string, close: string) => open + close)
     .replace(LANG_ALL, '')
-    .replace(TITLE_RE, '<title>bento</title>')
+    .replace(SHELL_BLOCKS, ''))
+  return shell === null ? null : shell.replace(TITLE_RE, '<title>bento</title>')
+}
+
+// Every other block a file carries beside its document (registerShellBlocks:
+// language packs today) is that document's, not the app's.
+const SHELL_BLOCKS = new RegExp('<script type="application/bento\\+(?!json")[a-z0-9-]{1,30}" id="[A-Za-z0-9-]{1,60}">(?:(?!<\\/script)[\\s\\S])*<\\/script>', 'gi')
+
+/**
+ * THE FIRST-PAGE PREVIEW a saved file carries (kernel save.ts): a
+ * `[data-bento-preview]` element drawn from the document, then the remover
+ * script that deletes it at load. It is the document in plain HTML, so it must
+ * not stay in the app every later page and export is built from: a protected
+ * export would carry another document's first page in the clear. Each preview
+ * runs from the tag that opens it to the end of its remover. The shells
+ * themselves never contain the attribute (their code ships compressed), so
+ * any that is left, or a preview without its remover, means the file is not
+ * shaped as expected, and it is refused rather than kept.
+ */
+const PREVIEW = 'data-bento-preview'
+function withoutPreview(html: string): string | null {
+  for (let i = 0; i < 8 && html.includes(PREVIEW); i++) {
+    const open = html.lastIndexOf('<', html.indexOf(PREVIEW))
+    const rem = html.indexOf('<script ' + PREVIEW, open)
+    const end = rem < 0 ? -1 : html.indexOf('</' + 'script>', rem)
+    if (open < 0 || end < 0) return null
+    html = html.slice(0, open) + html.slice(end + 9)
+  }
+  return html.includes(PREVIEW) ? null : html
 }
 
 /** What a kept app is filed under: the SHA-256 of its shell, in hex. Null

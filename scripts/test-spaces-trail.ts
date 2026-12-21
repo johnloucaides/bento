@@ -551,7 +551,7 @@ const tracker = () => {
     'a foreign periods value is never folded over')
 
   // THE SHAPE: periods per key, trail not at all
-  ok(DOC_MAPS.length === 1 && DOC_MAPS[0] === 'periods', 'DOC_MAPS is exactly [periods]')
+  ok(DOC_MAPS.join() === 'periods,apps', 'DOC_MAPS is exactly [periods, apps]')
   ok(SPACES_SHAPE.maps.has('periods') && !SPACES_SHAPE.maps.has('trail'),
     'the sync shape merges periods per key, and does not map trail')
   ok(SPACES_SHAPE.skipDoc.has('trail') && SPACES_SHAPE.skipDoc.has('revisions'),
@@ -635,6 +635,18 @@ const tracker = () => {
   ok(periodOf(docA, 'pd-a') !== undefined && periodOf(docA, 'pd-b') !== undefined, 'concurrent periods: both survive on A')
   ok(periodOf(docB, 'pd-a') !== undefined && periodOf(docB, 'pd-b') !== undefined, 'and on B — per key, not one register')
   ok(pA.every((o) => !JSON.stringify(o).includes('"trail')), "the period's backfilled row did not ride along")
+
+  // KEPT APPS ARE A PER-KEY MAP TOO (workspace.ts): two people importing files
+  // that bring different apps both keep theirs, or a page has no app to open in
+  const kA = JSON.parse(JSON.stringify(docA)) as SpacesDoc
+  docA.apps = { ...(docA.apps ?? {}), 'aaa': { format: 'x/one', html: '<html>one</html>' } }
+  const kpA = a.diff(kA as never, docA as never)
+  const kB = JSON.parse(JSON.stringify(docB)) as SpacesDoc
+  docB.apps = { ...(docB.apps ?? {}), 'bbb': { format: 'x/two', html: '<html>two</html>' } }
+  const kpB = b.diff(kB as never, docB as never)
+  a.apply(docA as never, kpB)
+  b.apply(docB as never, kpA)
+  ok(!!docA.apps?.aaa && !!docA.apps?.bbb && !!docB.apps?.aaa && !!docB.apps?.bbb, 'concurrent kept apps: both survive on both replicas')
 }
 
 // ---------------------------------------------------------------------------
