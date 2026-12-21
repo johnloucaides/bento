@@ -13,7 +13,9 @@ and carries none of them.
   *New drawing* make a page holding a blank document of that kind, titled like
   the page.
 - **Import a Bento file…** takes a `.bento.html` deck, workbook or drawing and
-  keeps its document as a page.
+  keeps its document as a page. It also takes a file from a Bento app the
+  workspace does not bundle (a PEFA-SAR review, say): that file brings its
+  own app (below).
 - Opening such a page runs that app on its document. Save inside the app as
   usual (⌘S, or its autosave): the document is written into the workspace,
   and the workspace shows it unsaved until you save the workspace.
@@ -41,7 +43,44 @@ lost by looking at another page. Closing the workspace closes them.
   so the workspace file has exactly one `id="bento-doc"` (PLATFORM §2) and
   compresses like any shell.
 
-## Building
+## Files from apps it does not bundle
+
+A Bento file is its own app: the shell is in the file beside the document. So
+the workspace opens a document from an app it was never built with by keeping
+that app from the file, with none of the app's source in this repository and
+nothing in the workspace's release.
+
+- Importing such a file keeps its document as a page (`Page.app`, as for the
+  bundled apps) and its app once in the space: `SpacesDoc.apps`, keyed by the
+  SHA-256 of the shell with the document block emptied, the language packs
+  and any first-page preview out (the preview is the document in plain HTML,
+  and every export is built from this shell) and the title reset
+  (`keptShell`), so every document from one build of an app shares one copy.
+  A file whose preview cannot be taken out cleanly is refused. The page names
+  it in `Page.app.shell`. `apps` syncs per key (`DOC_MAPS`), so two people
+  importing different apps both keep theirs.
+- The page runs in that app exactly as a bundled app runs: the same sandboxed
+  frame, the same bridge, saves into the workspace, Save as standalone file.
+  Each page keeps the build it came with; a newer file brings a newer build,
+  which *New …* then uses.
+- The page list offers **New …** for each kept app, named after its format
+  (`bento/review` → *New review*). A new document is an empty block, which the
+  app starts the way it starts its own empty file.
+- A kept app is code that came with a file, so a browser runs it only once
+  someone there has said to. Importing the file says so; opening a space that
+  carries an app this browser has not run shows **Run this app** in the page
+  first. The answer is kept in the browser (`localStorage`), never in the
+  space, by the shell's hash, which is taken again from the shell before it
+  counts: a space that files other code under a trusted key is asked about,
+  and refused.
+- Never kept: a `bento/spaces` file (it has its own import, as pages) or a
+  workspace.
+- An app no page opens in is dropped the next time a file that brings an app
+  is imported. Copying
+  pages out of a space (and into another) takes the apps they open in.
+- The kept app is not updated by the workspace's release. Its own *Check for
+  updates* inside the frame does not replace it; importing a newer file does.
+
 
 ```bash
 npm run build:workspace --prefix spaces
@@ -72,6 +111,14 @@ dash, draw and plain spaces single files). It builds the workspace shell and
 runs the splice gate on it first; `--no-build` reuses the one on disk.
 
 ## Limits
+
+- A kept app (above) is megabytes: a space carries each build it holds once.
+- A kept app is not in version history (like the asset pool); the pages'
+  documents are. A version restored after its app was dropped shows the
+  page's note instead of the app.
+- A new document from a kept app (*New …*) is an empty block until its app
+  first saves into the workspace: opened again before that, the app starts
+  a new one. A bundled app's new document is made by the workspace instead.
 
 - Each save an app makes into the workspace is one step of the workspace's
   undo. Undoing it (or restoring an older version of the workspace) reopens

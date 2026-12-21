@@ -101,7 +101,7 @@ const collab = {
 const OWNER_PRIV = (collab as Obj).ownerPriv as string
 
 /** Content fields of the fixture — everything the map classes 'content'. */
-const CONTENT = ['format', 'version', 'title', 'home', 'pages', 'theme', 'modified', 'assets', 'footnotes', 'design', 'journalTemplate', 'periods']
+const CONTENT = ['format', 'version', 'title', 'home', 'pages', 'theme', 'modified', 'assets', 'apps', 'footnotes', 'design', 'journalTemplate', 'periods']
 function source(extra: Obj = {}): SpacesDoc {
   return {
     format: FORMAT, version: 1,
@@ -115,6 +115,7 @@ function source(extra: Obj = {}): SpacesDoc {
     ],
     theme: { background: '#FFFFFF', color: '#1E2A3A', accent: '#F7A600', fontFamily: 'sans-serif', measure: 720 },
     assets: { a1: 'data:image/png;base64,AAAA' },
+    apps: { k1: { format: 'bento/type', html: '<!doctype html><html><head></head><body></body></html>' } },
     footnotes: { 1: 'a note' },
     design: 'almanac',
     journalTemplate: 't1',
@@ -547,9 +548,9 @@ console.log('\nthe page extract — "Export page as a space…" (portable.ts ext
   const src = source({ readonly: true, template: true })
   const { doc: out } = extractSpace(src, 'p1', { subtree: true, docId: 'doc-extract', now: '2026-10-11T00:00:00.000Z' })
   const o = out as Obj
-  // (no page in the fixture references `a1`, so the extract's own asset rule
-  // drops the pool — that is portable.ts, not the table)
-  ok(same(keys(o), sorted([...CONTENT.filter((k) => k !== 'assets'), 'docId', 'readonly', 'futureField'])), `extract: EXACT top-level keys (${show(o)})`)
+  // (no page in the fixture references `a1` or the kept app `k1`, so the extract's own rules
+  // drop both pools — that is portable.ts, not the table)
+  ok(same(keys(o), sorted([...CONTENT.filter((k) => k !== 'assets' && k !== 'apps'), 'docId', 'readonly', 'futureField'])), `extract: EXACT top-level keys (${show(o)})`)
   ok(o.futureField === 'FROM-A-NEWER-BUILD', 'extract: the undeclared key is KEPT (a new identity of the owner\'s own, like a duplicate)')
   ok(!('revisions' in o) && !('trail' in o), 'extract: NO history — it records the whole space, the pages left out included')
   ok(!JSON.stringify(o).includes('THE-WHOLE-SPACE'), 'extract: nothing of the history survives anywhere in it')

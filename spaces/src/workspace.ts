@@ -115,8 +115,9 @@ export function blockOf(html: string): string | null {
  * escaped for the splice contract (no `</script>` can be in it); one that
  * somehow carries one is refused rather than spliced.
  */
-export function fileFor(format: string, block: string, langs: readonly string[] = []): string | null {
-  const shell = WORKSPACE?.shells[format]
+export function fileFor(format: string, block: string, langs: readonly string[] = [], kept?: string): string | null {
+  // a kept app (SpacesDoc.apps) when the page names one, else the bundled one
+  const shell = kept ?? WORKSPACE?.shells[format]
   if (!shell || /<\/script/i.test(block)) return null
   // only whole, well-formed pack elements go back in (see langsOf)
   const packs = langs.filter((l) => LANG_ONE.test(l)).join('')
@@ -144,15 +145,97 @@ export function langsOf(html: string): string[] {
  * Its `format` is read from the block's JSON; an encrypted file says it in its
  * envelope's `format` field when it says it at all.
  */
-export function readBentoFile(html: string): { format: AppFormat; block: string; title: string; langs: string[] } | { error: 'not-bento' | 'unsupported'; format?: string } {
+export function readBentoFile(html: string): { format: string; block: string; title: string; langs: string[]; shell?: string } | { error: 'not-bento' | 'unsupported'; format?: string } {
   const block = blockOf(html)
   if (block === null) return { error: 'not-bento' }
   let parsed: { format?: unknown; title?: unknown } | null = null
   try { parsed = block ? JSON.parse(block) : null } catch { return { error: 'not-bento' } }
   const format = parsed?.format
-  if (!isAppFormat(format)) return { error: 'unsupported', format: typeof format === 'string' ? format : undefined }
   const title = typeof parsed?.title === 'string' ? parsed.title : ''
-  return { format, block: withoutCapabilities(block), title, langs: langsOf(html) }
+  if (isAppFormat(format)) return { format, block: withoutCapabilities(block), title, langs: langsOf(html) }
+  // AN APP THIS WORKSPACE DOES NOT BUNDLE comes with the file: the file is
+  // its own app, kept once in the space (SpacesDoc.apps) and run like the
+  // bundled ones. Never a space (that has its own import) and never a
+  // workspace, which would nest the shell that is running this.
+  const unsupported = { error: 'unsupported' as const, format: typeof format === 'string' ? format : undefined }
+  if (!WORKSPACE || typeof format !== 'string' || !FORMAT_RE.test(format) || NOT_KEPT.includes(format)) return unsupported
+  const shell = keptShell(html)
+  if (shell === null) return unsupported
+  return { format, block: withoutCapabilities(block), title, langs: langsOf(html), shell }
+}
+
+const FORMAT_RE = /^[a-z0-9][a-z0-9.-]{0,40}\/[a-z0-9][a-z0-9.-]{0,40}$/
+const NOT_KEPT = ['bento/spaces', 'bento/workspace']
+// (`<\/title>`: this source is inlined into the shell, like LANG_EL)
+const TITLE_RE = /<title>[\s\S]*?<\/title>/i
+
+/**
+ * The app a Bento file carries, as a workspace keeps it: the file with its
+ * document block emptied, its language packs taken out (a page keeps its
+ * own) and its title reset, so every document made by one build of an app
+ * keeps the same copy. Null unless the file has exactly one document block.
+ */
+export function keptShell(html: string): string | null {
+  if ((html.match(/id="bento-doc"/g) ?? []).length !== 1 || !BLOCK_RE.test(html)) return null
+  const shell = withoutPreview(html
+    .replace(BLOCK_RE, (_m, open: string, _b: string, close: string) => open + close)
+    .replace(LANG_ALL, '')
+    .replace(SHELL_BLOCKS, ''))
+  return shell === null ? null : shell.replace(TITLE_RE, '<title>bento</title>')
+}
+
+// Every other block a file carries beside its document (registerShellBlocks:
+// language packs today) is that document's, not the app's.
+const SHELL_BLOCKS = new RegExp('<script type="application/bento\\+(?!json")[a-z0-9-]{1,30}" id="[A-Za-z0-9-]{1,60}">(?:(?!<\\/script)[\\s\\S])*<\\/script>', 'gi')
+
+/**
+ * THE FIRST-PAGE PREVIEW a saved file carries (kernel save.ts): a
+ * `[data-bento-preview]` element drawn from the document, then the remover
+ * script that deletes it at load. It is the document in plain HTML, so it must
+ * not stay in the app every later page and export is built from: a protected
+ * export would carry another document's first page in the clear. Each preview
+ * runs from the tag that opens it to the end of its remover. The shells
+ * themselves never contain the attribute (their code ships compressed), so
+ * any that is left, or a preview without its remover, means the file is not
+ * shaped as expected, and it is refused rather than kept.
+ */
+const PREVIEW = 'data-bento-preview'
+function withoutPreview(html: string): string | null {
+  for (let i = 0; i < 8 && html.includes(PREVIEW); i++) {
+    const open = html.lastIndexOf('<', html.indexOf(PREVIEW))
+    const rem = html.indexOf('<script ' + PREVIEW, open)
+    const end = rem < 0 ? -1 : html.indexOf('</' + 'script>', rem)
+    if (open < 0 || end < 0) return null
+    html = html.slice(0, open) + html.slice(end + 9)
+  }
+  return html.includes(PREVIEW) ? null : html
+}
+
+/** What a kept app is filed under: the SHA-256 of its shell, in hex. Null
+ *  where the browser offers no digest (not a secure context). */
+export async function shellKey(shell: string): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shell))
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * APPS THIS BROWSER WAS TOLD TO RUN. A kept app is code that came with a
+ * file, so the first time it would run here the person is asked (editor
+ * showApp). The answer is kept in this browser, never in the space: a space
+ * cannot vouch for the apps it carries. It is kept by the shell's hash, and
+ * the hash is taken again from the shell itself before it counts, so a file
+ * that files other code under a trusted key is asked about all the same.
+ */
+const TRUST_KEY = 'bento-workspace-trusted-apps'
+function trustedKeys(): string[] {
+  try { const v = JSON.parse(localStorage.getItem(TRUST_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k) => typeof k === 'string') : [] } catch { return [] }
+}
+export async function appTrusted(key: string, shell: string): Promise<boolean> {
+  return trustedKeys().includes(key) && await shellKey(shell) === key
+}
+export function trustApp(key: string): void {
+  try { localStorage.setItem(TRUST_KEY, JSON.stringify([...new Set([...trustedKeys(), key])].slice(-50))) } catch { /* private mode: asked again next time */ }
 }
 
 /** A file name for an exported page: its title, made safe, as `.bento.html`. */
@@ -208,13 +291,13 @@ function shim(token: string): string {
  * Run `format`'s app in a sandboxed frame on the page's document.
  * Returns the frame and a function that stops listening.
  */
-export function mountApp(format: string, fileName: string, hooks: FrameHooks): { frame: HTMLIFrameElement; synced(): string; dispose(): void } | null {
+export function mountApp(format: string, fileName: string, hooks: FrameHooks, kept?: string): { frame: HTMLIFrameElement; synced(): string; dispose(): void } | null {
   // the stored document this frame last agreed with: what it was opened on,
   // then each save it made. When the page's block is anything else, the
   // workspace changed it underneath (a restored version, an undo) and this
   // frame is stale: its saves are refused and the editor reopens it.
   let synced = hooks.block()
-  const file = fileFor(format, synced, hooks.langs())
+  const file = fileFor(format, synced, hooks.langs(), kept)
   if (file === null) return null
   const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
   const frame = document.createElement('iframe')
@@ -243,7 +326,7 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
       exports.set(name, typeof m.suggestedName === 'string' && m.suggestedName ? m.suggestedName : fileName)
       reply(true, name)
     } else if (m.op === 'read') {
-      reply(true, m.name === fileName ? (fileFor(format, hooks.block(), hooks.langs()) ?? '') : '')
+      reply(true, m.name === fileName ? (fileFor(format, hooks.block(), hooks.langs(), kept) ?? '') : '')
     } else if (m.op === 'write' && typeof m.text === 'string') {
       if (m.name === fileName) {
         const got = blockOf(m.text)

@@ -3214,3 +3214,7 @@ body.sp-canvas-dragging { user-select: none; cursor: grabbing; }
 .sp-appnew-icon { font-size: 18px; line-height: 1; }
 .sp-appnew-label { overflow-wrap: anywhere; }
 .sp-app.sp-reading .sp-appstrip { display: none !important; }
+
+/* a kept app's first run: asked, in the page, before its frame starts */
+.sp-appgate { max-width: 520px; margin: 48px auto; padding: 0 20px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.sp-appgate p { margin: 0; line-height: 1.5; }

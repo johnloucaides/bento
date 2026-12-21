@@ -105,7 +105,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/bento-browser" --no-package-lock --ignore-scripts playwright@1.61.1
           "$RUNNER_TEMP/bento-browser/node_modules/.bin/playwright" install --with-deps chromium
           echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/bento-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
-      - name: Install and build slides, dash, draw and spaces
+      - name: Install and build slides, dash, draw, spaces and type
         run: |
           npm ci --prefix slides --no-audit --no-fund
           npm ci --prefix dash --no-audit --no-fund
@@ -115,11 +115,15 @@ jobs:
           npm run build:single --prefix dash
           npm run build:single --prefix draw
           npm run build:single --prefix spaces
+          npm ci --prefix type --no-audit --no-fund
+          npm run build:single --prefix type
       - name: The jlbento workspace in Chromium
         # New deck, workbook and drawing open blank in their own apps; an edit
         # saved inside an app reaches the workspace through home/bridge.js;
         # frames survive page switches; the saved workspace reopens with every
         # document; export makes a standalone file and import takes it back;
-        # one document block in the shell, none of the apps in plain spaces.
+        # one document block in the shell, none of the apps in plain spaces;
+        # a file from an app it does not bundle (bento/type stands in) brings
+        # its own app, asked about before it first runs in a browser.
         # The rig builds the workspace and runs the splice gate on it first.
         run: node scripts/test-spaces-workspace-browser.mjs
