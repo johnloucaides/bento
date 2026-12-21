@@ -67,7 +67,12 @@ export default defineConfig({
     __BENTO_TEST_SEAL__: JSON.stringify(process.env.BENTO_TEST_SEAL === '1'),
     __BENTO_WORKSPACE_BUNDLE__: JSON.stringify(bundle),
   },
-  plugins: [...(process.env.SINGLEFILE ? [viteSingleFile()] : [])],
+  plugins: [
+    // The workspace's tab reads its own name from the first paint, before the
+    // app sets it (tabtitle.ts): the site's page, and a file in a downloads list.
+    ...(WORKSPACE ? [{ name: 'workspace-title', transformIndexHtml: (html: string) => html.replace('<title>bento/spaces</title>', '<title>jlbento workspace</title>') }] : []),
+    ...(process.env.SINGLEFILE ? [viteSingleFile()] : []),
+  ],
   // Dev-only: allow serving ../kernel (shared TS-source kernel) — without a
   // workspace root, vite's fs allow-list stops at the app dir. Build output
   // is unaffected (rollup has no such restriction).

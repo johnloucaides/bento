@@ -84,6 +84,18 @@ try {
     return (await pageOf(title))?.block.includes(mark)
   }
 
+  // ---- 0: a fresh workspace says what it is --------------------------------
+  // It looked exactly like plain spaces, and nobody found the other apps.
+  ok(await page.title() === 'My workspace — jlbento workspace' &&
+    (await page.locator('.sp-mark-word').innerText()).replace(/\s/g, '') === 'jlbento/workspace',
+  'the tab and the header name the workspace, not spaces')
+  ok(await page.locator('.sp-appstrip .sp-appnew').count() === 3, 'the page list shows the three other apps as buttons')
+  ok(await page.evaluate(() => {
+    const d = window.bento.doc, home = d.pages.find((x) => x.id === d.home)
+    const kids = d.pages.filter((x) => x.parent === d.home && x.app).map((x) => x.app.format).sort().join()
+    return home?.title === 'jlbento workspace' && kids === 'bento/dash,bento/draw,bento/slides'
+  }), 'a fresh workspace opens on a page about it, with a deck, a workbook and a drawing under it')
+
   // ---- 1 + 2: each kind, blank, then edited and saved inside its app --------
   await make('New drawing', 'Untitled drawing')
   let p = await pageOf('Untitled drawing')
@@ -229,11 +241,11 @@ try {
     .replace(/(<script type="application\/bento\+json" id="bento-doc">[\s\S]*?<\/script>)/, '$1<script type="application/bento+lang" id="bento-lang-xx">{"lang":"xx","strings":{"LANGMARK":"x"}}</script>'))
   await (await chooser).setFiles(withRoom)
   await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app), null, { timeout: 10000 }).catch(() => {})
-  const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK'), room: x.app.block.includes('SECRETMARK') || 'collab' in JSON.parse(x.app.block) })))
+  const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app && !x.id.startsWith('sd-ws-')).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK'), room: x.app.block.includes('SECRETMARK') || 'collab' in JSON.parse(x.app.block) })))
   ok(imported.length === 1 && imported[0].format === 'bento/draw' && imported[0].title === 'Untitled drawing' && imported[0].mark,
     'importing the file makes a drawing page with its content')
   ok(imported.length === 1 && imported[0].room === false, 'an imported document keeps no live room or private keys (a shared space would hand them on)')
-  ok(await fresh.evaluate(() => (window.bento.doc.pages.find((x) => x.app)?.app.langs ?? []).some((l) => l.includes('LANGMARK'))),
+  ok(await fresh.evaluate(() => (window.bento.doc.pages.find((x) => x.app && !x.id.startsWith('sd-ws-'))?.app.langs ?? []).some((l) => l.includes('LANGMARK'))),
     'an imported document keeps its language pack')
   await fresh.getByText('Untitled drawing', { exact: true }).first().click()
   const dl2 = fresh.waitForEvent('download')
