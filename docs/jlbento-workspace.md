@@ -129,6 +129,11 @@ review tool, without any of its source entering this repository. Build with
 has its own *New …* entry beside deck, workbook and drawing, and **Import a
 Bento file…** takes its files. The format must not already be bundled, and
 `blank` must be a document of that format. The build refuses both. The shell
-is masked like the others (one `#bento-doc` in the workspace file), and its
-release is the workspace's, never its own. Test:
+is masked like the others (one `#bento-doc` in the workspace file). Its menu
+label and default title are English unless the manifest gives them per locale
+(`"i18n": { "de": { "newLabel": "…", "untitled": "…" } }`, by the code the
+interface uses). A build that carries outside apps is not the stock workspace:
+it has its own app id (`bento-workspace-custom`), makes no update request at
+launch and disables Check for updates, because the stock workspace's release
+would replace the file with a build that lacks those apps. Rebuild it to update. Test:
 `node scripts/test-workspace-extra-apps.mjs`.

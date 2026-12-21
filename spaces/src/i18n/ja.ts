@@ -1002,6 +1002,7 @@ export const ja: Catalog = {
   "Restore anyway": "それでも復元",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "このスペースのクラッシュ復旧はオフです — 大きすぎてバックアップを保存できません。こまめに保存してください。",
   "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
+  "This workspace includes apps from outside jlbento, so it does not check the jlbento site for updates. Rebuild it to update.": "このワークスペースには jlbento 外のアプリが含まれているため、jlbento のサイトでアップデートを確認しません。更新するには再ビルドしてください。",
   "Other apps": "その他のアプリ",
   "New deck": "新規プレゼンテーション",
   "New workbook": "新規ワークブック",

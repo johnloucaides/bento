@@ -35,9 +35,14 @@
 
 import { CAP_FIELDS } from '../../kernel/src/docfields.ts'
 import type { SpacesDoc, Page, Block } from './model.ts'
+import { locale } from './i18n'
 
 /** An app bundled from outside this repository (vite.config.ts, WORKSPACE_EXTRA_APPS). */
-export interface ExtraApp { format: string; newLabel: string; untitled: string; icon: string }
+export interface ExtraApp {
+  format: string; newLabel: string; untitled: string; icon: string
+  /** The same two strings per locale code (`de`, `zh-Hans`, …); English is `newLabel`/`untitled`. */
+  i18n?: Record<string, { newLabel?: string; untitled?: string }>
+}
 type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string>; extras?: ExtraApp[] }
 // Set by spaces/vite.config.ts: null in plain spaces, the shells in the
 // workspace build. Absent (undefined) where the source is bundled some other
@@ -65,6 +70,14 @@ export const CHANNEL: 'workspace' | 'spaces' = WORKSPACE ? 'workspace' : 'spaces
 export const APP_FORMATS = ['bento/slides', 'bento/dash', 'bento/draw'] as const
 /** The apps bundled from outside this repository, in manifest order. */
 export const EXTRA_APPS: readonly ExtraApp[] = WORKSPACE?.extras ?? []
+/** True when this build carries apps from outside the repository. Such a file is not the stock
+ *  workspace, so it never takes the stock workspace's updates (they would drop those apps). */
+export const CUSTOM_BUNDLE = EXTRA_APPS.length > 0
+/** An external app's menu label or default title, in the active locale when its manifest has one. */
+export function extraText(a: ExtraApp, key: 'newLabel' | 'untitled'): string {
+  const code = locale()
+  return a.i18n?.[code]?.[key] ?? a.i18n?.[code.split('-')[0]]?.[key] ?? a[key]
+}
 export type AppFormat = string
 export const isAppFormat = (f: unknown): f is AppFormat =>
   typeof f === 'string' && ((APP_FORMATS as readonly string[]).includes(f) || EXTRA_APPS.some((a) => a.format === f))

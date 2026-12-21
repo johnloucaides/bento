@@ -1002,6 +1002,7 @@ export const fr: Catalog = {
   "Restore anyway": "Restaurer quand même",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "La récupération après plantage est désactivée pour cet espace : il est trop volumineux pour en garder une copie de secours. Enregistrez souvent.",
   "This is jlbento. Updates come from {site}.": "Ceci est jlbento. Les mises à jour viennent de {site}.",
+  "This workspace includes apps from outside jlbento, so it does not check the jlbento site for updates. Rebuild it to update.": "Cet espace de travail inclut des applications extérieures à jlbento et ne cherche donc pas de mises à jour sur le site de jlbento. Reconstruisez-le pour le mettre à jour.",
   "Other apps": "Autres apps",
   "New deck": "Nouvelle présentation",
   "New workbook": "Nouveau classeur",

@@ -1002,6 +1002,7 @@ export const zh_Hans: Catalog = {
   "Restore anyway": "仍然恢复",
   "Crash recovery is off for this space — it’s too large to keep a backup copy. Save often.": "此空间的崩溃恢复已关闭 — 文件太大，无法保留备份。请经常保存。",
   "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
+  "This workspace includes apps from outside jlbento, so it does not check the jlbento site for updates. Rebuild it to update.": "此工作区包含 jlbento 之外的应用，因此不会在 jlbento 网站上检查更新。请重新构建以更新。",
   "Other apps": "其他应用",
   "New deck": "新建演示文稿",
   "New workbook": "新建工作簿",

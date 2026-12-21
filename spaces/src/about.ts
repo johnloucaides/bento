@@ -36,7 +36,7 @@ import {
   canWriteInPlace, openedFileName,
 } from '../../kernel/src/save.ts'
 import { releaseHost } from '../../kernel/src/channel.ts'
-import { CHANNEL } from './workspace.ts'
+import { CHANNEL, CUSTOM_BUNDLE } from './workspace.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
 import { t, localeChoices, locale, setLocale } from './i18n'
@@ -100,7 +100,7 @@ let lastAutoCheck: UpdateCheck | null = null
  * plain GET of a signed manifest — and the dialog says so where the switch is.
  */
 export async function launchUpdateCheck(): Promise<UpdateCheck | null> {
-  if (!autoCheckEnabled()) return null
+  if (CUSTOM_BUNDLE || !autoCheckEnabled()) return null
   lastAutoCheck = await checkForUpdates()
   return lastAutoCheck
 }
@@ -317,8 +317,14 @@ export function openAbout(hooks: AboutHooks): void {
 
   const checkBtn = button(t('Check for updates'), () => { void runCheck() })
   // Which app this is, and the one site its update check asks.
-  upSec.append(note(t('This is jlbento. Updates come from {site}.', { site: releaseHost(CHANNEL) })), actions(checkBtn), upStatus)
-  upSec.append(check(t('Check for updates automatically at launch'), autoCheckEnabled(), (on) => setAutoCheck(on)))
+  if (CUSTOM_BUNDLE) {
+    // the stock workspace's update would replace this file's apps with its own set
+    checkBtn.disabled = true
+    upSec.append(note(t('This workspace includes apps from outside jlbento, so it does not check the jlbento site for updates. Rebuild it to update.')), actions(checkBtn))
+  } else {
+    upSec.append(note(t('This is jlbento. Updates come from {site}.', { site: releaseHost(CHANNEL) })), actions(checkBtn), upStatus)
+    upSec.append(check(t('Check for updates automatically at launch'), autoCheckEnabled(), (on) => setAutoCheck(on)))
+  }
   upSec.append(note(t('An update check is the only network this app makes on its own. It asks the release server for a signed manifest and sends nothing about you or this document — no ids, no telemetry.')))
 
   async function runCheck(): Promise<void> {

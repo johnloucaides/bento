@@ -71,7 +71,7 @@ import * as shareModule from './share.ts'
 import { readerNav, readingCopy } from './reading.ts'
 import { ICONS, type IconName } from './icons'
 import { barMenu, anchoredMenu, row, caption, extra, keys, type Menu } from './menus.ts'
-import { WORKSPACE, EXTRA_APPS, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, type AppFormat } from './workspace.ts'
+import { WORKSPACE, EXTRA_APPS, extraText, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, type AppFormat } from './workspace.ts'
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
@@ -1048,7 +1048,7 @@ export class Editor {
       strip.append(el('span', 'sp-side-title', t('Other apps')))
       const row3 = el('div', 'sp-appstrip-row')
       const kinds: [AppFormat, string][] = [['bento/slides', t('New deck')], ['bento/dash', t('New workbook')], ['bento/draw', t('New drawing')]]
-      for (const a of EXTRA_APPS) kinds.push([a.format, a.newLabel])
+      for (const a of EXTRA_APPS) kinds.push([a.format, extraText(a, 'newLabel')])
       for (const [format, label] of kinds) {
         const btn = el('button', 'sp-appnew') as HTMLButtonElement
         btn.type = 'button'
@@ -6537,7 +6537,7 @@ export class Editor {
     row(m, { icon: APP_ICON['bento/slides'], label: t('New deck'), run: () => this.newAppPage('bento/slides') })
     row(m, { icon: APP_ICON['bento/dash'], label: t('New workbook'), run: () => this.newAppPage('bento/dash') })
     row(m, { icon: APP_ICON['bento/draw'], label: t('New drawing'), run: () => this.newAppPage('bento/draw') })
-    for (const a of EXTRA_APPS) row(m, { icon: a.icon, label: a.newLabel, run: () => this.newAppPage(a.format) })
+    for (const a of EXTRA_APPS) row(m, { icon: a.icon, label: extraText(a, 'newLabel'), run: () => this.newAppPage(a.format) })
     row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook or drawing, kept in this space'), run: () => this.importAppFile() })
   }
 
@@ -6545,7 +6545,7 @@ export class Editor {
 
   /** A page holding a new, empty document of `format`'s app. */
   private newAppPage(format: AppFormat, title?: string, block?: string, langs: string[] = []): void {
-    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : EXTRA_APPS.find((a) => a.format === format)?.untitled ?? t('Untitled drawing'))
+    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : (() => { const a = EXTRA_APPS.find((x) => x.format === format); return a ? extraText(a, 'untitled') : t('Untitled drawing') })())
     const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name), ...(langs.length ? { langs } : {}) } })
     this.store.commit(() => { this.store.doc.pages.push(page) })
     this.store.goToPage(page.id)

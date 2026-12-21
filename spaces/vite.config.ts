@@ -54,7 +54,7 @@ async function workspaceBundle(): Promise<unknown> {
     'bento/dash': read('../dash/dist-single/Bento_Dash.bento.html'),
     'bento/draw': read('../draw/dist-single/Bento_Draw.bento.html'),
   }
-  const extras: { format: string; newLabel: string; untitled: string; icon: string }[] = []
+  const extras: { format: string; newLabel: string; untitled: string; icon: string; i18n?: unknown }[] = []
   const manifestPath = process.env.WORKSPACE_EXTRA_APPS
   if (manifestPath) {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -69,7 +69,7 @@ async function workspaceBundle(): Promise<unknown> {
       if (!a.blank || typeof a.blank !== 'object' || a.blank.format !== format) throw new Error(`${manifestPath}: ${format}'s "blank" must be a document of that format`)
       shells[format] = read(pathToFileURL(resolve(dirname(manifestPath), str('shell'))).href)
       blanks[format] = a.blank
-      extras.push({ format, newLabel: str('newLabel'), untitled: str('untitled'), icon: str('icon') })
+      extras.push({ format, newLabel: str('newLabel'), untitled: str('untitled'), icon: str('icon'), ...(a.i18n && typeof a.i18n === 'object' ? { i18n: a.i18n } : {}) })
     }
   }
   return { blanks, bridge: read('../home/bridge.js'), shells, extras }

@@ -50,13 +50,15 @@ import { recordOnSave } from './history.ts'
 import { projectForCopy } from '../../kernel/src/docfields.ts'
 import { SPACES_FIELDS } from './docclass.ts'
 import { downloadMarkdown, launchUpdateCheck } from './about'
-import { WORKSPACE, CHANNEL, workspaceStarter } from './workspace.ts'
+import { WORKSPACE, CHANNEL, CUSTOM_BUNDLE, workspaceStarter } from './workspace.ts'
 
 configureApp({
   // The workspace build is its own app: its own id (a spaces release must
   // never replace a workspace, which would drop the apps inside it) and its
   // own channel.
-  appId: WORKSPACE ? 'bento-workspace' : 'bento-spaces',
+  // (a build with outside apps inside is neither: the stock workspace's signed
+  // manifest is refused by its id, so no update can drop those apps)
+  appId: CUSTOM_BUNDLE ? 'bento-workspace-custom' : WORKSPACE ? 'bento-workspace' : 'bento-spaces',
   appName: WORKSPACE ? 'jlbento workspace' : 'bento/spaces',
   manifestUrl: releaseManifestUrl(CHANNEL),
   publicKeyJwk: RELEASE_KEY_JWK,
