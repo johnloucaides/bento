@@ -912,6 +912,7 @@ export const es: Catalog = {
   "Export PDF (print)": "Exportar PDF (imprimir)",
   "Save as… — copy, new space, password": "Guardar como… — copia, espacio nuevo, contraseña",
   "About bento/spaces — version, updates, licenses": "Acerca de bento/spaces — versión, actualizaciones, licencias",
+  "About jlbento workspace — version, updates, licenses": "Acerca de jlbento workspace — versión, actualizaciones, licencias",
   "Add text — a heading, a list, a quote, a callout or a divider": "Añadir texto — un encabezado, una lista, una cita, un destacado o un separador",
   "Add an image, a video, audio or a card": "Añadir una imagen, un vídeo, audio o una tarjeta",
   "Add a table — edit the cells in place": "Añadir una tabla — edita las celdas en su sitio",

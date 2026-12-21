@@ -34,6 +34,7 @@
 // and only for its own page.
 
 import { CAP_FIELDS } from '../../kernel/src/docfields.ts'
+import type { SpacesDoc, Page, Block } from './model.ts'
 
 type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string> }
 // Set by spaces/vite.config.ts: null in plain spaces, the shells in the
@@ -272,4 +273,49 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks): {
   }
   addEventListener('message', onMessage)
   return { frame, synced: () => synced, dispose: () => removeEventListener('message', onMessage) }
+}
+
+/**
+ * WHAT A FRESH WORKSPACE OPENS WITH: spaces' starter, behind a first page that
+ * says what this file is for, with one of each other-app document under it.
+ * Without it the workspace opened looking exactly like plain spaces and
+ * nothing on screen said the other apps were in it. English only, like the
+ * starter it heads (starter.ts says why).
+ */
+export function workspaceStarter(doc: SpacesDoc): SpacesDoc {
+  if (!WORKSPACE) return doc
+  const home = 'sd-ws-home'
+  let seq = 0
+  const app = (id: string, title: string, format: AppFormat): Page =>
+    ({ id, title, parent: home, icon: APP_ICON[format], blocks: [], app: { format, block: blankBlock(format, title) } })
+  const p = (html: string): Block => ({ id: `sd-ws-${seq++}`, type: 'p', html })
+  const block = (type: string, html: string, extra: Partial<Block> = {}): Block => ({ id: `sd-ws-${seq++}`, type, html, ...extra })
+  const start: Page = {
+    id: home,
+    title: 'jlbento workspace',
+    icon: 'compass',
+    blocks: [
+      p('This file is a space that also holds <strong>decks</strong>, <strong>workbooks</strong> and <strong>drawings</strong>. Each one is a page here, and opening it runs its own app — bento/slides, bento/dash or bento/draw — inside this file.'),
+      block('h2', 'Try it'),
+      block('todo', 'Open <a href="#p/sd-ws-deck">A deck</a>, <a href="#p/sd-ws-workbook">A workbook</a> or <a href="#p/sd-ws-drawing">A drawing</a> and change something', { done: false }),
+      block('todo', 'Make another with <strong>Other apps</strong> at the top of the page list', { done: false }),
+      block('todo', 'Bring one in: ＋ ▾ in the page list → <strong>Import a Bento file…</strong>', { done: false }),
+      block('todo', 'Save inside the app (<code>⌘S</code>), then save the workspace (<code>⌘S</code> again, out here)', { done: false }),
+      block('h2', 'Good to know'),
+      p('An app saves into this workspace, and the workspace saves to your disk: until you save the workspace, the app’s work is only in this window. <strong>Save as standalone file</strong>, at the top right of an app page, downloads that one document as its own file.'),
+      p('The pages after these are the bento/spaces tour: writing, tables, links, the tracker and the journal. Rewrite or delete any of them.'),
+    ],
+  }
+  return {
+    ...doc,
+    title: 'My workspace',
+    home,
+    pages: [
+      start,
+      app('sd-ws-deck', 'A deck', 'bento/slides'),
+      app('sd-ws-workbook', 'A workbook', 'bento/dash'),
+      app('sd-ws-drawing', 'A drawing', 'bento/draw'),
+      ...doc.pages,
+    ],
+  }
 }

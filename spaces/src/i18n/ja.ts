@@ -912,6 +912,7 @@ export const ja: Catalog = {
   "Export PDF (print)": "PDF 書き出し（印刷）",
   "Save as… — copy, new space, password": "別名で保存… — コピー・新しいスペース・パスワード",
   "About bento/spaces — version, updates, licenses": "bento/spaces について — バージョン・更新・ライセンス",
+  "About jlbento workspace — version, updates, licenses": "jlbento workspace について — バージョン・更新・ライセンス",
   "Add text — a heading, a list, a quote, a callout or a divider": "テキストを追加 — 見出し・リスト・引用・コールアウト・区切り線",
   "Add an image, a video, audio or a card": "画像・動画・音声・カードを追加",
   "Add a table — edit the cells in place": "表を追加 — セルはその場で編集",

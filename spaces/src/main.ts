@@ -50,7 +50,7 @@ import { recordOnSave } from './history.ts'
 import { projectForCopy } from '../../kernel/src/docfields.ts'
 import { SPACES_FIELDS } from './docclass.ts'
 import { downloadMarkdown, launchUpdateCheck } from './about'
-import { WORKSPACE, CHANNEL } from './workspace.ts'
+import { WORKSPACE, CHANNEL, workspaceStarter } from './workspace.ts'
 
 configureApp({
   // The workspace build is its own app: its own id (a spaces release must
@@ -108,7 +108,7 @@ if (envelope) {
     // THE ONLY path to the starter. Anything else that failed to parse is
     // someone's data, and replacing it with an empty space would be a loss the
     // first ⌘S makes permanent.
-    const doc = starterDoc()
+    const doc = workspaceStarter(starterDoc())
     doc.docId = uid('doc')
     boot(doc, [], undefined)
   } else {

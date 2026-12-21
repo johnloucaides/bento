@@ -912,6 +912,7 @@ export const zh_Hant: Catalog = {
   "Export PDF (print)": "匯出 PDF（列印）",
   "Save as… — copy, new space, password": "另存為… — 副本、新空間、密碼",
   "About bento/spaces — version, updates, licenses": "關於 bento/spaces — 版本、更新、授權",
+  "About jlbento workspace — version, updates, licenses": "關於 jlbento workspace — 版本、更新、授權",
   "Add text — a heading, a list, a quote, a callout or a divider": "新增文字 — 標題、清單、引言、標註或分隔線",
   "Add an image, a video, audio or a card": "新增圖片、影片、音訊或卡片",
   "Add a table — edit the cells in place": "新增表格 — 直接編輯儲存格",

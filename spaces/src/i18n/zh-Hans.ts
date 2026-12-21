@@ -912,6 +912,7 @@ export const zh_Hans: Catalog = {
   "Export PDF (print)": "导出 PDF（打印）",
   "Save as… — copy, new space, password": "另存为… — 副本、新空间、密码",
   "About bento/spaces — version, updates, licenses": "关于 bento/spaces — 版本、更新、许可证",
+  "About jlbento workspace — version, updates, licenses": "关于 jlbento workspace — 版本、更新、许可证",
   "Add text — a heading, a list, a quote, a callout or a divider": "添加文本 — 标题、列表、引用、标注或分隔线",
   "Add an image, a video, audio or a card": "添加图片、视频、音频或卡片",
   "Add a table — edit the cells in place": "添加表格 — 直接编辑单元格",

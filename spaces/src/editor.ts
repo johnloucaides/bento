@@ -374,10 +374,15 @@ export class Editor {
       '<rect x="5" y="5" width="7" height="22" rx="2.5" fill="#5E7699"/>' +
       '<rect x="14" y="5" width="13" height="10" rx="2.5" fill="#FF9E8A"/>' +
       '<rect x="14" y="17" width="13" height="10" rx="2.5" fill="#F0EBE0"/>' +
-      '</svg><b class="sp-mark-word">bento<span>/</span>spaces</b>'
-    // slides' wording with spaces' name: what the mark opens, and what is in it
-    mark.title = t('About bento/spaces — version, updates, licenses')
-    mark.setAttribute('aria-label', t('About bento/spaces — version, updates, licenses'))
+      '</svg>' + (WORKSPACE
+        ? '<b class="sp-mark-word">jlbento<span>/</span>workspace</b>'
+        : '<b class="sp-mark-word">bento<span>/</span>spaces</b>')
+    // slides' wording with spaces' name: what the mark opens, and what is in it.
+    // The workspace says it is the workspace: it looks like spaces, and its
+    // name is the first sign that the other apps are in it.
+    const about = WORKSPACE ? t('About jlbento workspace — version, updates, licenses') : t('About bento/spaces — version, updates, licenses')
+    mark.title = about
+    mark.setAttribute('aria-label', about)
     mark.addEventListener('click', () => this.openAbout())
 
     // THE UPDATE CHIP — slides' peach pill beside the wordmark, present ONLY
@@ -1034,6 +1039,25 @@ export class Editor {
     acts.append(graphB, split)
     head.append(acts)
     this.sidebar.append(head)
+    // THE OTHER APPS, IN SIGHT. A workspace's decks, workbooks and drawings
+    // are what it is for, and behind ＋ ▾ nobody found them: the file looked
+    // like plain spaces. So the page list says so first, as three buttons (the
+    // same commands as the menu's Other apps rows, which stay).
+    if (WORKSPACE && !this.store.readOnly) {
+      const strip = el('div', 'sp-appstrip')
+      strip.append(el('span', 'sp-side-title', t('Other apps')))
+      const row3 = el('div', 'sp-appstrip-row')
+      for (const [format, label] of [['bento/slides', t('New deck')], ['bento/dash', t('New workbook')], ['bento/draw', t('New drawing')]] as [AppFormat, string][]) {
+        const btn = el('button', 'sp-appnew') as HTMLButtonElement
+        btn.type = 'button'
+        btn.title = label
+        btn.append(el('span', 'sp-appnew-icon', APP_ICON[format]), el('span', 'sp-appnew-label', label))
+        btn.addEventListener('click', () => { this.closeDrawer(); this.newAppPage(format) })
+        row3.append(btn)
+      }
+      strip.append(row3)
+      this.sidebar.append(strip)
+    }
 
     const list = el('ul', 'sp-tree')
     for (const { page, depth } of s.tree()) {
