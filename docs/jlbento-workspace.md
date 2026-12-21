@@ -113,6 +113,12 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 ## Limits
 
 - A kept app (above) is megabytes: a space carries each build it holds once.
+- A kept app is not in version history (like the asset pool); the pages'
+  documents are. A version restored after its app was dropped shows the
+  page's note instead of the app.
+- A new document from a kept app (*New …*) is an empty block until its app
+  first saves into the workspace: opened again before that, the app starts
+  a new one. A bundled app's new document is made by the workspace instead.
 
 - Each save an app makes into the workspace is one step of the workspace's
   undo. Undoing it (or restoring an older version of the workspace) reopens

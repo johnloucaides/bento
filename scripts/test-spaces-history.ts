@@ -137,13 +137,13 @@ console.log('\n2. what is covered comes from the field map\n')
 {
   const derived = Object.keys(SPACES_FIELDS).filter((k) =>
     (SPACES_FIELDS as Record<string, string>)[k] === 'content' &&
-    !['assets', 'format', 'version'].includes(k) && !SPACES_NOT_EDIT.has(k))
+    !['assets', 'apps', 'format', 'version'].includes(k) && !SPACES_NOT_EDIT.has(k))
   ok(J(HISTORY_FIELDS) === J(derived),
-    `HISTORY_FIELDS is the map's content class minus assets, encoding tags and not-edit fields (${HISTORY_FIELDS.join(', ')})`)
+    `HISTORY_FIELDS is the map's content class minus assets, kept apps, encoding tags and not-edit fields (${HISTORY_FIELDS.join(', ')})`)
   for (const k of ['title', 'home', 'theme', 'pages', 'footnotes', 'templates', 'journalTemplate', 'design', 'designs', 'policy', 'fonts']) {
     ok((HISTORY_FIELDS as readonly string[]).includes(k), `covers \`${k}\``)
   }
-  for (const k of ['assets', 'modified', 'format', 'version', 'docId', 'collab', 'readonly', 'template', 'revisions', 'trail']) {
+  for (const k of ['assets', 'apps', 'modified', 'format', 'version', 'docId', 'collab', 'readonly', 'template', 'revisions', 'trail']) {
     ok(!(HISTORY_FIELDS as readonly string[]).includes(k), `does not cover \`${k}\``)
   }
   const hsrc = readFileSync(join(process.cwd(), 'spaces/src/history.ts'), 'utf8')

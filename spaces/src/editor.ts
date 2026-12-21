@@ -5685,7 +5685,9 @@ export class Editor {
     s.commit(() => {
       s.doc.pages.push(...plan.pages)
       if (Object.keys(plan.assets).length) Object.assign((s.doc.assets ??= {}), plan.assets)
-      if (Object.keys(plan.apps).length) s.doc.apps = { ...(s.doc.apps ?? {}), ...plan.apps }
+      // an app this space has already stays as it is: the key is the hash of
+      // its shell, so an arriving entry under it is the same app or a forgery
+      if (Object.keys(plan.apps).length) s.doc.apps = { ...plan.apps, ...(s.doc.apps ?? {}) }
       if (plan.fonts.length) (s.doc.fonts ??= []).push(...plan.fonts)
       // ADDITIONS ONLY here (unlike the Markdown path, whose plan starts from
       // this table): planGraft returns what the host does not already hold.

@@ -110,8 +110,10 @@ export const HISTORY_MAX = 60
 export const HISTORY_FOLD = 2
 
 /** Content-class fields that are NOT the space's writing: the asset pool
- *  (bytes, never duplicated) and the format's own encoding tags. */
-const NOT_COVERED = new Set<string>(['assets', 'format', 'version'])
+ *  (bytes, never duplicated), the apps a workspace keeps from imported files
+ *  (megabytes of code each, content-addressed like assets: a page's document
+ *  is still covered, in `pages`) and the format's own encoding tags. */
+const NOT_COVERED = new Set<string>(['assets', 'apps', 'format', 'version'])
 
 /** The content-class field names, as a type — so a field classed otherwise
  *  can never be named here. */
