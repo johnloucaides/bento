@@ -36,7 +36,9 @@
 import { CAP_FIELDS } from '../../kernel/src/docfields.ts'
 import type { SpacesDoc, Page, Block } from './model.ts'
 
-type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string> }
+/** An app bundled from outside this repository (vite.config.ts, WORKSPACE_EXTRA_APPS). */
+export interface ExtraApp { format: string; newLabel: string; untitled: string; icon: string }
+type Bundle = { blanks: Record<string, Record<string, unknown>>; bridge: string; shells: Record<string, string>; extras?: ExtraApp[] }
 // Set by spaces/vite.config.ts: null in plain spaces, the shells in the
 // workspace build. Absent (undefined) where the source is bundled some other
 // way, as the node rigs do.
@@ -51,6 +53,7 @@ const bundle: Bundle | null = typeof __BENTO_WORKSPACE_BUNDLE__ !== 'undefined' 
 const unmask = (s: string) => s.replaceAll('\uE000', '<').replaceAll('\uE001', '"')
 export const WORKSPACE: Bundle | null = bundle && {
   blanks: bundle.blanks,
+  extras: bundle.extras ?? [],
   bridge: unmask(bundle.bridge),
   shells: Object.fromEntries(Object.entries(bundle.shells).map(([k, v]) => [k, unmask(v)])),
 }
@@ -60,14 +63,20 @@ export const CHANNEL: 'workspace' | 'spaces' = WORKSPACE ? 'workspace' : 'spaces
 
 /** The documents a workspace page can hold, by their `format`. */
 export const APP_FORMATS = ['bento/slides', 'bento/dash', 'bento/draw'] as const
-export type AppFormat = typeof APP_FORMATS[number]
-export const isAppFormat = (f: unknown): f is AppFormat => APP_FORMATS.includes(f as AppFormat)
+/** The apps bundled from outside this repository, in manifest order. */
+export const EXTRA_APPS: readonly ExtraApp[] = WORKSPACE?.extras ?? []
+export type AppFormat = string
+export const isAppFormat = (f: unknown): f is AppFormat =>
+  typeof f === 'string' && ((APP_FORMATS as readonly string[]).includes(f) || EXTRA_APPS.some((a) => a.format === f))
 
 /** A page's other-app document. `block` is `#bento-doc`'s body, verbatim. */
 export interface AppDoc { format: string; block: string }
 
 /** The default icon of each kind, used when the page has none of its own. */
-export const APP_ICON: Record<AppFormat, string> = { 'bento/slides': '🎞️', 'bento/dash': '📊', 'bento/draw': '✏️' }
+export const APP_ICON: Record<AppFormat, string> = {
+  'bento/slides': '🎞️', 'bento/dash': '📊', 'bento/draw': '✏️',
+  ...Object.fromEntries(EXTRA_APPS.map((a) => [a.format, a.icon])),
+}
 
 /**
  * A new, empty document of `format`, titled `title`, as a document block.

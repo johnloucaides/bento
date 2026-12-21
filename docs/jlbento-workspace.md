@@ -113,3 +113,22 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 - A deck, workbook or drawing that was encrypted with a password is kept and
   opens with its password prompt, but cannot be imported if the file says
   nothing about its kind.
+
+## Apps from outside this repository
+
+A workspace can bundle an app that is not built here, such as the PEFA-SAR
+review tool, without any of its source entering this repository. Build with
+`WORKSPACE_EXTRA_APPS=<manifest.json>`:
+
+```json
+{ "apps": [{ "format": "bento/review", "newLabel": "New review", "untitled": "Untitled review",
+             "icon": "🛡️", "shell": "Bento_Review.bento.html", "blank": { "format": "bento/review", "title": "" } }] }
+```
+
+`shell` is the app's built single file, relative to the manifest. The app then
+has its own *New …* entry beside deck, workbook and drawing, and **Import a
+Bento file…** takes its files. The format must not already be bundled, and
+`blank` must be a document of that format. The build refuses both. The shell
+is masked like the others (one `#bento-doc` in the workspace file), and its
+release is the workspace's, never its own. Test:
+`node scripts/test-workspace-extra-apps.mjs`.

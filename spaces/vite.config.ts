@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 
@@ -14,6 +16,13 @@ const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 
 // plain spaces build, which carries none of their bytes, and in the workspace
 // build each shell as a string, a blank document of each kind, and the host
 // bridge. Build the three shells first (build:workspace does).
+//
+// EXTERNAL APPS (WORKSPACE_EXTRA_APPS=<manifest.json>). A workspace can also
+// carry apps that are not in this repository, from a manifest of
+// `{ apps: [{ format, newLabel, untitled, icon, shell, blank }] }`: `shell` is
+// the path (relative to the manifest) of that app's built single file, and
+// `blank` its new, empty document. Only the built file's bytes enter the
+// workspace; no source of the app is read or committed here.
 const WORKSPACE = process.env.WORKSPACE === '1'
 async function workspaceBundle(): Promise<unknown> {
   if (!WORKSPACE) return null
@@ -39,15 +48,31 @@ async function workspaceBundle(): Promise<unknown> {
     format: 'bento/dash', title: '', sheets: [{ id: 'sheet-1', name: 'Sheet 1', kind: 'canvas', cells: {} }],
   }))
   if (!dashBlank.ok) throw new Error('workspace: a blank bento/dash workbook did not parse')
-  return {
-    blanks: { 'bento/slides': slides.newDoc(), 'bento/dash': dashBlank.doc, 'bento/draw': draw.emptyDoc('') },
-    bridge: read('../home/bridge.js'),
-    shells: {
-      'bento/slides': read('../slides/dist-single/Bento_Slides.bento.html'),
-      'bento/dash': read('../dash/dist-single/Bento_Dash.bento.html'),
-      'bento/draw': read('../draw/dist-single/Bento_Draw.bento.html'),
-    },
+  const blanks: Record<string, unknown> = { 'bento/slides': slides.newDoc(), 'bento/dash': dashBlank.doc, 'bento/draw': draw.emptyDoc('') }
+  const shells: Record<string, string> = {
+    'bento/slides': read('../slides/dist-single/Bento_Slides.bento.html'),
+    'bento/dash': read('../dash/dist-single/Bento_Dash.bento.html'),
+    'bento/draw': read('../draw/dist-single/Bento_Draw.bento.html'),
   }
+  const extras: { format: string; newLabel: string; untitled: string; icon: string }[] = []
+  const manifestPath = process.env.WORKSPACE_EXTRA_APPS
+  if (manifestPath) {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    for (const a of Array.isArray(manifest?.apps) ? manifest.apps : []) {
+      const str = (k: string) => {
+        if (typeof a?.[k] !== 'string' || !a[k]) throw new Error(`${manifestPath}: an app has no "${k}"`)
+        return a[k] as string
+      }
+      const format = str('format')
+      if (!/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(format)) throw new Error(`${manifestPath}: "${format}" is not a format id`)
+      if (format in shells) throw new Error(`${manifestPath}: "${format}" is already bundled`)
+      if (!a.blank || typeof a.blank !== 'object' || a.blank.format !== format) throw new Error(`${manifestPath}: ${format}'s "blank" must be a document of that format`)
+      shells[format] = read(pathToFileURL(resolve(dirname(manifestPath), str('shell'))).href)
+      blanks[format] = a.blank
+      extras.push({ format, newLabel: str('newLabel'), untitled: str('untitled'), icon: str('icon') })
+    }
+  }
+  return { blanks, bridge: read('../home/bridge.js'), shells, extras }
 }
 const bundle = await workspaceBundle()
 

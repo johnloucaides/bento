@@ -123,3 +123,7 @@ jobs:
         # one document block in the shell, none of the apps in plain spaces.
         # The rig builds the workspace and runs the splice gate on it first.
         run: node scripts/test-spaces-workspace-browser.mjs
+      - name: An external app in the jlbento workspace
+        # WORKSPACE_EXTRA_APPS bundles an app built outside this repository; a
+        # clashing format or a blank of another format is refused.
+        run: node scripts/test-workspace-extra-apps.mjs
