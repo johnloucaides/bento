@@ -71,7 +71,7 @@ import * as shareModule from './share.ts'
 import { readerNav, readingCopy } from './reading.ts'
 import { ICONS, type IconName } from './icons'
 import { barMenu, anchoredMenu, row, caption, extra, keys, type Menu } from './menus.ts'
-import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, type AppFormat } from './workspace.ts'
+import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exportName, download, blankBlock, shellKey, appTrusted, trustApp } from './workspace.ts'
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
@@ -167,6 +167,11 @@ export function setReaderWidth(v: 'wide' | 'full' | undefined): void {
   } catch { /* a locked-down origin just gets the default */ }
 }
 
+/** The icon of a page whose app came with an imported file. */
+const KEPT_ICON = '🧩'
+/** How a kept app is named on screen: its format's last word ("bento/review" → "review"). */
+const appWord = (format: string): string => format.slice(format.lastIndexOf('/') + 1)
+
 export class Editor {
   readonly store: Store
   private root: HTMLElement
@@ -179,7 +184,7 @@ export class Editor {
    * page in view.
    */
   private appLayer!: HTMLElement
-  private apps = new Map<string, { format: string; wrap: HTMLElement; synced(): string | null; dispose(): void }>()
+  private apps = new Map<string, { format: string; shell?: string; wrap: HTMLElement; synced(): string | null; dispose(): void }>()
   private sidebar!: HTMLElement
   private statusEl!: HTMLElement
   private overlay: HTMLElement | null = null
@@ -1047,12 +1052,19 @@ export class Editor {
       const strip = el('div', 'sp-appstrip')
       strip.append(el('span', 'sp-side-title', t('Other apps')))
       const row3 = el('div', 'sp-appstrip-row')
-      for (const [format, label] of [['bento/slides', t('New deck')], ['bento/dash', t('New workbook')], ['bento/draw', t('New drawing')]] as [AppFormat, string][]) {
+      const kinds: { label: string; icon: string; run(): void }[] = [
+        { label: t('New deck'), icon: APP_ICON['bento/slides'], run: () => this.newAppPage('bento/slides') },
+        { label: t('New workbook'), icon: APP_ICON['bento/dash'], run: () => this.newAppPage('bento/dash') },
+        { label: t('New drawing'), icon: APP_ICON['bento/draw'], run: () => this.newAppPage('bento/draw') },
+        // and one for each app this space keeps from an imported file
+        ...this.keptApps().map((k) => ({ label: t('New {app}', { app: appWord(k.format) }), icon: KEPT_ICON, run: () => this.newAppPage(k.format, undefined, '', [], k.key) })),
+      ]
+      for (const k of kinds) {
         const btn = el('button', 'sp-appnew') as HTMLButtonElement
         btn.type = 'button'
-        btn.title = label
-        btn.append(el('span', 'sp-appnew-icon', APP_ICON[format]), el('span', 'sp-appnew-label', label))
-        btn.addEventListener('click', () => { this.closeDrawer(); this.newAppPage(format) })
+        btn.title = k.label
+        btn.append(el('span', 'sp-appnew-icon', k.icon), el('span', 'sp-appnew-label', k.label))
+        btn.addEventListener('click', () => { this.closeDrawer(); k.run() })
         row3.append(btn)
       }
       strip.append(row3)
@@ -5673,6 +5685,7 @@ export class Editor {
     s.commit(() => {
       s.doc.pages.push(...plan.pages)
       if (Object.keys(plan.assets).length) Object.assign((s.doc.assets ??= {}), plan.assets)
+      if (Object.keys(plan.apps).length) s.doc.apps = { ...(s.doc.apps ?? {}), ...plan.apps }
       if (plan.fonts.length) (s.doc.fonts ??= []).push(...plan.fonts)
       // ADDITIONS ONLY here (unlike the Markdown path, whose plan starts from
       // this table): planGraft returns what the host does not already hold.
@@ -6535,16 +6548,54 @@ export class Editor {
     row(m, { icon: APP_ICON['bento/slides'], label: t('New deck'), run: () => this.newAppPage('bento/slides') })
     row(m, { icon: APP_ICON['bento/dash'], label: t('New workbook'), run: () => this.newAppPage('bento/dash') })
     row(m, { icon: APP_ICON['bento/draw'], label: t('New drawing'), run: () => this.newAppPage('bento/draw') })
-    row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook or drawing, kept in this space'), run: () => this.importAppFile() })
+    for (const k of this.keptApps()) row(m, { icon: KEPT_ICON, label: t('New {app}', { app: appWord(k.format) }), run: () => this.newAppPage(k.format, undefined, '', [], k.key) })
+    row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook, drawing or a file from another Bento app, kept in this space'), run: () => this.importAppFile() })
   }
 
   // ── workspace pages (src/workspace.ts) ──────────────────────────────────────
 
-  /** A page holding a new, empty document of `format`'s app. */
-  private newAppPage(format: AppFormat, title?: string, block?: string, langs: string[] = []): void {
-    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook') : t('Untitled drawing'))
-    const page = newPage(name, { icon: APP_ICON[format], blocks: [], app: { format, block: block ?? blankBlock(format, name), ...(langs.length ? { langs } : {}) } })
-    this.store.commit(() => { this.store.doc.pages.push(page) })
+  /**
+   * The apps this space keeps from imported files (SpacesDoc.apps), one per
+   * kind of document: the one imported last, which is what *New …* makes a
+   * document in. Pages keep opening in the build they came with.
+   */
+  private keptApps(): { format: string; key: string }[] {
+    const by = new Map<string, string>()
+    for (const [key, a] of Object.entries(this.store.doc.apps ?? {})) {
+      if (a && typeof a.format === 'string' && typeof a.html === 'string' && !isAppFormat(a.format)) by.set(a.format, key)
+    }
+    return [...by].map(([format, key]) => ({ format, key }))
+  }
+
+  /** The kept app a page names, when the space has it and it is of the page's kind. */
+  private keptFor(app: NonNullable<Page['app']>): string | undefined {
+    if (!app.shell) return undefined
+    const k = Object.hasOwn(this.store.doc.apps ?? {}, app.shell) ? this.store.doc.apps![app.shell] : undefined
+    return k && k.format === app.format && typeof k.html === 'string' ? k.html : undefined
+  }
+
+  /**
+   * A page holding a document of `format`'s app: a new, empty one unless
+   * `block` is given. `shell` names the kept app it runs in; `keep` puts that
+   * app in the space in the same step, so one undo takes back both.
+   */
+  private newAppPage(format: string, title?: string, block?: string, langs: string[] = [], shell?: string, keep?: { format: string; html: string }): void {
+    const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook')
+      : format === 'bento/draw' ? t('Untitled drawing') : t('Untitled {app}', { app: appWord(format) }))
+    // a kept app's new document is an empty block: the app starts its own
+    const fresh = isAppFormat(format) ? blankBlock(format, name) : ''
+    const page = newPage(name, { icon: isAppFormat(format) ? APP_ICON[format] : KEPT_ICON, blocks: [],
+      app: { format, block: block ?? fresh, ...(langs.length ? { langs } : {}), ...(shell ? { shell } : {}) } })
+    this.store.commit(() => {
+      const d = this.store.doc
+      d.pages.push(page)
+      if (shell && keep) {
+        d.apps = { ...(d.apps ?? {}), [shell]: keep }
+        // an app no page opens in any more goes (each is megabytes)
+        const used = new Set(d.pages.map((p) => p.app?.shell).filter(Boolean))
+        for (const k of Object.keys(d.apps)) if (!used.has(k)) delete d.apps[k]
+      }
+    })
     this.store.goToPage(page.id)
   }
 
@@ -6564,7 +6615,12 @@ export class Editor {
         return
       }
       const fromName = f.name.replace(/\.bento\.html?$|\.html?$/i, '')
-      this.newAppPage(got.format, got.title || fromName, got.block, got.langs)
+      if (got.shell === undefined) { this.newAppPage(got.format, got.title || fromName, got.block, got.langs); return }
+      const key = await shellKey(got.shell)
+      if (!key) { this.status(t('{name} carries its own app, which this browser cannot keep here.', { name: f.name })); return }
+      // choosing the file is the go-ahead to run the app it brought
+      trustApp(key)
+      this.newAppPage(got.format, got.title || fromName, got.block, got.langs, key, { format: got.format, html: got.shell })
     })
     input.click()
   }
@@ -6576,7 +6632,7 @@ export class Editor {
     this.main.style.display = 'none'
     this.appLayer.style.display = 'flex'
     let open = this.apps.get(page.id)
-    if (open && open.format !== app.format) { open.dispose(); open.wrap.remove(); this.apps.delete(page.id); open = undefined }
+    if (open && (open.format !== app.format || open.shell !== app.shell)) { open.dispose(); open.wrap.remove(); this.apps.delete(page.id); open = undefined }
     if (!open) {
       const wrap = el('div', 'sp-appwrap')
       const head = el('div', 'sp-apphead')
@@ -6603,37 +6659,69 @@ export class Editor {
       save.title = t('Download this document as its own .bento.html file')
       save.addEventListener('click', () => {
         const p = this.store.index.page.get(page.id)
-        if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title))
+        if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title), this.keptFor(p.app))
       })
       head.append(title, save)
       wrap.append(head)
       const id = page.id
-      const mounted = WORKSPACE && isAppFormat(app.format)
-        ? mountApp(app.format, exportName(page.title || page.id), {
+      const kept = this.keptFor(app)
+      const mount = () => mountApp(app.format, exportName(page.title || page.id), {
           block: () => this.store.index.page.get(id)?.app?.block ?? '',
           langs: () => this.store.index.page.get(id)?.app?.langs ?? [],
           // the app's own "Save a copy…": protected like the header's export
-          saveCopy: (name, block, langs) => this.exportProtected(app.format, block, langs, name),
+          saveCopy: (name, block, langs) => this.exportProtected(app.format, block, langs, name, kept),
           // A commit, not a touch: each save from an app is one undo step and
           // tells every 'doc' listener (recovery checkpoints, live sync).
           // Read-only refuses, and the app is told its save did not happen.
           write: (block, langs) => {
             const p = this.store.index.page.get(id)
             if (!p?.app || this.store.readOnly) return false
-            const format = p.app.format
-            this.store.commit(() => { p.app = { format, block, ...(langs.length ? { langs } : {}) } })
+            const { format, shell } = p.app
+            this.store.commit(() => { p.app = { format, block, ...(langs.length ? { langs } : {}), ...(shell ? { shell } : {}) } })
             return true
           },
+        }, kept)
+      let mounted: ReturnType<typeof mountApp> = null
+      if (WORKSPACE && kept !== undefined) {
+        // AN APP THAT CAME WITH A FILE runs once this browser has been told
+        // to run it (workspace.ts appTrusted): asked here, the first time.
+        const gate = el('div', 'sp-appgate')
+        gate.append(
+          el('p', '', t('This page opens in {app}, an app that came with a file imported into this workspace.', { app: app.format })),
+          el('p', 'sp-empty', t('It runs walled off from the workspace and can read and save only this page. Run it only if you trust where the file came from.')))
+        const run = el('button', 'sp-btn sp-primary', t('Run this app')) as HTMLButtonElement
+        run.type = 'button'
+        gate.append(run)
+        const start = () => {
+          if (mounted) return
+          mounted = mount()
+          gate.remove()
+          if (mounted) wrap.append(mounted.frame)
+          else { save.disabled = true; wrap.append(el('p', 'sp-empty', t('This page holds a document this workspace cannot open ({format}).', { format: app.format }))) }
+        }
+        run.addEventListener('click', async () => {
+          run.disabled = true
+          const key = app.shell!
+          if (await shellKey(kept) !== key) {
+            gate.append(el('p', 'sp-empty', t('This app is not the one this workspace recorded for it, so it will not run.')))
+            return
+          }
+          trustApp(key)
+          start()
         })
-        : null
+        wrap.append(gate)
+        void appTrusted(app.shell!, kept).then((ok) => { if (ok) start() })
+      } else if (WORKSPACE && isAppFormat(app.format)) {
+        mounted = mount()
+      }
       if (mounted) wrap.append(mounted.frame)
-      else {
+      else if (!(WORKSPACE && kept !== undefined)) {
         save.disabled = true
         wrap.append(el('p', 'sp-empty', WORKSPACE
           ? t('This page holds a document this workspace cannot open ({format}).', { format: app.format })
           : t('This page holds a {format} document. Open this file in jlbento workspace to edit it.', { format: app.format })))
       }
-      open = { format: app.format, wrap, synced: () => mounted ? mounted.synced() : null, dispose: () => mounted?.dispose() }
+      open = { format: app.format, shell: app.shell, wrap, synced: () => mounted ? mounted.synced() : null, dispose: () => mounted?.dispose() }
       this.apps.set(page.id, open)
       this.appLayer.append(wrap)
     }
@@ -6659,7 +6747,7 @@ export class Editor {
    * written: the export fails closed, as a save would. Resolves true when a
    * file was downloaded.
    */
-  private async exportProtected(format: string, block: string, langs: readonly string[], name: string): Promise<boolean> {
+  private async exportProtected(format: string, block: string, langs: readonly string[], name: string, kept?: string): Promise<boolean> {
     let body = block
     if (!parseEnvelope(block)) {
       let doc: unknown
@@ -6671,7 +6759,7 @@ export class Editor {
         }
       }
     }
-    const file = fileFor(format, body, langs)
+    const file = fileFor(format, body, langs, kept)
     if (!file) return false
     download(name, file)
     return true
@@ -6690,7 +6778,7 @@ export class Editor {
     for (const [id, a] of this.apps) {
       const app = this.store.index.page.get(id)?.app
       const synced = a.synced()
-      if (app && app.format === a.format && (synced === null || synced === app.block)) continue
+      if (app && app.format === a.format && app.shell === a.shell && (synced === null || synced === app.block)) continue
       a.dispose(); a.wrap.remove(); this.apps.delete(id)
     }
   }

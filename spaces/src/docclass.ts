@@ -57,6 +57,8 @@ export const SPACES_FIELDS = {
   designs: 'content',
   // the asset pool
   assets: 'content',
+  // apps a workspace keeps from imported files (workspace.ts): its pages open in them
+  apps: 'content',
   footnotes: 'content',
   fonts: 'content',
   templates: 'content',

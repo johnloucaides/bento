@@ -260,6 +260,10 @@ export function extractSpace(
     modified: opts.now ?? new Date().toISOString(),
   }
   if (!Object.keys(assets).length) delete out.assets
+  // the apps that travelled pages open in (workspace.ts), and no others
+  const apps = keptAppsOf(pages, doc)
+  if (Object.keys(apps).length) out.apps = apps
+  else delete out.apps
   if (!fonts.length) delete out.fonts
   // Two things the duplicate tier keeps and an EXTRACT must not, because an
   // extract is a few pages of a space, not the space:
@@ -303,6 +307,9 @@ export interface GraftPlan {
   pages: Page[]
   /** asset entries to add — already keyed so nothing in the host is overwritten */
   assets: Record<string, string>
+  /** kept apps the arriving pages open in (workspace.ts): keyed by their
+   *  shell's hash, so one the host has already is the same app */
+  apps: NonNullable<SpacesDoc['apps']>
   fonts: NonNullable<SpacesDoc['fonts']>
   /** notes to ADD to the host's table — already deconflicted, and the arriving
    *  references already rewritten to match (src/footnotes.ts) */
@@ -498,6 +505,7 @@ export function planGraft(
     pages,
     footnotes,
     assets,
+    apps: keptAppsOf(pages, incoming),
     fonts,
     stats: {
       pages: pages.length,
@@ -508,4 +516,14 @@ export function planGraft(
       assets: Object.keys(assets).length,
     },
   }
+}
+
+/** The kept apps (SpacesDoc.apps) that `pages` open in, from `doc`. */
+function keptAppsOf(pages: readonly Page[], doc: SpacesDoc): NonNullable<SpacesDoc['apps']> {
+  const out: NonNullable<SpacesDoc['apps']> = {}
+  for (const p of pages) {
+    const k = p.app?.shell
+    if (k && Object.hasOwn(doc.apps ?? {}, k)) out[k] = doc.apps![k]
+  }
+  return out
 }

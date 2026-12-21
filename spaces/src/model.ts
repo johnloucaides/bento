@@ -333,8 +333,10 @@ export interface Page {
    * exactly as the app wrote it. A workspace opens it in that app; the page's
    * `blocks` stay empty. Absent on every ordinary page, and a build that does
    * not bundle the app shows a note and round-trips the field untouched.
+   * `shell`, when present, names the app in `SpacesDoc.apps` that runs it: an
+   * app the workspace does not bundle, kept from the file it was imported from.
    */
-  app?: { format: string; block: string; langs?: string[] }
+  app?: { format: string; block: string; langs?: string[]; shell?: string }
   /**
    * How wide this page's column is: absent = the theme measure (prose),
    * 'wide' = room for a board, 'full' = the whole window.
@@ -438,6 +440,14 @@ export interface SpacesDoc {
    */
   designs?: Record<string, unknown>
   assets?: Record<string, string>
+  /**
+   * APPS THIS FILE CARRIES (jlbento workspace, src/workspace.ts): Bento apps
+   * the workspace does not bundle, each kept from a file imported into it, by
+   * the SHA-256 of its normalised shell (keptShell). A page whose
+   * `app.shell` names one opens in it. `html` is that app's file with an empty
+   * document block; `format` is the kind of document it opens.
+   */
+  apps?: Record<string, { format: string; html: string }>
   /**
    * FOOTNOTES, by label → inline html. See src/footnotes.ts for the whole
    * design; the two things that belong in the FORMAT's own file are these.

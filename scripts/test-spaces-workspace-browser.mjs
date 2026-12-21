@@ -21,7 +21,12 @@
 //   5. "Save as standalone file" writes a file the app opens on its own;
 //   6. importing that file makes a page again;
 //   7. the shell carries exactly one document block (the bundled shells are
-//      masked, PLATFORM §2), and the plain spaces build carries none of them.
+//      masked, PLATFORM §2), and the plain spaces build carries none of them;
+//   8. a file from an app the workspace does not bundle (bento/type stands in
+//      for one, such as PEFA-SAR) brings its own app: kept once in the space,
+//      run like the bundled ones, saved into, offered as New …, and in a
+//      browser that has not run it yet asked about before it runs, and
+//      refused when the space files other code under its key.
 //
 // Mutations: drop the stamp fix in home/bridge.js → section 2 goes red; take
 // the masking out of spaces/vite.config.ts → section 7 goes red.
@@ -34,6 +39,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 const shellUrl = new URL('../spaces/dist-workspace/Bento_Workspace.bento.html', import.meta.url)
 const plainUrl = new URL('../spaces/dist-single/Bento_Spaces.bento.html', import.meta.url)
+const typeUrl = new URL('../type/dist-single/Bento_Type.bento.html', import.meta.url)
 // build the workspace from the app shells on disk, then the splice gate
 const root = fileURLToPath(new URL('..', import.meta.url))
 // (--no-build reuses the shell already built: for several runs side by side)
@@ -256,6 +262,91 @@ try {
   ok(out2.includes('id="bento-lang-xx"') && out2.includes('LANGMARK') && (out2.match(/id="bento-doc"/g) || []).length === 1,
     'its standalone file carries the language pack again')
 
+  // ---- 8: a file that brings its own app ---------------------------------------
+  // bento/type is not bundled, so a type file stands in for one from an app
+  // that lives elsewhere. Its document: the shell's own starter, retitled.
+  let typeBuilt = true
+  try { statSync(typeUrl) } catch { typeBuilt = false }
+  ok(typeBuilt, 'bento/type is built (npm run build:single in type), to stand in for an app the workspace does not bundle')
+  if (typeBuilt) {
+    const typePage = await context.newPage()
+    await typePage.goto(typeUrl.href)
+    await typePage.waitForFunction(() => window.bento?.doc, null, { timeout: 20000 })
+    const typeDoc = await typePage.evaluate(() => ({ ...structuredClone(window.bento.doc), title: 'KEPTMARK note' }))
+    await typePage.close()
+    const typeFile = join(dir, 'note.bento.html')
+    writeFileSync(typeFile, readFileSync(typeUrl, 'utf8').replace(/(<script type="application\/bento\+json" id="bento-doc">)[\s\S]*?(<\/script>)/,
+      (_m, a, b) => a + JSON.stringify(typeDoc).replace(/</g, '\\u003c') + b))
+    const chooser8 = fresh.waitForEvent('filechooser')
+    await fresh.locator('.sp-newmenu').first().click()
+    await fresh.getByRole('menuitem', { name: 'Import a Bento file…' }).click()
+    await (await chooser8).setFiles(typeFile)
+    await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app?.format === 'bento/type'), null, { timeout: 10000 }).catch(() => {})
+    const kept = await fresh.evaluate(() => {
+      const d = window.bento.doc, p = d.pages.find((x) => x.app?.format === 'bento/type')
+      return { key: p?.app.shell ?? '', apps: Object.keys(d.apps ?? {}), format: d.apps?.[p?.app.shell]?.format, title: p?.title, empty: (d.apps?.[p?.app.shell]?.html ?? '').includes('KEPTMARK') }
+    })
+    ok(kept.title === 'KEPTMARK note' && /^[0-9a-f]{64}$/.test(kept.key) && kept.apps.length === 1 && kept.apps[0] === kept.key && kept.format === 'bento/type' && !kept.empty,
+      'a file from an app the workspace does not bundle is kept: a page, and its app once in the space (without the document)')
+    const typeFrame = () => fresh.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html')
+    const bootedAs = async (loc) => { for (let i = 0; i < 80; i++) { const f = await loc().evaluate(() => window.bento?.format ?? null).catch(() => null); if (f) return f; await fresh.waitForTimeout(250) } return null }
+    ok(await bootedAs(typeFrame) === 'bento/type', 'the page opens in the app the file brought (no question: importing it was the go-ahead)')
+    // an edit saved inside it lands in the workspace, and the page keeps its app
+    await typeFrame().evaluate(() => { window.bento.doc.title = 'KEPTMARK note TYPEMARK' })
+    await fresh.locator('.sp-appwrap:visible .sp-appframe').click({ position: { x: 300, y: 300 } })
+    await fresh.keyboard.press('Control+s')
+    await fresh.waitForFunction(() => window.bento.doc.pages.find((x) => x.app?.format === 'bento/type')?.app.block.includes('TYPEMARK'), null, { timeout: 10000 }).catch(() => {})
+    ok(await fresh.evaluate((k) => { const a = window.bento.doc.pages.find((x) => x.app?.format === 'bento/type')?.app; return !!a?.block.includes('TYPEMARK') && a.shell === k }, kept.key),
+      'a save inside the kept app is stored in the workspace, and the page still names its app')
+    ok(await fresh.locator('.sp-appstrip .sp-appnew', { hasText: 'New type' }).count() === 1, 'the page list offers New type beside deck, workbook and drawing')
+    await fresh.locator('.sp-appstrip .sp-appnew', { hasText: 'New type' }).click()
+    ok(await fresh.evaluate((k) => window.bento.doc.pages.filter((x) => x.app?.shell === k).length === 2 && Object.keys(window.bento.doc.apps).length === 1, kept.key) &&
+      await bootedAs(typeFrame) === 'bento/type', 'New type makes a page in the same kept app, which starts on an empty document')
+    const dl8 = fresh.waitForEvent('download')
+    await fresh.getByText('KEPTMARK note', { exact: true }).first().click()
+    await fresh.locator('.sp-appwrap:visible').getByRole('button', { name: 'Save as standalone file' }).click()
+    const typeOut = readFileSync(await (await dl8).path(), 'utf8')
+    ok((typeOut.match(/id="bento-doc"/g) || []).length === 1 && /content="bento-type"/.test(typeOut) && typeOut.includes('TYPEMARK'),
+      'its standalone file is that app with the document in it')
+
+    // another browser, which has never run this app: asked first
+    const saved8 = join(dir, 'kept.bento.html')
+    writeFileSync(saved8, await fresh.evaluate(() => window.bento.serializeAuto()))
+    const other = await browser.newContext({ viewport: { width: 1400, height: 860 } })
+    await other.route(/^https?:/, (route) => route.abort())
+    const op = await other.newPage()
+    op.on('pageerror', (e) => errors.push(e.message))
+    await op.goto('file://' + saved8)
+    await op.waitForFunction(() => window.bento?.doc)
+    await op.getByText('KEPTMARK note', { exact: true }).first().click()
+    await op.waitForTimeout(800)
+    ok(await op.locator('.sp-appwrap:visible .sp-appgate').count() === 1 && await op.locator('.sp-appwrap:visible .sp-appframe').count() === 0,
+      'in a browser that has not run it, the kept app waits to be asked (no frame yet)')
+    await op.getByRole('button', { name: 'Run this app' }).click()
+    const opFrame = () => op.frameLocator('.sp-appwrap:visible .sp-appframe').locator('html')
+    let shownType = false
+    for (let i = 0; i < 80 && !shownType; i++) { shownType = await opFrame().evaluate(() => JSON.stringify(window.bento?.doc ?? null).includes('TYPEMARK')).catch(() => false); if (!shownType) await op.waitForTimeout(250) }
+    ok(shownType, 'Run this app starts it on the saved document')
+    await other.close()
+
+    // a space that files other code under a key this browser trusts is refused
+    const tampered = join(dir, 'tampered.bento.html')
+    writeFileSync(tampered, await fresh.evaluate(() => { for (const a of Object.values(window.bento.doc.apps)) a.html = a.html.replace('<head>', '<head><!--other code-->'); return window.bento.serializeAuto() }))
+    const third = await browser.newContext({ viewport: { width: 1400, height: 860 } })
+    await third.route(/^https?:/, (route) => route.abort())
+    await third.addInitScript((k) => localStorage.setItem('bento-workspace-trusted-apps', JSON.stringify([k])), kept.key)
+    const tp = await third.newPage()
+    await tp.goto('file://' + tampered)
+    await tp.waitForFunction(() => window.bento?.doc)
+    await tp.getByText('KEPTMARK note', { exact: true }).first().click()
+    await tp.waitForTimeout(800)
+    const gated = await tp.locator('.sp-appwrap:visible .sp-appgate').count() === 1
+    await tp.getByRole('button', { name: 'Run this app' }).click()
+    await tp.waitForTimeout(500)
+    ok(gated && await tp.locator('.sp-appwrap:visible .sp-appframe').count() === 0 && (await tp.locator('.sp-appwrap:visible').innerText()).includes('will not run'),
+      'other code filed under a trusted app\'s key neither runs on its own nor when asked')
+    await third.close()
+  }
 
   ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`)
 } finally {
