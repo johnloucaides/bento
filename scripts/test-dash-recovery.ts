@@ -380,7 +380,13 @@ console.log('\nrestoring a whole workbook is reversible, from both surfaces')
     for (const b of bars()) b.remove()
 
     // CRASH RECOVERY OFF: the exact listener main.ts registers with the kernel
-    const { recoveryOffNotice } = await import('../dash/src/recovery.ts')
+    const { recoveryOffNotice, noBackstop } = await import('../dash/src/recovery.ts')
+    const { resetDocStoreForTest } = await import('../kernel/src/docstore.ts')
+    resetDocStoreForTest(null)
+    ok(noBackstop(false, 'wb') && !noBackstop(true, 'wb'), 'no host and no copy kept: the workbook is told this browser keeps no backup')
+    resetDocStoreForTest({} as never)
+    ok(!noBackstop(false, 'wb'), 'a host whose write was cancelled by a save is not "this browser will not keep a backup"')
+    resetDocStoreForTest(null)
     const said: string[] = []
     const notice = recoveryOffNotice(new Store(workbook()), (m) => said.push(m))
     notice('some-other-doc')

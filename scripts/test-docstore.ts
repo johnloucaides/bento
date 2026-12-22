@@ -294,6 +294,22 @@ H('recovery CLEARED in the middle of a large write is not a refusal (#75)')
   }
 }
 
+H('a document too long to be one string is said to be off, until a copy is kept again')
+{
+  reset(); setHost(true); resetDocStoreForTest(); mode = 'ok'
+  const failing = (id: string, message: string) => ({ ...doc(id), big: { toJSON() { throw new RangeError(message) } } })
+  let told = 0
+  const off = onRecoveryOff((d) => { if (d === 'd10') told++ })
+  ok(await putRecovery(failing('d10', 'Invalid string length') as never) === false, 'too long: not stored, and nothing thrown at the app')
+  ok(recoveryOff('d10') && told === 1, 'the app is told')
+  ok(await putRecovery(doc('d10') as never) === true && !recoveryOff('d10'), 'once the host keeps a copy again, recovery is on')
+  // V8 throws a RangeError for this too, and it says nothing about size
+  let threw = false
+  try { await putRecovery(failing('d11', 'Maximum call stack size exceeded') as never) } catch { threw = true }
+  ok(threw && !recoveryOff('d11'), 'a document nested too deeply is not called too large')
+  off()
+}
+
 H('only the two agreed names are used, and values travel as bytes')
 {
   reset(); setHost(true); resetDocStoreForTest()

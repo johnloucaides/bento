@@ -312,11 +312,16 @@ function capture(doc: KernelDoc): Snapshot {
   return { docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) }
 }
 
+/** An over-long string, in each engine's words. By message, because V8 throws
+ *  the same RangeError for a document nested too deeply, whatever its size. */
+const tooLong = (err: unknown): boolean =>
+  err instanceof Error && /string length|allocation size|out of memory/i.test(err.message)
+
 /** Capture for a checkpoint. Null when the document is longer than a string can
  *  be (about 536 million characters): no copy of it can be made at all. */
 function captureForRecovery(doc: KernelDoc): Snapshot | null {
   try { return capture(doc) } catch (err) {
-    if (!(err instanceof RangeError)) throw err
+    if (!tooLong(err)) throw err
     localRecoveryFailed(doc.docId, Infinity)
     return null
   }
@@ -375,6 +380,7 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
       return false
     }
     deltaBase = { store, base: result.base }
+    recoveryFailing.delete(docId)
     // As with legacy host writes, never fall back to shared-origin recovery.
     // Do not write a paired plaintext version after an unacknowledged or sealed
     // host transfer. Full version history is unchanged on non-delta hosts.
@@ -417,10 +423,11 @@ async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
     if (recoveryRefused.has(snap.docId)) return false
     let out: SetOutcome
     try { out = await setJSON(ds, 'recovery', snap) } catch (err) {
-      if (!(err instanceof RangeError)) throw err
+      if (!tooLong(err)) throw err
       out = 'refused' // too long to encode, so too large to send
     }
     if (out === 'stored') {
+      recoveryFailing.delete(snap.docId)
       void tx(RECOVERY, 'readwrite', (s) => s.delete(snap.docId))
       return true
     }

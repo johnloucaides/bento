@@ -191,7 +191,8 @@ export class ExtensionBackend implements DocStore {
     if (r?.reason === 'superseded') return 'superseded'
     // The entry was deleted between two chunks of this write, which cancels the
     // transfer: the next chunk is 'gone', or the commit 'incomplete'. That says
-    // nothing about the document, and the next write starts a new transfer.
+    // nothing about the document. Not resent here: the usual cause is a save, and
+    // this copy may be older than the file it wrote. The next edit writes again.
     if (r?.reason === 'gone' || r?.reason === 'incomplete') return 'superseded'
     return 'refused'
   }
