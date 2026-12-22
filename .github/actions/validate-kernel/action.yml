@@ -697,6 +697,12 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-recovery-idb-browser.mjs
 
+    - name: Large recovery copies this browser does not keep are said to be off
+      # The kernel's own autosave module against Chromium's real limits, in an
+      # ordinary profile (keeps 141 MB) and a private one (refuses it).
+      shell: bento-step {0}
+      run: node scripts/test-autosave-limit-browser.mjs
+
     - name: Incremental recovery through installed Chromium extension
       # Disposable test-only extension copy opts in; production stays off.
       shell: bento-step {0}

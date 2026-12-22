@@ -63,6 +63,7 @@ export const ENTRIES = [
 
   // ---- the headless loads: one browser boot per app, when its shell is built
   { rig: 'test-recovery-idb-browser.mjs', tier: 'fast', pin: true, why: 'small observed-seal IDB qualification in quick CI; full 141 MB fixture in sweep', sweepEnv: { BENTO_RECOVERY_LARGE: '1' } },
+  { rig: 'test-autosave-limit-browser.mjs', tier: 'full', why: 'real 141 MB writes against Chromium\'s own limits, in an ordinary and a private profile; the notice each app shows is covered in the quick check' },
   { rig: 'test-recovery-extension-browser.mjs', tier: 'fast', pin: true, why: 'small installed-extension refusal fixture in quick CI; qualified 141 MB fixture took 10.3s in CI 48288620639 and runs in the sweep', sweepEnv: { BENTO_RECOVERY_LARGE: '1', BENTO_RECOVERY_FROZEN: '1', BENTO_RECOVERY_SAVE: '1' } },
   { rig: 'test-recovery-observation-browser.mjs', tier: 'fast', why: 'small independently changed disk fixture in installed Chromium; no historical build or Git fetch' },
   { rig: 'test-recovery-coordination-browser.mjs', tier: 'fast', pin: true, why: 'initial installed-extension save coordination qualification; real downloads and deterministic overlap, move to full if over budget' },

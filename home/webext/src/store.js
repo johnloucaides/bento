@@ -641,6 +641,10 @@ export async function carry(path, deps) {
   if (!path) return { carried: null, why: 'not a document' }
   const own = await deps.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)
   if (own.length) return { carried: null, why: 'has its own' }
+  // Every save clears recovery and leaves a fence, so having one says only that
+  // this path was saved to before. What must stop the carry is a purge DURING
+  // it, which leaves a different fence from the one here now.
+  const fence = await deps.db.get(fenceKey(path))
   let hash = null
   try { hash = await deps.fileBlockHash(path) } catch { hash = null }
   if (!hash) return { carried: null, why: 'no block' }
@@ -666,8 +670,9 @@ export async function carry(path, deps) {
     const current = await d.db.get(mKey(old, recoveryName))
     const source = await d.db.get(hKey(old))
     const own = await d.db.range(`m${S}${path}${S}`, `m${S}${path}${S}${END}`)
+    const fenceNow = await d.db.get(fenceKey(path))
     if (own.length || await recoverySealed(path, d.db) || await recoverySealed(old, d.db) ||
-      await d.db.get(fenceKey(path)) || await d.db.get(pendingKey(path)))
+      (fenceNow && fenceNow !== fence) || await d.db.get(pendingKey(path)))
       return { carried: null, why: 'has its own' }
     if (!current || !source || source.hash !== candidate.record.hash ||
       source.at !== candidate.record.at || current.tx !== candidate.rec.tx ||
@@ -745,6 +750,7 @@ export async function gc(deps) {
       for (const [k] of rows) await removeEntry(path, k.slice(mKey(path, '').length), d)
       await d.db.del(hKey(path))
       await d.db.del(`x${S}${path}`)
+      await d.db.del(fenceKey(path)) // left by removeEntry, for a path now swept
       return true
     })
     if (removed) dropped.push({ path, why })
@@ -772,6 +778,10 @@ export async function gc(deps) {
       })
     }
   }
+  // Fences order the writers of the delta protocol. While that is off nothing
+  // reads a settled one, and each document ever saved leaves one behind.
+  if (deps.experimentalRecovery !== true)
+    for (const k of await keys(`f${S}`, `f${S}${END}`)) await deps.db.del(k)
   // Delta staging is bounded to one transfer per path. Recheck inside the
   // mutation transaction so a concurrently refreshed transfer is not removed.
   for (const [key, pending] of await deps.db.range(`q${S}`, `q${S}${END}`)) {

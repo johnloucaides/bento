@@ -109,7 +109,7 @@ const server = createServer((req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const origin = 'http://127.0.0.1:' + server.address().port
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-let browser
+let context
 const report = { bodyBytes, mediaChars, slides: N, assets: ASSETS, edits, samples: [], editMs: [], recovery: [], native: null }
 const rss = compare && !profile ? sampler(100).watch(process.pid) : null
 const phases = profile ? phaseMemory({ read: () => treeMb([process.pid]).get(process.pid) }) : null
@@ -117,13 +117,16 @@ const mark = name => phases?.mark(name)
 let benchmarkPhase = 'boot'
 try {
   mark('boot')
-  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
-  const context = await browser.newContext({ viewport: { width: 1440, height: 800 } })
+  // An ordinary on-disk profile. Playwright's default context is a private
+  // window, where Chromium keeps storage in memory and refuses any one value past
+  // 127 MiB: recovery of a document this size can only fail there.
+  context = await chromium.launchPersistentContext(join(dir, 'profile'), { executablePath: process.env.CHROME_PATH, headless: true, viewport: { width: 1440, height: 800 } })
   await context.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
   await context.routeWebSocket('**/*', ws => ws.close())
   await context.addInitScript(saveDetail => {
     localStorage.setItem('bento-slideshow-started', '1')
     window.benchRecovery = []
+    window.benchAborts = [] // recovery or version writes the browser refused
     const saveMark = phase => { if (saveDetail) console.log('BENCH save-phase ' + phase) }
     window.benchIdbWindows = []
     const proto = IDBObjectStore.prototype
@@ -143,6 +146,9 @@ try {
           const row = { store: this.name, chars: value.json.length, at: value.at, start: performance.now() }
           this.transaction.addEventListener('complete', () => {
             window.benchRecovery.push({ ...row, ackMs: performance.now() - row.start })
+          }, { once: true })
+          this.transaction.addEventListener('abort', () => {
+            window.benchAborts.push(`${row.store}, ${row.chars} characters: ${this.transaction.error?.message || this.transaction.error?.name}`)
           }, { once: true })
         }
         return request
@@ -245,8 +251,9 @@ try {
     if (i % batch === 0) {
       mark('recovery-wait')
       const at = await page.evaluate(() => Date.now())
-      await page.waitForFunction(at => window.benchRecovery.some(row => row.store === 'recovery' && row.at >= at - 100),
+      await page.waitForFunction(at => window.benchAborts.length || window.benchRecovery.some(row => row.store === 'recovery' && row.at >= at - 100),
         at, { timeout: 45000 })
+      assert.deepEqual(await page.evaluate(() => window.benchAborts), [], 'the browser keeps every recovery and version write')
       mark('heap-sample')
       await sample('edit-' + i)
       assert.equal(errors.length, 0, errors.join('; '))
@@ -404,7 +411,7 @@ try {
   throw err
 } finally {
   phases?.stop()
-  await browser?.close()
+  await context?.close()
   await new Promise(resolve => server.close(resolve))
   rmSync(dir, { recursive: true, force: true })
 }
