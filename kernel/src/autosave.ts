@@ -17,7 +17,7 @@
 
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
-import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, type DocStore, type RecoveryTransport } from './docstore.ts'
+import { docStore, getJSON, setJSON, negotiatedRecoveryTransport, negotiatedRecoveryPartReader, type DocStore, type RecoveryTransport, type SetOutcome } from './docstore.ts'
 import { planRecoveryChunks, type RecoveryChunkBase } from './recovery-chunks.ts'
 import { transferRecoveryChunks } from './recovery-transfer.ts'
 import { restoreRecoveryStream } from './recovery-restore.ts'
@@ -264,12 +264,41 @@ function contentOnly(doc: KernelDoc): string {
  */
 /** Documents whose recovery copy the host refused (e.g. too large) in this page. */
 const recoveryRefused = new Set<string>()
+/** Large documents whose last recovery write THIS browser did not keep. Unlike a
+ *  refusal it is retried every cycle, and cleared as soon as one is kept. */
+const recoveryFailing = new Set<string>()
+const recoveryOffSaid = new Set<string>()
+/** From this many characters a failed local write is put down to size. */
+const LARGE_CHARS = 8 * 1024 * 1024
 const recoveryOffListeners = new Set<(docId: string, reason: string) => void>()
 
-/** Has crash recovery been switched off for this document in this page? True
- *  after the per-document store refused its recovery copy (too large, say). */
+/** Is this document without crash recovery in this page, for its size? True
+ *  after the per-document store refused its recovery copy, and while this
+ *  browser's own storage is failing to keep it. */
 export function recoveryOff(docId: string): boolean {
-  return recoveryRefused.has(docId)
+  return recoveryRefused.has(docId) || recoveryFailing.has(docId)
+}
+
+function sayRecoveryOff(docId: string, reason: string): void {
+  if (recoveryOffSaid.has(docId)) return
+  recoveryOffSaid.add(docId)
+  console.info('[bento] crash recovery is off for this document:', reason)
+  for (const fn of recoveryOffListeners) { try { fn(docId, reason) } catch { /* a listener's problem */ } }
+}
+
+/**
+ * This browser has storage and did not keep a LARGE document's copy: it is
+ * over the origin's quota, or over the size one value may have. A private
+ * Chromium window refuses any value past 127 MiB (133,169,152 bytes, and a
+ * string with any character outside Latin-1 takes two bytes for each), where
+ * the same browser's ordinary profile keeps it. Said, because nothing else
+ * would say it. A small document's failure is left to the app: this notice
+ * blames the size, which would be wrong there.
+ */
+function localRecoveryFailed(docId: string, chars: number): void {
+  if (chars < LARGE_CHARS || isBodySealed() || localCaptureUnavailable()) return
+  recoveryFailing.add(docId)
+  sayRecoveryOff(docId, 'this browser did not keep a recovery copy of a document this large')
 }
 
 /** Be told, once per document, that its crash recovery is off — so the app can
@@ -281,6 +310,21 @@ export function onRecoveryOff(fn: (docId: string, reason: string) => void): () =
 
 function capture(doc: KernelDoc): Snapshot {
   return { docId: doc.docId, at: Date.now(), title: doc.title, json: contentOnly(doc) }
+}
+
+/** An over-long string, in each engine's words. By message, because V8 throws
+ *  the same RangeError for a document nested too deeply, whatever its size. */
+const tooLong = (err: unknown): boolean =>
+  err instanceof Error && /string length|allocation size|out of memory/i.test(err.message)
+
+/** Capture for a checkpoint. Null when the document is longer than a string can
+ *  be (about 536 million characters): no copy of it can be made at all. */
+function captureForRecovery(doc: KernelDoc): Snapshot | null {
+  try { return capture(doc) } catch (err) {
+    if (!tooLong(err)) throw err
+    localRecoveryFailed(doc.docId, Infinity)
+    return null
+  }
 }
 
 // One acknowledged base for this page's host partition. Never retain encoded
@@ -336,6 +380,7 @@ async function checkpointDelta(doc: KernelDoc, version: boolean, store: DocStore
       return false
     }
     deltaBase = { store, base: result.base }
+    recoveryFailing.delete(docId)
     // As with legacy host writes, never fall back to shared-origin recovery.
     // Do not write a paired plaintext version after an unacknowledged or sealed
     // host transfer. Full version history is unchanged on non-delta hosts.
@@ -361,7 +406,8 @@ export async function putRecovery(doc: KernelDoc): Promise<boolean> {
   if (store && transport) return checkpointDelta(doc, false, store, transport)
   invalidateDelta()
   if (!store && localCaptureUnavailable()) return false
-  return putCapturedRecovery(capture(doc))
+  const snap = captureForRecovery(doc)
+  return snap ? putCapturedRecovery(snap) : false
 }
 
 async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
@@ -375,16 +421,19 @@ async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
   const ds = docStore()
   if (ds) {
     if (recoveryRefused.has(snap.docId)) return false
-    const out = await setJSON(ds, 'recovery', snap)
+    let out: SetOutcome
+    try { out = await setJSON(ds, 'recovery', snap) } catch (err) {
+      if (!tooLong(err)) throw err
+      out = 'refused' // too long to encode, so too large to send
+    }
     if (out === 'stored') {
+      recoveryFailing.delete(snap.docId)
       void tx(RECOVERY, 'readwrite', (s) => s.delete(snap.docId))
       return true
     }
     if (out === 'refused') {
       recoveryRefused.add(snap.docId)
-      const reason = 'the extension declined to keep a recovery copy of this document'
-      console.info('[bento] crash recovery is off for this document:', reason)
-      for (const fn of recoveryOffListeners) { try { fn(snap.docId, reason) } catch { /* a listener's problem */ } }
+      sayRecoveryOff(snap.docId, 'the extension declined to keep a recovery copy of this document')
     }
     return false
   }
@@ -392,6 +441,8 @@ async function putCapturedRecovery(snap: Snapshot): Promise<boolean> {
     if (isBodySealed()) throw Error('body sealed before recovery write')
     return s.put(snap)
   })
+  if (key == null) localRecoveryFailed(snap.docId, snap.json.length)
+  else recoveryFailing.delete(snap.docId)
   return key != null
 }
 
@@ -588,7 +639,9 @@ export async function addVersion(doc: KernelDoc): Promise<void> {
   if (sealedRefusal() || localCaptureUnavailable()) return
   const store = docStore(), docId = doc.docId
   if (!await versionAccess(docId, store) || doc.docId !== docId) return
-  await addCapturedVersion(capture(doc))
+  const snap = captureForRecovery(doc)
+  if (!snap) return
+  await addCapturedVersion(snap)
   await versionAccess(docId, store)
 }
 
@@ -604,7 +657,8 @@ export async function checkpointRecovery(doc: KernelDoc, version: boolean): Prom
   if (store && transport) return checkpointDelta(doc, true, store, transport)
   invalidateDelta()
   if (!store && localCaptureUnavailable()) return false
-  const snap = capture(doc)
+  const snap = captureForRecovery(doc)
+  if (!snap) return false
   const stored = await putCapturedRecovery(snap)
   if (!isBodySealed()) await addCapturedVersion(snap)
   return stored

@@ -123,7 +123,7 @@ export async function runLargeDocBrowser(app) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = 'http://127.0.0.1:' + server.address().port
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-  let browser, phase = 'starter'
+  let browser, context, phase = 'starter'
   const report = { app: app.name, edits, samples: [], editMs: [], recovery: [] }
   try {
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
@@ -166,11 +166,15 @@ export async function runLargeDocBrowser(app) {
 
     // 3. Boot it in the packaged app, with recovery and native writes observed.
     phase = 'boot'
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    // An ordinary on-disk profile. Playwright's default context is a private
+    // window, where Chromium keeps storage in memory and refuses any one value past
+    // 127 MiB: recovery of a document this size can only fail there.
+    context = await chromium.launchPersistentContext(join(dir, 'profile'), { executablePath: process.env.CHROME_PATH, headless: true, viewport: { width: 1440, height: 900 } })
     await context.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
     await context.routeWebSocket('**/*', ws => ws.close())
     await context.addInitScript(() => {
       window.benchRecovery = []
+      window.benchAborts = [] // recovery or version writes the browser refused
       // Recovery/version writes still running, and when the last one began:
       // the settle step after the save waits for both to go quiet.
       window.benchPending = 0
@@ -189,7 +193,10 @@ export async function runLargeDocBrowser(app) {
               done()
               window.benchRecovery.push({ ...row, ackMs: performance.now() - row.start })
             }, { once: true })
-            this.transaction.addEventListener('abort', done, { once: true })
+            this.transaction.addEventListener('abort', () => {
+              done()
+              window.benchAborts.push(`${row.store}, ${row.chars} characters: ${this.transaction.error?.message || this.transaction.error?.name}`)
+            }, { once: true })
           }
           return request
         }
@@ -266,8 +273,9 @@ export async function runLargeDocBrowser(app) {
       report.editMs.push(performance.now() - before)
       if (i % batch === 0) {
         const at = await page.evaluate(() => Date.now())
-        await page.waitForFunction(({ at, min }) => window.benchRecovery.some(r => r.store === 'recovery' && r.at >= at - 100 && r.chars >= min),
+        await page.waitForFunction(({ at, min }) => window.benchAborts.length || window.benchRecovery.some(r => r.store === 'recovery' && r.at >= at - 100 && r.chars >= min),
           { at, min: app.minBodyBytes * 0.9 }, { timeout: 90000 })
+        assert.deepEqual(await page.evaluate(() => window.benchAborts), [], `${app.name}: the browser keeps every recovery and version write`)
         await sample('edit-' + i)
         assert.deepEqual(errors, [], errors.join('; '))
       }
@@ -367,6 +375,7 @@ export async function runLargeDocBrowser(app) {
     console.error(`BENCH partial (${app.name}, phase ${phase}) ` + JSON.stringify({ ...report, samples: report.samples.length }))
     throw err
   } finally {
+    await context?.close()
     await browser?.close()
     await new Promise(resolve => server.close(resolve))
     rmSync(dir, { recursive: true, force: true })

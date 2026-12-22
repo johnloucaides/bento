@@ -84,7 +84,8 @@ const win = {
 // ---- the stand-in extension ------------------------------------------------
 const CH = '__bento_tray__'
 const NAMES = new Set(['recovery', 'memberkey']) // what the real worker accepts
-let mode: 'ok' | 'refuse' | 'silent' | 'supersede' = 'ok'
+let mode: 'ok' | 'refuse' | 'silent' | 'supersede' | 'answer' = 'ok'
+let nextAnswer: unknown // what 'answer' says to a store.set
 const store = new Map<string, Uint8Array>()
 const seen: Array<{ op: string; name?: string; bytesIsU8?: boolean }> = []
 win.addEventListener('message', (ev) => {
@@ -96,6 +97,7 @@ win.addEventListener('message', (ev) => {
   let result: unknown
   if (d.op !== 'store.list' && !NAMES.has(String(p.name))) result = { ok: false, reason: 'bad name' }
   else if (d.op === 'store.set') result = mode === 'refuse' ? { ok: false, reason: 'too large' }
+    : mode === 'answer' ? nextAnswer
     : mode === 'supersede' ? { ok: false, reason: 'superseded' } // a newer write committed first
     : (store.set(p.name!, p.bytes as Uint8Array), { ok: true })
   else if (d.op === 'store.get') result = { ok: true, bytes: store.get(p.name!) ?? null }
@@ -118,6 +120,7 @@ const { configureApp } = await import('../kernel/src/app.ts')
 configureApp({ appId: 'bento-rig', appName: 'Rig', manifestUrl: 'https://example.invalid/m.json' })
 const { docStore, resetDocStoreForTest, ExtensionBackend } = await import('../kernel/src/docstore.ts')
 const { putRecovery, getRecovery, clearRecovery, recoveryOff, onRecoveryOff } = await import('../kernel/src/autosave.ts')
+const hostStore = await import('../home/webext/src/store.js')
 // One module instance; the member-key cache is per docId, and every row uses
 // its own docId, so no row sees another's cached identity.
 const { deviceIdentity, cachedMemberPub } = await import('../kernel/src/sync/online.ts')
@@ -253,6 +256,58 @@ H('a SUPERSEDED write (a newer one committed first) is not a refusal')
   ok(await putRecovery(doc('d8') as never) === false, 'the superseded write reports not stored (this one lost to a newer)')
   ok(!recoveryOff('d8'), 'recovery stays ON for the document')
   ok(!idbWrites.some((w) => w.endsWith('recovery')), 'and nothing was written to IndexedDB')
+}
+
+H('recovery CLEARED in the middle of a large write is not a refusal (#75)')
+{
+  // A value over one chunk travels as several messages. Spaces clears recovery
+  // after every save, so a delete can land between two of them; the real
+  // extension store then cancels the transfer. Its own answers are used here.
+  const kv = new Map<string, unknown>()
+  const db = {
+    get: async (k: string) => kv.get(k) ?? null,
+    put: async (k: string, v: unknown) => { kv.set(k, v) },
+    del: async (k: string) => { kv.delete(k) },
+    range: async (lo: string, hi: string) => [...kv].filter(([k]) => k >= lo && k <= hi).sort(([a], [b]) => (a < b ? -1 : 1)),
+  }
+  let n = 0
+  const deps = { db, now: () => Date.now(), txid: () => `txid-0000-${++n}` }
+  const path = '/deck.bento.html', data = hostStore.toB64(new Uint8Array(8))
+  for (const when of ['before the second chunk', 'before the commit'] as const) {
+    const tx = `transfer-${++n}`
+    await hostStore.put(path, { name: 'recovery', tx, i: 0, data }, deps)
+    if (when === 'before the commit') await hostStore.put(path, { name: 'recovery', tx, i: 1, data }, deps)
+    await hostStore.remove(path, { name: 'recovery' }, deps)
+    const answer = when === 'before the commit'
+      ? await hostStore.commit(path, { name: 'recovery', tx, n: 2 }, deps)
+      : await hostStore.put(path, { name: 'recovery', tx, i: 1, data }, deps)
+    ok(answer.ok === false, `the extension cancels the transfer (${when}: ${answer.reason})`)
+    reset(); setHost(true); resetDocStoreForTest(); mode = 'answer'; nextAnswer = answer
+    const id = `d9-${when}`
+    let told = 0
+    const off = onRecoveryOff((d) => { if (d === id) told++ })
+    ok(await putRecovery(doc(id) as never) === false, `the cancelled write reports not stored (${when})`)
+    ok(!recoveryOff(id) && told === 0, 'recovery stays ON, and the author is not told it is off')
+    mode = 'ok'
+    ok(await putRecovery(doc(id) as never) === true && (await getRecovery(id))?.docId === id, 'and the next cycle stores')
+    off()
+  }
+}
+
+H('a document too long to be one string is said to be off, until a copy is kept again')
+{
+  reset(); setHost(true); resetDocStoreForTest(); mode = 'ok'
+  const failing = (id: string, message: string) => ({ ...doc(id), big: { toJSON() { throw new RangeError(message) } } })
+  let told = 0
+  const off = onRecoveryOff((d) => { if (d === 'd10') told++ })
+  ok(await putRecovery(failing('d10', 'Invalid string length') as never) === false, 'too long: not stored, and nothing thrown at the app')
+  ok(recoveryOff('d10') && told === 1, 'the app is told')
+  ok(await putRecovery(doc('d10') as never) === true && !recoveryOff('d10'), 'once the host keeps a copy again, recovery is on')
+  // V8 throws a RangeError for this too, and it says nothing about size
+  let threw = false
+  try { await putRecovery(failing('d11', 'Maximum call stack size exceeded') as never) } catch { threw = true }
+  ok(threw && !recoveryOff('d11'), 'a document nested too deeply is not called too large')
+  off()
 }
 
 H('only the two agreed names are used, and values travel as bytes')

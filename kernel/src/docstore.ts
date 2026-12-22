@@ -32,7 +32,8 @@ export type DocStoreName = 'recovery' | 'memberkey'
 /** What became of a write: the host STORED it; the host answered and REFUSED
  *  it (e.g. too large); a NEWER write to the same name was committed first, so
  *  this older one was dropped (SUPERSEDED — the newer value is what's kept, so
- *  this is not a refusal of the document); or it never answered in time. A
+ *  this is not a refusal of the document; a delete of the name while the write
+ *  was still in transfer counts the same); or it never answered in time. A
  *  write that went unanswered may still complete on the host's side. */
 export type SetOutcome = 'stored' | 'refused' | 'superseded' | 'unanswered'
 
@@ -188,6 +189,11 @@ export class ExtensionBackend implements DocStore {
     if (r?.reason === TIMEOUT) return 'unanswered'
     // two overlapping writes: the host keeps the newer and drops this one
     if (r?.reason === 'superseded') return 'superseded'
+    // The entry was deleted between two chunks of this write, which cancels the
+    // transfer: the next chunk is 'gone', or the commit 'incomplete'. That says
+    // nothing about the document. Not resent here: the usual cause is a save, and
+    // this copy may be older than the file it wrote. The next edit writes again.
+    if (r?.reason === 'gone' || r?.reason === 'incomplete') return 'superseded'
     return 'refused'
   }
 

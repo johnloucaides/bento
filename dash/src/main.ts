@@ -31,7 +31,7 @@ import {
   currentFileName,
 } from '../../kernel/src/save.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
-import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff, recoveryOff } from '../../kernel/src/autosave.ts'
+import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
 import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
 import { runSql, sqlRows } from './sql.ts'
@@ -95,7 +95,7 @@ import {
 } from './cellfmt.ts'
 import { rangeKeys, stylePatch } from './cellprops.ts'
 import { mountComments, flatComments } from './comments.ts'
-import { mountRecovery, recoveryOffNotice } from './recovery.ts'
+import { mountRecovery, noBackstop, recoveryOffNotice } from './recovery.ts'
 import { mountDropOpen } from './dropopen.ts'
 import { Grid, canvasKey, CANVAS_MAX_ROWS, CANVAS_MAX_COLS } from './grid.ts'
 // Paste Special and Text to Columns. Both are DOM-free decisions with their
@@ -1596,7 +1596,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
           // fact from a browser with no storage, and has its own message — see
           // onRecoveryOff below. Saying "this browser will not keep a backup"
           // there would blame the wrong thing and advise the wrong fix.
-          if (stored || warnedNoBackstop || recoveryOff(store.doc.docId)) return
+          if (warnedNoBackstop || !noBackstop(stored, store.doc.docId)) return
           warnedNoBackstop = true
           toast(t('This browser will not keep a local backup of your work. Save the file yourself to keep changes.'))
         })

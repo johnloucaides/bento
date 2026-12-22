@@ -217,6 +217,45 @@ console.log('\n— a moved file: what follows it, and what never does (security 
     ok(await at(d, NEWs, 'recovery') === null, `a recovery older than ${st.CARRY_DAYS} days never carries`)
   }
   {
+    // Every save clears recovery (spaces after each one, slides on dismiss), so
+    // a path that was ever saved to has been purged once. A file moved onto it
+    // later must still bring its unsaved work.
+    const d = await world()
+    await st.remove(NEW, { name: 'recovery' }, d)
+    ok((await st.carry(NEW, d)).carried === OLD && await at(d, NEWs, 'recovery') === 'UNSAVED DELTA', 'a file moved onto a path saved to before still brings its recovery')
+  }
+  {
+    // but a purge that lands WHILE the carry is deciding still wins
+    const d = await world()
+    await st.remove(NEW, { name: 'recovery' }, d)
+    const gone = d.gone
+    d.gone = async (p: string) => { if (p === OLD) await st.remove(NEW, { name: 'recovery' }, d); return gone(p) }
+    ok(!(await st.carry(NEW, d)).carried && await at(d, A, 'recovery') === 'UNSAVED DELTA', 'a purge during the carry is not undone by it')
+  }
+  {
+    // the marks a purge leaves do not pile up, one per document ever saved
+    const d = await world()
+    for (let i = 0; i < 5; i++) await st.remove(`/Users/you/Decks/${i}.bento.html`, { name: 'recovery' }, d)
+    const fences = async () => (await d.db.range('f\u0000', 'f\u0000\uffff')).length
+    const before = await fences()
+    await st.gc(d)
+    ok(before >= 5 && await fences() === 0, 'the sweep removes purge marks')
+    ok(await at(d, A, 'recovery') === 'UNSAVED DELTA', 'and leaves the recovery copies alone')
+  }
+  {
+    // with the delta protocol on, marks order its writers: only a swept path's goes
+    const mem = memory()
+    const d = deps(Object.assign(mem, { atomic: async (fn: any) => fn(mem) }), { experimentalRecovery: true, gone: async (p: string) => (p.endsWith('Gone.bento.html') ? 'gone' : 'unknown') })
+    const GONE = '/Users/you/Decks/Gone.bento.html', KEPT = '/Users/you/Decks/Kept.bento.html'
+    await st.remove(KEPT, { name: 'recovery' }, d)
+    clock -= (st.CARRY_DAYS + 1) * DAY
+    await st.set(GONE, { name: 'recovery', data: enc('OLD') }, d)
+    clock += (st.CARRY_DAYS + 1) * DAY
+    const dropped = await st.gc(d)
+    const marked = async (p: string) => (await d.db.get(`f\u0000${p}\u0000recovery`)) != null
+    ok(dropped.some((x: any) => x.path === GONE) && !(await marked(GONE)) && await marked(KEPT), 'delta protocol on: the sweep takes the mark of a path it sweeps, and no other')
+  }
+  {
     const d = await world({ newFile: savedCRLF })
     ok(await at(d, NEWs, 'recovery') === 'UNSAVED DELTA', 'CRLF line endings do not make it a different document (kernel embeddedDocBlock rule)')
   }

@@ -47,7 +47,8 @@
 // callers, so they cannot drift apart again.
 
 import './recovery.css'
-import { getRecovery, clearRecovery, clearVersions, recoveryLooksOlder, type Snapshot } from '../../kernel/src/autosave.ts'
+import { getRecovery, clearRecovery, clearVersions, recoveryLooksOlder, recoveryOff, type Snapshot } from '../../kernel/src/autosave.ts'
+import { docStore } from '../../kernel/src/docstore.ts'
 import { isBodySealed } from '../../kernel/src/save.ts'
 import { planReplace } from './about.ts'
 import { parseDoc, type DashDoc } from './model.ts'
@@ -271,6 +272,16 @@ export function swapWorkbook(host: WorkbookHost, next: DashDoc): boolean {
  * ever written) can assert on it. Never throws: a failure here must not be able
  * to take down a boot that has otherwise succeeded.
  */
+/**
+ * After a checkpoint: does this browser have nowhere to keep a backup? Not when
+ * a host keeps it (the extension): a copy it did not store was cancelled by a
+ * save, overtaken or unanswered, and the next edit writes again. Not when the
+ * workbook is too large either, which has its own message (recoveryOffNotice).
+ */
+export function noBackstop(stored: boolean, docId: string): boolean {
+  return !stored && !docStore() && !recoveryOff(docId)
+}
+
 /**
  * The listener main.ts hands to the kernel's `onRecoveryOff`: says, for THIS
  * workbook only, that crash recovery is off (maintainer wording 2026-10-15).

@@ -47,6 +47,16 @@ Run one after building that app's single file:
     (cd spaces && npm run build:single)
     node scripts/test-spaces-large-doc-browser.mjs
 
+The rigs run in an ordinary on-disk profile. Playwright's default context is a
+private window, where Chromium keeps storage in memory and refuses any single
+IndexedDB value over 127 MiB (133,169,152 bytes; text with any character
+outside Latin-1 takes two bytes for each). Measured on Chrome for Testing
+158.0.8127.88: a private window refused a 141 MB snapshot, and the same browser
+with an ordinary profile kept 141 MB and 300 MB ones. An earlier benchmark,
+issue #73, ran in the private kind and read that refusal as every user's.
+When a browser does refuse a large copy the app now says crash recovery is off
+(`scripts/test-autosave-limit-browser.mjs`).
+
 ## Baseline (2026-12-20, `main` at 62aec98, local Chromium, 50 edits)
 
 | Metric | dash | spaces | draw |
