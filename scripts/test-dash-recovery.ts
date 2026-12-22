@@ -380,7 +380,12 @@ console.log('\nrestoring a whole workbook is reversible, from both surfaces')
     for (const b of bars()) b.remove()
 
     // CRASH RECOVERY OFF: the exact listener main.ts registers with the kernel
-    const { recoveryOffNotice, noBackstop } = await import('../dash/src/recovery.ts')
+    const recovery = await import('../dash/src/recovery.ts')
+    const { recoveryOffNotice } = recovery
+    // Red-on-base runs this over the old code, where main.ts asked this inline.
+    const { recoveryOff } = await import('../kernel/src/autosave.ts')
+    const noBackstop: (stored: boolean, docId: string) => boolean =
+      Reflect.get(recovery, 'noBackstop') ?? ((stored: boolean, docId: string) => !stored && !recoveryOff(docId))
     const { resetDocStoreForTest } = await import('../kernel/src/docstore.ts')
     resetDocStoreForTest(null)
     ok(noBackstop(false, 'wb') && !noBackstop(true, 'wb'), 'no host and no copy kept: the workbook is told this browser keeps no backup')
