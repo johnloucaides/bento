@@ -124,7 +124,8 @@ const track = (prev: Block, next: Block, by: By): Block => by ? trackEdit(prev, 
  */
 export interface Place { k: number; at: number; left?: AtomCounts; was?: string }
 export type AtomCounts = Partial<Record<typeof ATOM_KEYS[number], number>>;
-const atomsAt = (b: Block, at: number): AtomCounts =>
+/** How many of each kind sit exactly at `at`. */
+export const atomsAt = (b: Block, at: number): AtomCounts =>
   Object.fromEntries(ATOM_KEYS.map(key => [key, (b[key] ?? []).filter(x => x.at === at).length]));
 
 /**
@@ -211,6 +212,7 @@ export function deleteSpan(d: TypeDoc, a: Spot, b: Spot, line: string, by: By, r
     if (i === j && head && tail) {
       // one block (Select All in a one-paragraph document): an edit, not a merge
       merged = joinBlocks(head, tail);
+      if (merged.marks) merged.marks = normalize(merged.marks, merged.text.length);   // one cut in two is one again
       if (was === undefined) commentsOnEdit(d, A.id, A.text, merged.text);
     } else if (head && tail && was !== undefined) {
       merged = joinBlocks(head, tail);
@@ -235,6 +237,20 @@ export function deleteSpan(d: TypeDoc, a: Spot, b: Spot, line: string, by: By, r
     at += line.length;
   }
   return { k, at, left: d.body[k].id === a.id ? left : undefined, was };
+}
+
+/**
+ * Remove what is being moved elsewhere in the document. Pictures and formulas
+ * of their own leave nothing behind: no words were around them to keep, and
+ * `deleteSpan` would put an empty paragraph there to type in.
+ */
+export function takeOut(d: TypeDoc, a: Spot, b: Spot, by: By): Place | null {
+  const i = d.body.findIndex(x => x.id === a.id), j = d.body.findIndex(x => x.id === b.id);
+  const run = i < 0 || j < i ? [] : d.body.slice(i, j + 1);
+  if (!run.length || run.length === d.body.length || run.some(x => TEXT_KINDS.has(x.kind))) return deleteSpan(d, a, b, '', by);
+  for (const x of run) commentsOnEdit(d, x.id, x.text, '');
+  d.body.splice(i, run.length);
+  return null;
 }
 
 // ───────────────────────────────────────────────────────── pasted blocks
@@ -296,6 +312,12 @@ function spaced(text: string, before: string | undefined, after: string | undefi
     out += prev;
   }
   return out;
+}
+
+/** The same for the two characters that met at `at` when what was between them went. */
+export function spacedAt(text: string, at: number): string {
+  const from = Math.max(0, at - 1);
+  return text.slice(0, from) + spaced(text.slice(from, at + 1), text[from - 1], text[at + 1]) + text.slice(at + 1);
 }
 
 /** Several pieces as one, a space between them: where only one block is allowed. */

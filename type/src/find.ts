@@ -48,7 +48,7 @@
 import { registerKey, registerPanel, registerTool, type FeatureContext } from './features.ts';
 import { t } from './i18n.ts';
 import { spliceText, type Block } from './model.ts';
-import { isNoteAtom } from './render.ts';
+import { rangeOf } from './points.ts';
 
 // ───────────────────────────────────────────────────────────── the search
 
@@ -184,41 +184,9 @@ const HL_CURRENT = 't-find-cur';
 const registry = (): HighlightRegistry | null =>
   typeof CSS !== 'undefined' && 'highlights' in CSS ? CSS.highlights : null;
 
-/**
- * The DOM point `at` characters into a rendered block.
- *
- * Footnote markers are skipped: they are atoms that occupy a position and no
- * characters (render.ts), which is the same rule the caret uses. Counting them
- * would make every highlight after a note land one character late.
- */
-function pointAt(root: HTMLElement, at: number): { node: Node; offset: number } | null {
-  let count = 0;
-  let last: { node: Node; offset: number } | null = null;
-  const walk = (n: Node): { node: Node; offset: number } | null => {
-    if (n.nodeType === 3) {
-      const len = n.nodeValue!.length;
-      if (count + len >= at) return { node: n, offset: at - count };
-      count += len;
-      last = { node: n, offset: len };
-      return null;
-    }
-    if (n.nodeType === 1 && isNoteAtom(n as Element)) return null;
-    for (const c of Array.from(n.childNodes)) { const r = walk(c); if (r) return r; }
-    return null;
-  };
-  for (const c of Array.from(root.childNodes)) { const r = walk(c); if (r) return r; }
-  return last;
-}
-
 function rangeFor(host: HTMLElement, m: Match): Range | null {
   const el = host.querySelector<HTMLElement>(`[data-id="${CSS.escape(m.id)}"]`);
-  if (!el) return null;
-  const a = pointAt(el, m.from), b = pointAt(el, m.to);
-  if (!a || !b) return null;
-  const r = document.createRange();
-  r.setStart(a.node, a.offset);
-  r.setEnd(b.node, b.offset);
-  return r;
+  return el && rangeOf(el, m.from, m.to);
 }
 
 // ────────────────────────────────────────────────────────────── the panel

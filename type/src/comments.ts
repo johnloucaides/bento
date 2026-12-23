@@ -131,7 +131,7 @@
 //     `spec.update`, this panel is already idempotent.
 
 import { shift, type Mark } from './inline.ts';
-import { isNoteAtom } from './render.ts';
+import { offsetIn, rangeOf } from './points.ts';
 import { uid, type Block, type TypeDoc } from './model.ts';
 import { registerTool, registerPanel, registerKey, registerMenuItem, registerReady, type FeatureContext } from './features.ts';
 import { t } from './i18n.ts';
@@ -634,61 +634,12 @@ let layer: HTMLElement | null = null;
 let repaint: (() => void) | null = null;
 let refreshPanel: (() => void) | null = null;
 
-/**
- * The DOM point `at` characters into a rendered block — footnote atoms skipped,
- * exactly as editor.ts counts them. A comment's offsets are model offsets, and
- * the model does not know the marker is there.
- */
-function pointAt(block: HTMLElement, at: number): { node: Node; offset: number } | null {
-  let count = 0;
-  let last: { node: Node; offset: number } | null = null;
-  const walk = (n: Node): { node: Node; offset: number } | null => {
-    if (n.nodeType === 3) {
-      const len = n.nodeValue!.length;
-      if (count + len >= at) return { node: n, offset: at - count };
-      count += len;
-      last = { node: n, offset: len };
-      return null;
-    }
-    if (n.nodeType === 1 && isNoteAtom(n as Element)) return null;
-    for (const c of Array.from(n.childNodes)) { const r = walk(c); if (r) return r; }
-    return null;
-  };
-  for (const c of Array.from(block.childNodes)) { const r = walk(c); if (r) return r; }
-  return last;
-}
-
-/** Characters before (container, offset) in this block — the inverse of above. */
-function offsetIn(block: HTMLElement, container: Node, offset: number): number {
-  let count = 0, done = false;
-  const walk = (n: Node): void => {
-    if (done) return;
-    if (n === container && n.nodeType !== 3) {
-      for (let i = 0; i < offset && i < n.childNodes.length; i++) walk(n.childNodes[i]);
-      done = true; return;
-    }
-    if (n.nodeType === 3) {
-      if (n === container) { count += Math.min(offset, n.nodeValue!.length); done = true; return; }
-      count += n.nodeValue!.length; return;
-    }
-    if (n.nodeType === 1 && isNoteAtom(n as Element)) return;
-    for (const c of Array.from(n.childNodes)) { walk(c); if (done) return; }
-  };
-  for (const c of Array.from(block.childNodes)) { walk(c); if (done) break; }
-  return count;
-}
-
 const blockEl = (paper: HTMLElement, id: string) =>
   paper.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
 
 function rangeFor(paper: HTMLElement, th: CommentThread): Range | null {
   const el = blockEl(paper, th.block);
-  if (!el) return null;
-  const a = pointAt(el, th.from), b = pointAt(el, th.to);
-  if (!a || !b) return null;
-  const r = document.createRange();
-  try { r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset); } catch { return null; }
-  return r;
+  return el && rangeOf(el, th.from, th.to);
 }
 
 /**

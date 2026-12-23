@@ -18,22 +18,21 @@
 //  3. UNDO IS OURS. The browser's contentEditable undo knows nothing about the
 //     model, so it is suppressed and every ⌘Z goes through the store.
 
-import { renderBody, renderBlock, readBlock, isNoteAtom, TAG } from './render.ts';
+import { renderBody, renderBlock, readBlock, TAG } from './render.ts';
+import { markersAt, offsetIn, pointAt, type Point } from './points.ts';
 import { fillFields } from './fields.ts';
 import { toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
 import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
 import type { Carets, Scope, Store } from './store.ts';
 import { commentsOnEdit, commentsOnSplit, commentsOnMerge } from './comments.ts';
-import { TEXT_KINDS, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spliceKeep, splitIn, staysInside, typedMarks,
+import { ATOM_KEYS, TEXT_KINDS, atomsAt, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spacedAt, spliceKeep, splitIn, staysInside, takeOut, typedMarks,
   type AtomCounts, type By, type Fragment, type Spot } from './blocksplice.ts';
 import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
-import { isXrefAtom } from './xref.ts';
-import { isCiteAtom } from './cite.ts';
-import { isFieldAtom } from './fields.ts';
 import { knownAuthor } from './comments.ts';
 import { tracking, trackEdit, editSpan, caretAfter } from './track.ts';
 
-export interface Caret { id: string; at: number; to?: number }
+/** `left`: of the markers at `at`, how many are before the caret (see Spot). */
+export interface Caret { id: string; at: number; to?: number; left?: AtomCounts }
 
 interface Where { spot: Spot | null; a: Spot | null; b: Spot | null }
 
@@ -79,23 +78,22 @@ export class Editor {
     if (!this.host.contains(r.startContainer)) return null;
     const startBlock = this.#blockOf(r.startContainer);
     if (!startBlock) return null;
-    const at = this.#offsetIn(startBlock, r.startContainer, r.startOffset);
+    const at = offsetIn(startBlock, r.startContainer, r.startOffset);
     if (sel.isCollapsed) return { id: startBlock.dataset.id!, at };
     const endBlock = this.#blockOf(r.endContainer);
     if (endBlock !== startBlock) return { id: startBlock.dataset.id!, at };   // cross-block: anchor only
-    return { id: startBlock.dataset.id!, at, to: this.#offsetIn(startBlock, r.endContainer, r.endOffset) };
+    return { id: startBlock.dataset.id!, at, to: offsetIn(startBlock, r.endContainer, r.endOffset) };
   }
 
   setCaret(c: Caret | null): void {
     if (!c) return;
     const block = this.#el(c.id);
     if (!block) return;
-    const a = this.#pointAt(block, c.at);
-    if (!a) return;
+    const a = (c.left && this.#beside(block, c.at, c.left)) ?? pointAt(block, c.at) ?? { node: block, offset: 0 };
     const r = document.createRange();
     r.setStart(a.node, a.offset);
     if (c.to !== undefined && c.to !== c.at) {
-      const b = this.#pointAt(block, c.to);
+      const b = pointAt(block, c.to);
       if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
     } else r.collapse(true);
     const sel = getSelection()!;
@@ -114,57 +112,13 @@ export class Editor {
     }
     return null;
   }
-  /** Characters before (container, offset) inside this block — atoms excluded. */
-  #offsetIn(block: HTMLElement, container: Node, offset: number): number {
-    let count = 0, done = false;
-    const walk = (n: Node): void => {
-      if (done) return;
-      if (n === container && n.nodeType !== 3) {
-        // an element container: offset counts CHILDREN, not characters
-        for (let i = 0; i < offset && i < n.childNodes.length; i++) walk(n.childNodes[i]);
-        done = true; return;
-      }
-      if (n.nodeType === 3) {
-        if (n === container) { count += Math.min(offset, n.nodeValue!.length); done = true; return; }
-        count += n.nodeValue!.length; return;
-      }
-      const w = n.nodeType === 1 ? opaque(n as Element) : null;      // atoms are not characters
-      if (w !== null) { if (n.contains(container)) done = true; else count += w; return; }
-      for (const c of Array.from(n.childNodes)) { walk(c); if (done) return; }
-    };
-    // From the block ITSELF: a boundary can sit on the block element (Chrome's
-    // triple-click ends at the next paragraph's element, offset 0), and a walk
-    // over its children alone never met that container and counted the whole
-    // block.
-    walk(block);
-    return count;
-  }
-  /** The DOM point `at` characters into this block. */
-  #pointAt(block: HTMLElement, at: number): { node: Node; offset: number } | null {
-    let count = 0;
-    let last: { node: Node; offset: number } | null = null;
-    const walk = (n: Node): { node: Node; offset: number } | null => {
-      if (n.nodeType === 3) {
-        const len = n.nodeValue!.length;
-        if (count + len >= at) return { node: n, offset: at - count };
-        count += len;
-        last = { node: n, offset: len };
-        return null;
-      }
-      const w = n.nodeType === 1 ? opaque(n as Element) : null;
-      if (w !== null) {
-        if (!w) return null;
-        const node = n.parentNode!, i = Array.prototype.indexOf.call(node.childNodes, n);
-        if (count + w > at) return { node, offset: i };
-        count += w;
-        last = { node, offset: i + 1 };
-        return null;
-      }
-      for (const c of Array.from(n.childNodes)) { const r = walk(c); if (r) return r; }
-      return null;
-    };
-    for (const c of Array.from(block.childNodes)) { const r = walk(c); if (r) return r; }
-    return last ?? { node: block, offset: 0 };
+  /** The point beside the markers at `at`, with `left` of them in front of it; null when there are none. */
+  #beside(block: HTMLElement, at: number, left: AtomCounts): Point | null {
+    const here = markersAt(block, at);
+    if (!here.length) return null;
+    const n = Math.min(ATOM_KEYS.reduce((sum, key) => sum + (left[key] ?? 0), 0), here.length);
+    const el = here[Math.max(0, n - 1)].el, node = el.parentNode!;
+    return { node, offset: Array.prototype.indexOf.call(node.childNodes, el) + (n ? 1 : 0) };
   }
 
   // ─────────────────────────────────────────────────────────── input
@@ -187,7 +141,8 @@ export class Editor {
     const prev = this.store.block(c.id);
     if (!prev) return;
     const next = readBlock(el, prev);
-    if (next.text === prev.text && JSON.stringify(next.marks) === JSON.stringify(prev.marks)) return;
+    if (next.text === prev.text && JSON.stringify(next.marks) === JSON.stringify(prev.marks)
+      && ATOM_KEYS.every(key => (next[key]?.length ?? 0) === (prev[key]?.length ?? 0))) return;
 
     // TRACKED CHANGES are applied HERE, at the one point where the editor knows
     // both the before and the after of a block. Deleted characters are put
@@ -287,6 +242,18 @@ export class Editor {
     }
     if (c.to !== undefined && c.to !== c.at) return;          // a range inside one block: the browser's
     const kind = e.inputType;
+    const gone = kind.startsWith('delete') ? this.#markers(kind) : null;
+    if (gone) {
+      if (!e.cancelable) return;                              // the browser takes it out, and `input` reads that
+      e.preventDefault();
+      const { a, b, from } = gone, by = this.#by();
+      this.#structural(d => {
+        const p = deleteSpan(d, a, b, '', by);
+        if (p) d.body[p.k].text = spacedAt(d.body[p.k].text, p.at);
+        return p && { id: d.body[p.k].id, at: p.at, left: a.left };
+      }, { before: from, scope: { block: a.id } });
+      return;
+    }
     // Backspace at the start of a block joins it onto the one before; forward
     // Delete at the END joins the next one onto it. Both are structural, so
     // both are model edits: the browser's own forward join moved the text on
@@ -309,6 +276,35 @@ export class Editor {
       }
     }
   };
+
+  /**
+   * The markers (footnotes, citations, references, fields) this deletion takes
+   * and nothing else: the ones selected, or the one the caret is right behind
+   * or in front of. They take up no characters, so by the offset alone a caret
+   * behind the first thing in a paragraph is at its start, and Backspace there
+   * joined the paragraph onto the one above.
+   */
+  #markers(kind: string): { a: Spot; b: Spot; from: Spot } | null {
+    const sel = getSelection();
+    if (!sel?.rangeCount) return null;
+    const r = sel.getRangeAt(0);
+    const a = this.#resolve(r.startContainer, r.startOffset, 'start'), b = this.#resolve(r.endContainer, r.endOffset, 'end');
+    if (!a || !b || a.id !== b.id || a.at !== b.at) return null;
+    if (ATOM_KEYS.some(key => (a.left?.[key] ?? 0) !== (b.left?.[key] ?? 0))) return { a, b, from: b };
+    const back = kind.endsWith('Backward');
+    if (!back && !kind.endsWith('Forward')) return null;
+    // A word or a line, in the middle of the text, is the browser's to find.
+    if (!kind.startsWith('deleteContent') && a.at !== (back ? 0 : this.store.block(a.id)?.text.length)) return null;
+    const here = markersAt(this.#el(a.id)!, a.at);
+    const n = ATOM_KEYS.reduce((sum, key) => sum + (a.left?.[key] ?? 0), 0);
+    const side = back ? here.slice(0, n) : here.slice(n);
+    const take = kind.includes('Line') ? side : back ? side.slice(-1) : side.slice(0, 1);
+    if (!take.length) return null;
+    const far: AtomCounts = { ...a.left };
+    for (const m of take) far[m.key] = (far[m.key] ?? 0) + (back ? -1 : 1);
+    const end: Spot = { ...a, left: far };
+    return back ? { a: end, b: a, from: a } : { a, b: end, from: a };
+  }
 
   // ─────────────────────────────────────────────────── paste, drop, many lines
 
@@ -402,7 +398,7 @@ export class Editor {
     for (let n: Node | null = node; n && n !== this.host; n = n.parentNode) {
       const id = n.nodeType === 1 ? (n as HTMLElement).dataset.id : undefined;
       if (!id || !this.store.block(id)) continue;
-      const el = n as HTMLElement, at = this.#offsetIn(el, node, offset);
+      const el = n as HTMLElement, at = offsetIn(el, node, offset);
       return { id, at, left: this.#atomsBefore(el, node, offset, at) };
     }
     return this.#resolve(node, offset, 'end') ?? this.#resolve(node, offset, 'start');
@@ -413,10 +409,7 @@ export class Editor {
     const left: AtomCounts = {};
     const point = document.createRange();
     point.setStart(node, offset);
-    for (const el of block.querySelectorAll('[contenteditable="false"]')) {
-      // section and caption numbers are derived: drawn like these, and not in the document
-      const key = el.matches('sup.t-note') ? 'notes' : el.matches('span.t-xref') ? 'refs' : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : null;
-      if (!key) continue;
+    for (const { el, key } of markersAt(block, at)) {
       if (el.contains(node)) {
         // a selection may end inside what an atom shows: past all of it is past the atom
         const rest = document.createRange();
@@ -424,7 +417,7 @@ export class Editor {
         rest.setStart(node, offset);
         if (rest.toString()) continue;
       } else if (point.comparePoint(el, el.childNodes.length) >= 0) continue;
-      if (this.#offsetIn(block, el.parentNode!, Array.prototype.indexOf.call(el.parentNode!.childNodes, el)) === at) left[key] = (left[key] ?? 0) + 1;
+      left[key] = (left[key] ?? 0) + 1;
     }
     return left;
   }
@@ -481,14 +474,14 @@ export class Editor {
     if (order(a, to) <= 0 && order(to, b) <= 0) return;            // dropped on itself
     this.#structural(d => {
       if (order(to, a) < 0) {
-        deleteSpan(d, a, b, '', by);
+        takeOut(d, a, b, by);
         return insertBlocks(d, place(d), pieces, { plain, by });
       }
       // later first: what is dragged is still where it was
       const caret = insertBlocks(d, place(d), pieces, { plain, by });
       if (!caret) return null;
       const after = d.body.find(x => x.id === caret.id)!.text.length - caret.at;
-      const cut = deleteSpan(d, a, b, '', by);
+      const cut = takeOut(d, a, b, by);
       const at = d.body.find(x => x.id === caret.id) ?? (cut ? d.body[cut.k] : undefined);
       return at ? { id: at.id, at: at.text.length - after } : null;
     }, how);
@@ -595,7 +588,7 @@ export class Editor {
    */
   #resolve(node: Node, offset: number, side: 'start' | 'end'): Spot | null {
     const spot = (el: HTMLElement, n: Node, o: number): Spot => {
-      const at = this.#offsetIn(el, n, o);
+      const at = offsetIn(el, n, o);
       return { id: el.dataset.id!, at, left: this.#atomsBefore(el, n, o, at) };
     };
     const own = this.#blockOf(node);
@@ -646,7 +639,7 @@ export class Editor {
    */
   #structural(fn: (d: TypeDoc) => Caret | null, o: { before?: Spot | null; scope?: Scope } = {}): void {
     const from = o.before === undefined ? this.caret() : o.before;
-    const carets: Carets = { before: from && { id: from.id, at: from.at }, after: null };
+    const carets: Carets = { before: from && { id: from.id, at: from.at, left: 'left' in from ? from.left : undefined }, after: null };
     this.store.breakRun();
     this.#runId = null;
     this.store.commit(d => { carets.after = fn(d); }, { scope: o.scope, carets });
@@ -688,7 +681,7 @@ export class Editor {
       commentsOnMerge(d, prev.id, cur.id, at);
     });
     this.render();
-    this.setCaret({ id: merged.id, at });
+    this.setCaret({ id: merged.id, at, left: atomsAt(prev, at) });
     this.onChange?.();
   }
 
@@ -963,17 +956,6 @@ export class Editor {
     this.host.removeEventListener('compositionend', this.#settle);
     document.removeEventListener('selectionchange', this.#selectionChange);
   }
-}
-
-/**
- * How many characters of the block's text an element drawn in place of text
- * stands for, or null for one whose text is its own. A footnote, a citation, a
- * reference and a field stand for none, whatever they show; a formula stands
- * for its source.
- */
-function opaque(el: Element): number | null {
-  if (isNoteAtom(el) || isXrefAtom(el) || isCiteAtom(el) || isFieldAtom(el)) return 0;
-  return el.classList.contains('t-math') ? el.getAttribute('data-tex')?.length ?? null : null;
 }
 
 export { TAG, renderBlock };

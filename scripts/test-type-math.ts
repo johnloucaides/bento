@@ -180,6 +180,15 @@ H('the caps hold');
   const r = R(deep);
   ok(Date.now() - t0 < 2000, `400-deep nesting renders in bounded time (${Date.now() - t0}ms)`);
   ok(r.errors.some(e => /deep|large/.test(e)), 'and says why it stopped');
+  // with no braces, or in environments, nothing counted the nesting: a pasted
+  // formula of a thousand \\frac crashed the tab, and so did opening the file
+  const open = (h: string): number => { let n = 0, max = 0; for (const [t] of h.matchAll(/<\/?(?:span|svg|path)\b[^>]*>/g)) { if (t.startsWith('</')) n--; else if (!t.endsWith('/>')) max = Math.max(max, ++n); } return max; };
+  for (const [name, one] of [['\\frac', '\\frac'], ['\\sqrt', '\\sqrt'], ['\\hat', '\\hat'], ['\\mathbf', '\\mathbf'], ['a script on nothing', '^'], ['\\begin{matrix}', '\\begin{matrix}'], ['primes and scripts in turn', "'_b"]]) {
+    const src = (one.startsWith("'") ? 'x' : '') + one.repeat(1500), r = R(src);
+    ok(open(r.html) < 700, `${name} 1,500 times over is not drawn nested (${open(r.html)} deep)`);
+    if (!one.startsWith("'")) ok(r.errors.join() === 'nested too deeply' && r.html.includes(one), '  its source is shown, and why');
+  }
+  ok(!R('\\frac'.repeat(40) + 'x').html.includes('nested too deeply'), 'forty \\frac are still drawn');
   const huge = 'x+'.repeat(20000);
   const t1 = Date.now();
   const big = R(huge);

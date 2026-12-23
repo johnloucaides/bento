@@ -22,12 +22,19 @@ export const hasLineBreak = (s: string): boolean => LINE.test(s);
 // eslint-disable-next-line no-control-regex
 const clean = (s: string): string => s.replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, '');
 
+/** Without the spaces and tabs at its end. Not a pattern: one tries every run of spaces from each of its spaces. */
+function unpadded(s: string): string {
+  let n = s.length;
+  while (n && (s[n - 1] === ' ' || s[n - 1] === '\t')) n--;
+  return s.slice(0, n);
+}
+
 /** Plain text: each line a paragraph. One line that ends in a line break is one line. */
 export function plainBlocks(raw: string): Fragment[] {
   const lines = clean(raw).split(LINE);
   if (lines.length === 2 && lines[1] === '') lines.pop();
   if (lines.length === 1) return lines[0] ? [{ kind: 'para', text: lines[0] }] : [];
-  return lines.map((text, i) => ({ kind: 'para', text: i < lines.length - 1 ? text.replace(/[ \t]+$/, '') : text }));
+  return lines.map((text, i) => ({ kind: 'para', text: i < lines.length - 1 ? unpadded(text) : text }));
 }
 
 const SKIP = new Set(['script', 'style', 'template', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'object', 'embed',
@@ -190,7 +197,7 @@ class Reader {
       next.pre = true;
       next.marks = [...next.marks.filter(m => m.t !== 'code'), { t: 'code' }];
     } else if (tag === 'p' && !listed) {
-      const l = /mso-list\s*:\s*\S+\s+level(\d+)/i.exec(style);
+      const l = /\slevel(\d+)/.exec(css(style, 'mso-list'));
       if (l) {
         const bullet = Array.from(el.querySelectorAll('[style]')).find(x => /mso-list\s*:\s*ignore/i.test(x.getAttribute('style')!));
         next.kind = /^\s*[\w(]+[.)]/.test(bullet?.textContent ?? '') ? 'ol' : 'ul';

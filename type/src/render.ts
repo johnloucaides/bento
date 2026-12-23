@@ -149,7 +149,8 @@ export function blockHtml(b: Block): string {
   const mathRanges = (b.marks ?? []).filter(isMathMark)
     .map(m => ({ from: m.from, to: m.to, html: inlineMathHtml(b.text.slice(m.from, m.to)) }));
   const atoms = mergeInject(
-    new Map((b.notes ?? []).map(n => [n.at, noteMarker(n.id)])),
+    // one map each: two notes at one offset are both drawn
+    mergeInject(...(b.notes ?? []).map(n => new Map([[n.at, noteMarker(n.id)]]))),
     refAtoms(b),
     citeInject(b),
     // A FIELD is the fourth atom over the same text, and it is here rather than

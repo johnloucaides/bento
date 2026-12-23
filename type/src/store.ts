@@ -18,13 +18,15 @@
 //    spike proved this matters: five typed characters must cost five undo
 //    presses, not five plus however many times the page re-laid-out.
 
+import type { AtomCounts } from './blocksplice.ts';
 import type { Block, TypeDoc } from './model.ts';
 import { copyIsReceiveOnly } from './model.ts';
 import { FROM_LIVE, applyRestore, type RestoreDirection } from '../../kernel/src/docfields.ts';
 import { RESTORE_RULES } from './restorerules.ts';
 
 /** Where the caret was before an edit and after it, for undo and redo to put it back. */
-export interface Carets { before: { id: string; at: number } | null; after: { id: string; at: number } | null }
+export interface Carets { before: CaretAt | null; after: CaretAt | null }
+interface CaretAt { id: string; at: number; left?: AtomCounts }
 
 type Snap = { carets?: Carets } & (
   | { kind: 'doc'; doc: TypeDoc }
@@ -208,8 +210,8 @@ export class Store {
   }
 
   /** Where the last undo or redo left the caret; null when that edit did not say. */
-  get steppedTo(): { id: string; at: number } | null { return this.#steppedTo; }
-  #steppedTo: { id: string; at: number } | null = null;
+  get steppedTo(): CaretAt | null { return this.#steppedTo; }
+  #steppedTo: CaretAt | null = null;
 
   undo(): boolean {
     const s = this.#undo.pop();

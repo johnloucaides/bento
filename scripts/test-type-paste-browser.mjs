@@ -266,6 +266,92 @@ try {
     keep: async (_p, b) => eq([b[1].cites, b[1].refs, b[1].fields], [[{ at: 4, keys: ['k'] }], [{ to: 'cap', at: 7 }], [{ at: 7, name: 'title' }]], 'after a citation, a reference and a field: they stay') })
   await row('one line after a citation', { doc: one('para', 'See and more.', { cites: [{ at: 4, keys: ['k'] }] }), at: ['a', 7], data: text(' One'), want: ['para:See and One more.'], end: [0, 11] })
 
+  // ───────────────────────────── a marker beside the caret, and nothing else
+  // Backspace behind the first thing in a paragraph takes that, not the
+  // paragraph break: by the offset alone the caret is at the paragraph's start.
+  const tail = ' agrees to pay.', KINDS = [['field', 'fields', { name: 'title' }], ['citation', 'cites', { keys: ['k'] }], ['reference', 'refs', { to: 'cap' }], ['footnote', 'notes', { id: 'n1' }]]
+  const cap = { id: 'cap', kind: 'caption', text: 'Fees', caption: { kind: 'table' } }, intro = { id: 'p', kind: 'para', text: 'Intro.' }
+  const gone = (name, o) => part(async () => {
+    const p = await open({ footnotes: { n1: 'one', n2: 'two' }, ...o.doc })
+    const before = JSON.stringify(await body(p)), depth = await p.evaluate(() => window.bento.store.undoDepth)
+    await pick(p, 'a', ...o.picked)
+    for (const k of o.press) await p.keyboard.press(k)
+    const b = await body(p)
+    eq([shape(b), atoms(b)], [o.want, o.held], `${name}: in the document at once`)
+    if (o.marks) eq(marks(b), o.marks, `${name}: formatting`)
+    ok(await sound(p), `${name}: the page shows it`)
+    await p.keyboard.type('Q')
+    if (o.typed) eq(norm((await body(p)).find((x) => x.id === 'a')?.text ?? ''), o.typed, `${name}: typing goes on there`)
+    await p.keyboard.press(`${MOD}+z`)
+    for (let i = (await p.evaluate(() => window.bento.store.undoDepth)) - depth; i > 0; i--) await p.keyboard.press(`${MOD}+z`)
+    ok(JSON.stringify(await body(p)) === before && p.errors.length === 0, `${name}: undone`)
+    await p.done()
+  })
+  for (const [what, key, more] of KINDS) {
+    const lead = { id: 'a', kind: 'para', text: tail, [key]: [{ at: 0, ...more }] }, end = { id: 'a', kind: 'para', text: 'Pay ', [key]: [{ at: 4, ...more }] }
+    const none = { want: ['caption:Fees', 'para:Intro.', `para:${tail}`], held: [[], [], []], typed: 'Q' + tail, doc: { body: [cap, intro, lead] } }
+    await gone(`Backspace behind a leading ${what}`, { ...none, picked: ['>0'], press: ['Backspace'] })
+    await gone(`Backspace over a selected leading ${what}`, { ...none, picked: ['<0', '>0'], press: ['Backspace'] })
+    await gone(`Delete before a ${what} at the end`, { doc: { body: [cap, end, intro] }, picked: ['<0'], press: ['Delete'],
+      want: ['caption:Fees', 'para:Pay ', 'para:Intro.'], held: [[], [], []], typed: 'Pay Q' })
+  }
+  const field = (at, name = 'title') => ({ at, name })
+  const lead = { id: 'a', kind: 'para', text: tail, fields: [field(0)] }
+  await gone('Backspace behind a field that starts the document', { doc: { body: [lead, intro] }, picked: ['>0'], press: ['Backspace'], want: [`para:${tail}`, 'para:Intro.'], held: [[], []], typed: 'Q' + tail })
+  await gone('Backspace behind a field that starts a table cell', { doc: { body: [intro, { ...lead, kind: 'cell', cell: { table: 't', cols: 2 } }, { id: 'c', kind: 'cell', text: 'B', cell: { table: 't', cols: 2 } }] },
+    picked: ['>0'], press: ['Backspace'], want: ['para:Intro.', `cell:${tail}`, 'cell:B'], held: [[], [], []], typed: 'Q' + tail })
+  await gone('Backspace by word behind a leading field', { doc: { body: [intro, lead] }, picked: ['>0'], press: ['Control+Backspace'], want: ['para:Intro.', `para:${tail}`], held: [[], []], typed: 'Q' + tail })
+  await gone('tracked: Backspace behind a leading field', { doc: { track: true, body: [intro, lead] }, picked: ['>0'], press: ['Backspace'], want: ['para:Intro.', `para:${tail}`], held: [[], []] })
+  await gone('Backspace behind a field inside bold words', { doc: one('para', 'Pay now', { fields: [field(4)], marks: [{ t: 'b', from: 0, to: 7 }] }), picked: ['>0'], press: ['Backspace'], want: ['para:Pay now'], held: [[]], marks: ['b:Pay now'], typed: 'Pay Qnow' })
+  await gone('Backspace twice behind two footnotes', { doc: one('para', 'Pay now', { notes: [{ id: 'n1', at: 4 }, { id: 'n2', at: 4 }] }), picked: ['>1'], press: ['Backspace', 'Backspace'], want: ['para:Pay now'], held: [[]], typed: 'Pay Qnow' })
+  await gone('Backspace three times behind a leading field: it, then the break, then a letter', { doc: { body: [{ ...intro, id: 'a' }, { ...lead, id: 'b' }] }, picked: [6], press: ['ArrowRight', 'ArrowRight', 'Backspace', 'Backspace', 'Backspace'],
+    want: [`para:Intro${tail}`], held: [[]], typed: `IntroQ${tail}` })
+  await gone('Backspace before a leading field joins the paragraphs', { doc: { body: [{ ...intro, id: 'a' }, { ...lead, id: 'b' }] }, picked: [6], press: ['ArrowRight', 'Backspace'],
+    want: [`para:Intro.${tail}`], held: [['fields@6']], typed: `Intro.Q${tail}` })
+  await gone('a selected citation is cut', { doc: cited, picked: ['<0', '>0'], press: [`${MOD}+x`], want: ['para:See Smith for more.'], held: [[]], typed: 'See SmithQ for more.' })
+
+  // ───────────────── what is highlighted is what was selected, after a marker
+  await part(async () => {
+    const S = 'As shown by Smith the tenant pays rent each month in advance.'
+    const doc = { body: [cap, { id: 'a', kind: 'para', text: S, cites: [{ at: 17, keys: ['smith2020'] }], refs: [{ to: 'cap', at: 12 }], fields: [field(3)], marks: [{ t: 'link', from: 34, to: 38, href: 'https://a.example/' }, { t: 'link', from: 39, to: 43, href: 'https://b.example/' }] }] }
+    const p = await open(doc)
+    p.removeAllListeners('dialog'); p.on('dialog', (d) => d.accept('note'))
+    // the word itself, found on the page and not by an offset
+    const word = (w) => p.evaluate((w) => { const t = document.createTreeWalker(document.querySelector('#paper [data-id="a"]'), 4); let q
+      while ((q = t.nextNode())) { const i = q.data.indexOf(w); if (i < 0) continue; const r = document.createRange(); document.getElementById('paper').focus(); r.setStart(q, i); r.setEnd(q, i + w.length); getSelection().removeAllRanges(); getSelection().addRange(r); const x = r.getBoundingClientRect(); return [x.left, x.right].map(Math.round) } }, w)
+    const at = await word('pays')
+    await p.keyboard.press(`${MOD}+Shift+m`); await p.waitForSelector('.t-cmt-hl')
+    eq(await p.evaluate(() => Object.values(window.bento.doc.comments).map((c) => [c.from, c.to, c.quote])), [[29, 33, 'pays']], 'a comment after a citation, a reference and a field: on the selected word')
+    eq(await p.evaluate(() => [...document.querySelectorAll('.t-cmt-hl')].map((e) => { const x = e.getBoundingClientRect(); return [x.left, x.right].map(Math.round) })), [at], '  and drawn over it')
+    const rent = await word('rent')
+    await p.keyboard.press(`${MOD}+f`); await p.waitForTimeout(150); await p.keyboard.type('rent'); await p.waitForTimeout(400)
+    eq(await p.evaluate(() => [...CSS.highlights.get('t-find-cur')].map((r) => { const x = r.getBoundingClientRect(); return [r.toString(), Math.round(x.left), Math.round(x.right)] })), [['rent', ...rent]], 'find after a citation: the word found is the one highlighted')
+    await p.evaluate(() => { const e = window.bento.editor; e.host.focus(); e.setCaret({ id: 'a', at: 36 }) })
+    await p.keyboard.press(`${MOD}+k`); await p.waitForTimeout(150)
+    eq(await p.evaluate(() => [document.querySelector('.t-link-on')?.textContent, document.querySelector('.t-link-url')?.value]), ['rent', 'https://a.example/'], 'the link being edited after a citation is the one marked')
+    await p.done()
+  })
+  await part(async () => {
+    const S = 'See Smith on rent and on tax.', words = { r: 'rent', t: 'tax' }
+    const p = await open({ body: [{ id: 'a', kind: 'para', text: S, cites: [{ at: 9, keys: ['a-long-citation-key'] }] }],
+      comments: Object.fromEntries(Object.entries(words).map(([id, w]) => [id, { id, block: 'a', from: S.indexOf(w), to: S.indexOf(w) + w.length, quote: w, messages: [{ id: 'm', author: 'A', at: '2026-01-01T00:00:00Z', text: '?' }] }])) })
+    for (const w of ['tax', 'rent', 'tax']) {
+      const q = await p.evaluate((w) => { const t = document.createTreeWalker(document.querySelector('#paper [data-id="a"]'), 4); let n
+        while ((n = t.nextNode())) { const i = n.data.indexOf(w); if (i < 0) continue; const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + w.length); const x = r.getBoundingClientRect(); return [x.left, x.right, x.top + x.height / 2].map(Math.round) } }, w)
+      await p.mouse.click((q[0] + q[1]) / 2, q[2]); await p.waitForTimeout(200)
+      eq(await p.evaluate(() => [...document.querySelectorAll('.t-cmt-hl.on')].map((e) => { const x = e.getBoundingClientRect(); return [x.left, x.right].map(Math.round) })), [q.slice(0, 2)], `clicking "${w}" after a citation opens the comment on it`)
+    }
+    await p.done()
+  })
+  await part(async () => {
+    const p = await open({ body: [{ id: 'a', kind: 'para', text: 'See x^2 then more.', cites: [{ at: 4, keys: ['k'] }], marks: [{ t: 'math', from: 4, to: 7 }] }] })
+    const found = async (q) => { await p.keyboard.press(`${MOD}+f`); await p.waitForTimeout(150); await p.keyboard.press(`${MOD}+a`); await p.keyboard.type(q); await p.waitForTimeout(400)
+      return p.evaluate(() => { const r = [...CSS.highlights.get('t-find-cur')][0].cloneContents(); return [r.textContent.trim(), !!r.querySelector?.('.t-math'), !!r.querySelector?.('.t-cite')] }) }
+    eq(await found('then'), ['then', false, false], 'find after a formula: the word found is the one highlighted')
+    eq((await found('x^2')).slice(1), [true, false], 'find what is in a formula: the formula is highlighted')
+    await p.done()
+  })
+
   // ──────────────────────────────────────────────────────── rich text
   await row('headings, lists, quotes, links and marks', { doc: one('para', ''), at: ['a', 0], data: html(
     '<!--StartFragment--><h2>Terms</h2><p>Pay <b>in <i>full</i></b> by <a href="https://example.com/x">Friday</a>.</p>' +
@@ -453,6 +539,21 @@ try {
     }
   })
   await part(async () => {
+    const src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><rect width="200" height="60"/></svg>')
+    for (const track of [false, true]) for (const [how, id, at, want] of [
+      ['later', 'b', 6, ['para:First words here.', 'para:Second', 'image:', 'para: words here.']], ['earlier', 'a', 5, ['para:First', 'image:', 'para: words here.', 'para:Second words here.']],
+    ]) {
+      const p = await open({ track, body: [{ id: 'a', kind: 'para', text: 'First words here.' }, { id: 'i', kind: 'image', text: '', image: { src } }, { id: 'b', kind: 'para', text: 'Second words here.' }] })
+      const q = await p.locator('#paper figure img').boundingBox()
+      await drag(p, [q.x + q.width / 2, q.y + q.height / 2], await point(p, id, at))
+      eq(shape(await body(p)), want, `${track ? 'tracked: ' : ''}a picture dragged ${how} in the document: moved, with nothing left in its place`)
+      ok(await sound(p), '  and the page shows it')
+      await p.keyboard.press(`${MOD}+z`)
+      eq(shape(await body(p)), ['para:First words here.', 'image:', 'para:Second words here.'], '  one undo step')
+      await p.done()
+    }
+  })
+  await part(async () => {
     // from another element: a real drag of real text from outside the paper
     const p = await open(three)
     await p.evaluate(() => { const t = document.createElement('textarea'); t.value = 'One\nTwo\nThree'; t.id = 'src'; t.style.cssText = 'position:fixed;left:300px;bottom:10px;width:200px;height:80px;z-index:99;font:16px monospace'; document.body.append(t); t.focus(); t.select() })
@@ -552,6 +653,29 @@ try {
       `${size} ${name} paragraphs reach a collaborator, beside what they typed (${db.body.length} blocks there)`)
   })
   }
+
+  // made to be slow, or to bring the page down
+  await part(async () => {
+    const p = await open(one('para', 'x'))
+    const took = async (data) => { await clip(p, data); await select(p, ['a', 1]); const t = Date.now(); await p.keyboard.press(`${MOD}+v`); await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => r()))); return Date.now() - t }
+    const mso = await took(html(`<p style="${'mso-list:'.repeat(60000)}">One</p>`))
+    ok(norm((await body(p))[0].text) === 'xOne' && mso < 2500, `a paragraph with a hostile Word list style is pasted without a wait (${mso} ms)`)
+    const pad = await took(text(`a${' '.repeat(200000)}b\nc`))
+    ok(pad < 2500, `a line with a very long run of spaces is pasted without a wait (${pad} ms)`)
+    await p.done()
+  })
+  await part(async () => {
+    const p = await open(one('para', 'x'))
+    let crashed = false
+    p.on('crash', () => { crashed = true })
+    const tex = '\\frac'.repeat(3000)
+    await clip(p, html(`<p>a</p><p>q<span class="t-math" contenteditable="false" data-tex="${tex}">f</span></p>`)); await select(p, ['a', 1])
+    await p.keyboard.press(`${MOD}+v`).catch(() => {})
+    await p.waitForTimeout(500)
+    ok(!crashed, 'a formula nested thousands deep does not crash the page')
+    if (!crashed) { eq(shape(await body(p)), ['para:xa', `para:q${tex}`], '  and it is in the document'); ok(await p.evaluate(() => document.querySelector('#paper .t-merr')?.textContent.startsWith('\\frac\\frac')), '  shown as its source') }
+    p.done().catch(() => {})
+  })
 
   // last: much deeper, and a browser inserting it itself hangs its page
   await row('HTML nested far too deep', { doc: one('para', 'x'), at: ['a', 1], data: html('<div>'.repeat(600) + 'deep' + '</div>'.repeat(600), 'deep'), want: ['para:xdeep'] })
