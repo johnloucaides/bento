@@ -125,6 +125,10 @@ anim, charts, i18n, sync), shared by every app.
   authors edit the field, not the computed value. The starter deck's furniture +
   ghost numerals use `{{page:2}}` (they can't drift). Groundwork for the office
   suite's field/cross-reference system.
+- `src/editor/bigedit.ts` — an edit over more than 300 nodes of the open text box or cell runs on a
+  copy that is swapped in; `execCommand` there is quadratic. New code that edits the box through
+  the selection goes through it: `insertHtml`, `clearBig` before a typed insert, `execFormat` for a command.
+  Never put thousands of nodes under a `dir="auto"` element one at a time: `still` lifts the attribute.
 - `src/editor/clipboard.ts` (v0.9.9) — system-clipboard copy/paste. Bento content
   is written as JSON tagged `__bento:"clip"` (kind elements|slides) with referenced
   assets/fonts embedded, so it round-trips across decks/tabs; asset-key collisions

@@ -43,6 +43,9 @@ ok(splitFences('```js\nx\n```js').every((p) => p.kind === 'text'), 'only a bare 
   const capped = splitFences('```\n1\n```\nmid\n```\n2\n```\n```\n3\n```\nend', 2)
   ok(capped.map((p) => p.kind).join() === 'code,text,code,text' && capped[3].lines.join('|') === '```|3|```|end', `past the limit the rest is one text part, fences and all (${JSON.stringify(capped.at(-1))})`)
   const heavy = splitFences('```\n12345\n```\n'.repeat(4), 500, 10)
+  const between = splitFences('```\n1\n```\n$a$ $b$\n'.repeat(4), 500, Infinity, 300)
+  ok(between.map((p) => p.kind).join() === 'code,text,code,text' && between[3].lines.join('|') === '$a$ $b$|```|1|```|$a$ $b$|```|1|```|$a$ $b$', `and once the text between them costs enough to draw (${between.map((p) => p.kind).join()})`)
+  ok(splitFences('$a$\n'.repeat(50_000) + '```\n1\n```\n', 500, Infinity, 12_000_000).length === 2, 'what one box could not hold of a text is not counted')
   ok(heavy.map((p) => p.kind).join() === 'code,code,text' && heavy[2].lines.join('|') === '```|12345|```|```|12345|```', `and so it is once the code parts hold enough characters (${heavy.map((p) => p.kind).join()})`)
 }
 

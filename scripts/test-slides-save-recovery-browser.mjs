@@ -32,7 +32,10 @@
 //      answer puts the offered copy in Version history, and it is put back when
 //      newer versions push it out, at a save or at the press of Restore. Once the
 //      copy came back whole, or the author kept the file, it is held no longer;
-//   6. a planted copy that makes the gate throw does not cost the offer.
+//   6. a planted copy that makes the gate throw does not cost the offer;
+//   7. Version history, full: pressing an old entry with a part the gate refuses,
+//      then Cancel, changes nothing in it, however often. Going on puts that
+//      version among the newer ones before the restore.
 // Mutation: cancel the timer at the start of save() again and 1 goes red.
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -255,6 +258,44 @@ try {
     await ctx.close()
   }
 
+  console.log('\nan old entry of a full Version history\n')
+  {
+    const { ctx, p, errors } = await open(false, deck('full-history', [{ elements: [text('t', 'first')] }]))
+    const timeline = (fill) => p.evaluate(async (fill) => {
+      const db = await new Promise((res) => { const r = indexedDB.open('bento-slides-autosave'); r.onsuccess = () => res(r.result) })
+      const s = db.transaction('versions', 'readwrite').objectStore('versions')
+      if (fill) s.clear()
+      for (let i = 1; fill && i <= 20; i++) {
+        const d = structuredClone(window.bento.doc)
+        d.title = 'V' + i
+        if (i === 5) d.slides[0].elements.push({ id: 'h', type: 'hologram', x: 1, y: 1, w: 1, h: 1 })
+        s.add({ docId: d.docId, at: Date.now() - (21 - i) * 60000, title: d.title, json: JSON.stringify(d) })
+      }
+      const all = await new Promise((res) => { const r = s.getAll(); r.onsuccess = () => res(r.result) })
+      db.close()
+      return all.sort((a, b) => a.at - b.at).map((v) => JSON.parse(v.json).title).join(' ')
+    }, fill)
+    const full = await timeline(true)
+    await p.locator('.ed-file [aria-haspopup="menu"]').first().click()
+    await p.locator('.ed-file-menu [data-cmd="version-history"]').click()
+    const fifth = p.locator('.ed-version-row').nth(15)
+    const dialog = p.locator('dialog.ed-restore-loss')
+    for (let i = 0; i < 3; i++) {
+      await fifth.click()
+      await dialog.locator('button.cancel').click()
+    }
+    const after = await timeline(false)
+    ok(after === full, `three times Cancel, and all 20 versions are as they were (${after})`)
+    await fifth.click()
+    ok(/keeps the complete copy among the last 20/.test(await dialog.innerText()), 'the dialog says it is in Version history')
+    await dialog.locator('button.ok').click()
+    await p.waitForFunction(() => window.bento.doc.title === 'V5')
+    const moved = (await timeline(false)).split(' ').slice(-10)
+    ok(moved.filter((t) => t === 'V5').length >= 1, `going on restores the rest, with the complete version among the newer ones (${moved.join(' ')})`)
+    ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+    await ctx.close()
+  }
+
   console.log('\na copy planted to stall or break the check\n')
   {
     const { ctx, p, errors } = await open(false, deck('planted', [{ elements: [text('t', 'first')] }]))
@@ -276,7 +317,7 @@ try {
     if (offered) {
       await button.click()
       await p.locator('dialog.ed-restore-loss button.ok').click()
-      ok(await p.evaluate(() => window.bento.doc.title) === 'planted title', 'and what is sound in it can be restored')
+      ok(await p.waitForFunction(() => window.bento.doc.title === 'planted title', null, { timeout: 20000 }).then(() => true, () => false), 'and what is sound in it can be restored')
     }
     ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
     await ctx.close()

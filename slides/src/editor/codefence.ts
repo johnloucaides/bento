@@ -16,6 +16,7 @@
 // toggleCodeOnSelection touches the document.
 
 import { LANGS } from '../../../kernel/src/tokenize.ts'
+import { insertHtml } from './bigedit.ts'
 import { defaultCode, uid, type CodeElement, type SlideElement, type TextElement } from '../model.ts'
 
 /** A fence line: ``` with an optional info string (the language). Spaces and
@@ -63,6 +64,18 @@ export const FENCES_MAX = 500
  *  text too: all of it is highlighted and drawn at once. */
 export const FENCES_CHARS_MAX = 200_000
 
+/** …and so it is once the text between them costs this much to draw: a character
+ *  counts 1, a line 10, each `$` 45 (measured). A megabyte of prose fits, a megabyte
+ *  of formulas took 40 s and does not. Text past what one box holds is not drawn, so it does not count. */
+export const FENCES_TEXT_MAX = 1_200_000
+const PART_COUNTED = 64 * 1024
+const lineCost = (l: string) => {
+  let n = l.length + 10
+  for (let i = l.indexOf('$'); i >= 0; i = l.indexOf('$', i + 1)) n += 45
+  for (let i = l.indexOf('\\'); i >= 0; i = l.indexOf('\\', i + 1)) if (l[i + 1] === '(' || l[i + 1] === '[') n += 45
+  return n
+}
+
 export type FencePart =
   | { kind: 'text'; lines: string[] }
   | { kind: 'code'; lines: string[]; lang?: string }
@@ -72,11 +85,11 @@ export type FencePart =
  * counts: an opener with no closer stays text, so a half-typed fence is never
  * swallowed. Blank lines at the edges of a text part are dropped, and a part
  * that is all blank disappears (the line between a heading and its fence).
- * Past `maxCode` code parts, or once those hold `maxChars` characters, the rest
- * is one text part, fences and all: each part becomes an element, and thousands
+ * Past `maxCode` code parts, or once those hold `maxChars` characters or the text
+ * parts cost `maxText`, the rest is one text part, fences and all: each part becomes an element, and thousands
  * of them, or a megabyte of code, freeze the editor.
  */
-export function splitFences(text: string, maxCode = Infinity, maxChars = Infinity): FencePart[] {
+export function splitFences(text: string, maxCode = Infinity, maxChars = Infinity, maxText = Infinity): FencePart[] {
   const lines = text.replace(/​/g, '').replace(/\r\n?/g, '\n').split('\n')
   const parts: FencePart[] = []
   let buf: string[] = []
@@ -87,15 +100,16 @@ export function splitFences(text: string, maxCode = Infinity, maxChars = Infinit
     if (a < b) parts.push({ kind: 'text', lines: buf.slice(a, b) })
     buf = []
   }
-  let codes = 0, chars = 0
+  let codes = 0, chars = 0, cost = 0, held = 0
   let closable = true // no closer below one opener means none below any later one
   for (let i = 0; i < lines.length; i++) {
     const m = fence(lines[i])
-    if (m && closable && codes < maxCode && chars < maxChars) {
+    if (m && closable && codes < maxCode && chars < maxChars && cost < maxText) {
       let j = i + 1
       while (j < lines.length && !isClose(lines[j])) j++
       if (j < lines.length) {
         flush()
+        held = 0
         codes++
         const lang = codeLanguage(m[1])
         const code = lines.slice(i + 1, j)
@@ -107,6 +121,8 @@ export function splitFences(text: string, maxCode = Infinity, maxChars = Infinit
       closable = false
     }
     buf.push(lines[i])
+    if (held < PART_COUNTED) cost += lineCost(lines[i])
+    held += lines[i].length + 1
   }
   flush()
   return parts
@@ -265,6 +281,6 @@ export function toggleCodeOnSelection(root: HTMLElement): boolean {
     : lines.map((l) => (l.replace(/​/g, '').trim() ? `<code>${l}</code>` : l)).join('<br>')
   sel.removeAllRanges()
   sel.addRange(range)
-  document.execCommand('insertHTML', false, html)
+  insertHtml(root, html)
   return true
 }

@@ -45,7 +45,7 @@ import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
 import { addVersion, checkpointRecovery, clearRecovery, clearVersions, fromHeld, getRecovery, heldIn, holds, HELD_MAX, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecoveryHolding, recoveryLooksOlder, recoveryOffered, toHeld, type Held, type Snapshot } from '../autosave'
 import { clipFits, clipLost, clipTooLarge, fitText, freshGroups, insertElements, insertSlides, isClip, overClipCount, parseClip, serializeElements, serializeSlides } from './clipboard'
-import { estimatedFrames, fencedElements, FENCES_CHARS_MAX, FENCES_MAX, splitFences } from './codefence'
+import { estimatedFrames, fencedElements, FENCES_CHARS_MAX, FENCES_MAX, FENCES_TEXT_MAX, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
 import { openSpeakerWindow, speakerIdleBody, speakerWindow } from '../screens'
 import { neutralWindowTitle, speakerWindowTitle, titleSealed } from '../wintitle'
@@ -3084,7 +3084,7 @@ export class Editor {
       const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       const total = text.trim().length
       let left = Math.max(0, total - PASTE_TEXT_MAX) // characters that found no room
-      const parts = splitFences(text.slice(0, PASTE_TEXT_MAX), FENCES_MAX, FENCES_CHARS_MAX)
+      const parts = splitFences(text.slice(0, PASTE_TEXT_MAX), FENCES_MAX, FENCES_CHARS_MAX, FENCES_TEXT_MAX)
       if (parts.some((p) => p.kind === 'code')) {
         for (const p of parts) {
           const all = p.lines.join('\n')
@@ -3860,6 +3860,17 @@ export class Editor {
     })
   }
 
+  /** Ask, then make sure the copy is where the dialog said. If it is not (the
+   *  timeline moved on while the dialog was open), ask again with what is true. */
+  private async askPartialRestore(lost: Lost[], snap: Snapshot, kept: 'versions' | 'held' | null): Promise<boolean> {
+    for (;;) {
+      if (!await this.confirmPartialRestore(lost, kept)) return false
+      const now = await this.keepWhole(snap, true)
+      if (now === kept) return true
+      kept = now
+    }
+  }
+
   private showRecoveryBanner(snap: Snapshot) {
     document.querySelector('.ed-recover')?.remove()
     this.offered = snap
@@ -3893,8 +3904,7 @@ export class Editor {
         // complete one is put elsewhere first, and the dialog says where it
         // really is. A sealed deck keeps no plaintext anywhere.
         restore.disabled = true
-        const kept = await this.keepWhole(snap, true)
-        const go = await this.confirmPartialRestore(gated.lost, kept)
+        const go = await this.askPartialRestore(gated.lost, snap, await this.keepWhole(snap, true))
         restore.disabled = false
         if (!go || !bar.isConnected) return
         gated = gate() // a live session may have moved on while the dialog was open
@@ -3998,9 +4008,10 @@ export class Editor {
             if (!gated) throw new Error('not a document')
             if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
             if (gated.lost.length) {
-              // the restore adds versions, and this one may be the next to go
+              // just read back, so it is where the list says. The restore adds versions,
+              // and this one may be the next to go: moved up, but only once they say yes
               if (!v.held) this.versionOf.set(snapshot, v.id)
-              if (!await this.confirmPartialRestore(gated.lost, await this.keepWhole(snapshot, true))) return
+              if (!await this.askPartialRestore(gated.lost, snapshot, v.held ? 'held' : 'versions')) return
               if (!overlay.isConnected || this.store.doc !== doc || isBodySealed()) return
               gated = gateRestored(snapshot.json, this.store.doc)!
             }
@@ -4418,7 +4429,7 @@ export class Editor {
     ev.preventDefault()
     this.canvas.editElement(sel[0].id)
     if (!this.canvas.isEditingText) return true
-    document.execCommand('insertText', false, ev.key)
+    this.canvas.typeText(ev.key)
     return true
   }
 

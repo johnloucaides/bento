@@ -38,7 +38,7 @@ function itemsIn(root: HTMLElement, range: Range): HTMLLIElement[] {
   }
   if (range.collapsed) { own(range.startContainer); return [...out] }
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (range.intersectsNode(n)) own(n)
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.parentElement!.closest('li') && range.intersectsNode(n)) own(n) // the walk up is the cheap one
   if (!out.size) own(range.startContainer)
   return [...root.querySelectorAll('li')].filter((li) => out.has(li as HTMLLIElement)) as HTMLLIElement[]
 }

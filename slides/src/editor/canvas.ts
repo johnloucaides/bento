@@ -11,6 +11,7 @@ import { t } from '../i18n'
 import { defaultShape, internAsset, ratioLocked, readableInk, uid, type ShapeElement, type SlideElement, type TableElement, type TextElement } from '../model'
 import { estimatedFrames, fencedElements, FENCES_MAX, splitFences, toggleCodeOnSelection, type FencePart, type PartFrame } from './codefence'
 import { cssColor, renderSlide, sanitizeHtml } from '../render'
+import { bigKey, clearBig, insertHtml, wireBigEdits } from './bigedit'
 import { autoformatAtCaret, autolinkAtCaret, clearAutoformat, markdownToHtml, stripMarkerEscapes, undoAutoformat } from './markdown'
 import { enterInEmptyNested } from './typedlist'
 import { inList, shiftList, shiftListHtml, undoIndent } from './listindent'
@@ -2184,6 +2185,13 @@ export class SlideCanvas {
     if (td) this.editCellFromTd(td)
   }
 
+  /** Type `s` over what is selected in the open text box. */
+  typeText(s: string) {
+    const inner = this.editing?.querySelector<HTMLElement>('.bento-text-inner')
+    if (inner) clearBig(inner, true, true)
+    document.execCommand('insertText', false, s)
+  }
+
   startTextEdit(node: HTMLElement) {
     if (this.store.readOnly) return // live viewer — no inline editing
     if (this.editing === node) return
@@ -2242,6 +2250,7 @@ export class SlideCanvas {
     inner.contentEditable = 'true'
     inner.focus()
     document.getSelection()?.selectAllChildren(inner)
+    wireBigEdits(inner, signal)
     this.editAutoSelected = true // cleared by the first key or click (see the ` toggle)
     this.syncTargets()
     this.watchSelection(inner)
@@ -2283,9 +2292,10 @@ export class SlideCanvas {
         // ⌘Z right after a markdown conversion restores the literal markers;
         // otherwise the browser's native contentEditable undo runs
         if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
-          if (undoAutoformat() || undoIndent(inner)) ev.preventDefault()
+          if (undoAutoformat() || undoIndent(inner) || bigKey(inner, ev)) ev.preventDefault()
           return
         }
+        if (bigKey(inner, ev)) { ev.preventDefault(); return }
         const cmd = { b: 'bold', i: 'italic', u: 'underline' }[ev.key.toLowerCase()]
         if (cmd) {
           ev.preventDefault()
@@ -2308,11 +2318,11 @@ export class SlideCanvas {
       // formatting travels: the clipboard's html flavour, through the one
       // sanitizer (editor/paste.ts); plain text keeps its markdown conversion
       const rich = clipboardToHtml(ev.clipboardData)
-      if (rich) { ev.preventDefault(); document.execCommand('insertHTML', false, rich); return }
+      if (rich) { ev.preventDefault(); insertHtml(inner, rich); return }
       const text = ev.clipboardData?.getData('text/plain')
       if (!text) return
       ev.preventDefault()
-      document.execCommand('insertHTML', false, sanitizeHtml(markdownToHtml(text)))
+      insertHtml(inner, sanitizeHtml(markdownToHtml(text)))
     }, { signal })
     inner.addEventListener('blur', () => this.commitTextEdit(), { once: true, signal })
   }
@@ -2517,6 +2527,7 @@ export class SlideCanvas {
     document.getSelection()?.selectAllChildren(inner)
     this.syncTargets()
     this.watchSelection(inner)
+    wireBigEdits(inner, signal)
     this.onTextEditChange?.(id)
 
     inner.addEventListener('keydown', (ev) => {
@@ -2525,7 +2536,8 @@ export class SlideCanvas {
       if (ev.key === 'Tab') { ev.preventDefault(); this.moveCell(ev.shiftKey ? -1 : 1, 'cell'); return }
       if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); this.moveCell(1, 'row'); return }
       if (ev.metaKey || ev.ctrlKey) {
-        if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) { if (undoAutoformat()) ev.preventDefault(); return }
+        if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) { if (undoAutoformat() || bigKey(inner, ev)) ev.preventDefault(); return }
+        if (bigKey(inner, ev)) { ev.preventDefault(); return }
         const cmd = { b: 'bold', i: 'italic', u: 'underline' }[ev.key.toLowerCase()]
         if (cmd) { ev.preventDefault(); execFormat(cmd) }
       }
@@ -2535,11 +2547,11 @@ export class SlideCanvas {
       // formatting travels: the clipboard's html flavour, through the one
       // sanitizer (editor/paste.ts); plain text keeps its markdown conversion
       const rich = clipboardToHtml(ev.clipboardData)
-      if (rich) { ev.preventDefault(); document.execCommand('insertHTML', false, rich); return }
+      if (rich) { ev.preventDefault(); insertHtml(inner, rich); return }
       const text = ev.clipboardData?.getData('text/plain')
       if (!text) return
       ev.preventDefault()
-      document.execCommand('insertHTML', false, sanitizeHtml(markdownToHtml(text)))
+      insertHtml(inner, sanitizeHtml(markdownToHtml(text)))
     }, { signal })
     inner.addEventListener('blur', () => this.commitTextEdit(), { once: true, signal })
   }

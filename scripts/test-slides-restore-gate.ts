@@ -392,8 +392,10 @@ console.log('\nevery restore path uses the gate\n')
   ok(/gateRestored\(snap\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(banner), 'Restore gates against the CURRENT document, then applies the gated one')
   ok(/gateRestored\((?:v|snapshot)\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
   ok(/listVersionSummaries\(doc\.docId\)/.test(history) && /await readVersion\(doc\.docId, v\.id\)/.test(history), 'Version history loads only the selected version body')
+  const askAt = src.indexOf('private async askPartialRestore(')
+  ok(/await this\.confirmPartialRestore\(lost, kept\)\) return false[\s\S]*now === kept/.test(src.slice(askAt, src.indexOf('\n  }\n', askAt))), 'a No restores nothing, and a yes counts only while the copy is where the dialog said')
   for (const [name, body] of [['Restore', banner], ['Version history', history]] as const) {
-    ok(/gated\.lost\.length[\s\S]*confirmPartialRestore\(gated\.lost[\s\S]*replaceDoc\(gated\.doc\)/.test(body), `${name} names a loss and asks before it replaces the document`)
+    ok(/gated\.lost\.length[\s\S]*askPartialRestore\(gated\.lost[\s\S]*replaceDoc\(gated\.doc\)/.test(body), `${name} names a loss and asks before it replaces the document`)
   }
   ok(!/replaceDoc\((recovered|JSON\.parse\(v\.json\)|JSON\.parse\(snap\.json\))\)/.test(src), 'no raw replaceDoc of stored JSON remains')
 }

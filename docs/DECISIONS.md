@@ -18710,8 +18710,16 @@ and its mutant rig.
   A copy that came back whole, or that the author turned down, is held no longer. Held: until a save
   that reached a file. A download does not count, because a frame without `allow-downloads` drops one silently and
   the page cannot tell. If both do not fit the host's cap, new work is not backed up and the editor says so. If the
-  copy can be kept nowhere, the dialog says that.
+  copy can be kept nowhere, the dialog says that. An entry of Version history that is asked about is not copied
+  until the author says yes: each press followed by Cancel added a copy and pushed the oldest version out. After
+  the yes the copy is made and looked for, and if it is not where the dialog said, the dialog asks again.
 - **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
   elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
   names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as
   such; its JSON is never pasted as text. Cut is refused when any item is too large to paste back.
+- **A long selection is edited off the page** (`slides/src/editor/bigedit.ts`). One pasted box now holds thousands
+  of lines, and the browser lays the box out again for each node an edit removes or moves: typing over 2,000 lines
+  took 14 s, bold 40 s. Past 300 nodes the edit runs on a copy, which is swapped in. The browser's undo does not
+  see that, so the module keeps its own steps and puts the same nodes back. Capping the lines of a pasted box
+  instead was rejected: it costs the author text. Still the browser's, and slow: a heading or list over part of
+  such a box, or a heading over a list of hundreds of items.

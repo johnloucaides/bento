@@ -16,6 +16,7 @@
 
 import { t } from '../i18n'
 import { inList, shiftList } from './listindent'
+import { editableOfSelection, formatBig, insertHtml } from './bigedit'
 
 /**
  * Make execCommand emit TAGS (`<b>`, `<i>`, `<u>`) instead of styled spans.
@@ -30,6 +31,9 @@ import { inList, shiftList } from './listindent'
  * Both the bar and the ⌘B/⌘I/⌘U handler go through here, so neither can drift.
  */
 export function execFormat(name: string, value?: string) {
+  const box = editableOfSelection()
+  if (box && name === 'insertHTML') return insertHtml(box, value ?? '')
+  if (box && formatBig(box, name, value)) return // a long selection (bigedit.ts)
   try {
     document.execCommand('styleWithCSS', false, 'false')
   } catch {

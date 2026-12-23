@@ -22,9 +22,11 @@ pre-1.0.
   characters without a word, and long fenced code lost its box. A text box now
   takes about 65,000, and past that the message says how much was pasted. Of
   many small fenced blocks, the first 500 become code (or about 200,000
-  characters of code) and the rest stays text.
+  characters of code) and the rest stays text. Between many blocks, a very long
+  run of formulas is cut the same way, and the message says so.
 - **Text of many short lines is quick to draw.** A column of thousands of
-  numbers in one text box froze the editor for seconds, at every open too.
+  numbers in one text box froze the editor for seconds, at every open too. So did
+  typing over all of it, deleting it, or making it bold.
 - **Copying more than 500 slides works.** Pasting them put a box of raw data on
   the slide. Up to 2,000 slides now paste as copied. Past that, or past
   5,000 elements picked by hand, the copy says it is too much. Cut no longer

@@ -22,7 +22,12 @@
 //   7. a column of 12,000 short lines pastes whole, in proportion to its length,
 //      with the box selected and no error from the panel; and the first-page
 //      preview in the saved file states its text direction, both ways (left to
-//      the browser, it was worked out again for every line as the file opened).
+//      the browser, it was worked out again for every line as the file opened);
+//   8. in such a box: typing over all of it, Delete, bold and a paste over all or
+//      most of it, in proportion too (2,000 lines took 14 s, bold 40 s), with the
+//      text, the formatting and the caret right, and one ⌘Z and ⇧⌘Z for each;
+//   9. long runs of formulas between fenced blocks: drawn up to a bound, and the
+//      toast says how much was pasted. Plain prose between them stays whole.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 import { readFileSync } from 'node:fs'
 
@@ -189,6 +194,69 @@ try {
   await pasteOnCanvas('1\n' + 'שלום\n'.repeat(1_500))
   dir = await firstPage()
   ok(dir === 'rtl', `right to left for Hebrew (${dir})`)
+
+  // 8. edits over a long selection
+  const typed = async (n) => {
+    await leave()
+    await column(n)
+    const t = Date.now()
+    await p.keyboard.type('z')
+    await p.evaluate(() => new Promise((f) => requestAnimationFrame(() => setTimeout(f))))
+    return Date.now() - t
+  }
+  const inner = () => p.evaluate(() => document.activeElement.isContentEditable ? document.activeElement.innerHTML.replace(/\u200b/g, '') : null)
+  const some = await typed(500), lots = await typed(2_000)
+  ok(await inner() === 'z' && lots < Math.max(400, some) * 6, `a letter typed over 2,000 lines replaces them, at a cost in proportion (500 lines ${some} ms, 2,000 lines ${lots} ms)`)
+  const all = Array.from({ length: 2_000 }, (_, i) => String(i % 10)).join('<br>')
+  const press = async (key) => { const t = Date.now(); await p.keyboard.press(key); const h = await inner(); return { h, ms: Date.now() - t } }
+  const steps = async (name, keys, want) => {
+    let e, ms = 0
+    for (const k of keys) { e = await press(k); ms += e.ms }
+    const u = await press('ControlOrMeta+z'), y = await press('ControlOrMeta+Shift+z'), z = await press('ControlOrMeta+z')
+    ok(want(e.h) && ms < 4_000, `${name} does it (${ms} ms, ${JSON.stringify(e.h.slice(0, 40))})`)
+    ok(u.h === all && want(y.h) && z.h === all, `  and one undo, redo and undo take it back and forth (${[u.h === all, want(y.h), z.h === all]})`)
+  }
+  ok((await press('ControlOrMeta+z')).h === all, 'one undo brings the 2,000 lines back')
+  if (lots < 6_000) { // past that every row below fails too, a minute each
+    await steps('Delete over everything', ['ControlOrMeta+a', 'Delete'], (h) => h === '' || h === '<br>')
+    await steps('bold over everything', ['ControlOrMeta+a', 'ControlOrMeta+b'], (h) => h === `<b>${all}</b>`)
+    // from the third line to the middle of nowhere: all but the first two and the last two
+    const most = () => p.evaluate(() => { const c = document.activeElement.childNodes; getSelection().setBaseAndExtent(c[4], 0, c[c.length - 3], 0) })
+    await most()
+    await steps('Delete over most of it', ['Delete'], (h) => h === '0<br>1<br>8<br>9')
+    await most()
+    await steps('italic over most of it', ['ControlOrMeta+i'], (h) => h.startsWith('0<br>1<br><i>2<br>3<br>') && h.endsWith('7<br></i>8<br>9'))
+    await most()
+    await press('ControlOrMeta+x')
+    await p.keyboard.type('new ')
+    await leave()
+    ok((await last()).text === '0\n1\nnew 8\n9', `what is typed after a cut lands where the text was (${JSON.stringify((await last()).text)})`)
+    await typed(2_000)
+    await press('ControlOrMeta+z')
+    await press('ControlOrMeta+a')
+    await press('ControlOrMeta+b')
+    await press('ControlOrMeta+a')
+    await p.keyboard.type('bold')
+    ok(await inner() === '<b>bold</b>', `what is typed over bold text is bold (${await inner()})`)
+    await press('ControlOrMeta+z')
+    await press('ControlOrMeta+a')
+    await paste({ 'text/plain': 'p\nq' })
+    ok(await inner() === 'p<br>q', `a paste over everything replaces it (${await inner()})`)
+  }
+  await leave()
+
+  // 9. what stands between fenced blocks
+  await blank()
+  const maths = ('```\nx\n```\n' + '$x^2$ '.repeat(330) + '\n').repeat(500)
+  await pasteOnCanvas(maths)
+  const formulas = await p.evaluate(() => window.bento.doc.slides[0].elements.reduce((s, e) => s + (e.html ?? '').split('$x^2$').length - 1, 0))
+  r = await last()
+  ok(formulas > 10_000 && formulas < 40_000 && /Pasted only the first/.test(r.toast), `165,000 formulas between fenced blocks: a bounded number is drawn (${formulas}), and it says so ("${r.toast}")`)
+  await blank()
+  await pasteOnCanvas(('```\nx\n```\n' + 'word word word word word word word word word word \n'.repeat(38)).repeat(500))
+  const codes = await p.evaluate(() => window.bento.doc.slides[0].elements.filter((e) => e.type === 'code').length)
+  r = await last()
+  ok(codes === 500 && !/only/.test(r.toast), `a megabyte of prose between them is pasted whole (${codes}, "${r.toast}")`)
 
   ok(errors.length === 0, `no page errors ${errors.join('; ')}`)
 } finally {
