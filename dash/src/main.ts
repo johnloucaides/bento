@@ -853,7 +853,11 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // it because only the grid knows; the strip shows it because that is where
   // every other sentence the document has to make lands, and a toast would be
   // gone before the reader looked up from the row they just typed.
-  grid.onNotice = (msgs) => showFindings(findingsEl, msgs.map((message) => ({ message })))
+  grid.onNotice = (msgs) => {
+    showFindings(findingsEl, msgs.map((message) => ({ message })))
+    const mine = findingsEl.firstChild
+    return () => { if (findingsEl.firstChild === mine) showFindings(findingsEl, []) }
+  }
 
   // F6 / ⇧F6 walk the REGIONS — top bar, formula bar, grid, panel, sheet tabs —
   // Excel's own key for it. Inside the grid Tab means "next cell" (the data-

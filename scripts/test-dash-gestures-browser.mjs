@@ -17,6 +17,8 @@
 //      header reads at 11px or more without touching the column letter;
 //   5. ⌘C / ⌘X draw marching ants over what was copied, until Escape, the next
 //      edit, or a paste;
+//  5b. a paste that does not fit says so, a paste that fits takes THAT message
+//      down, and neither takes down what an import said in between;
 //   6. POINT MODE: after `=`, an operator, `(` or `,`, clicking a cell or
 //      pressing an arrow inserts its address (shift and drag make a range,
 //      with a highlight), another sheet's tab inserts `Sheet!A1`, Enter
@@ -237,6 +239,34 @@ console.log('copy marks')
   await page.keyboard.press(`${MOD}+x`)
   await page.waitForTimeout(60)
   ok(await page.$('.dg-ants') !== null, '⌘X draws them too (after the cut has cleared the cell)')
+  await ctx.close()
+}
+
+// ── 4b. what a paste says ────────────────────────────────────────────────────
+console.log('paste messages')
+{
+  const { ctx, page } = await fresh()
+  const said = () => page.$eval('.dx-findings', (e) => (e.hidden ? '' : e.textContent))
+  const paste = async (sel, text) => {
+    await click(page, sel)
+    await page.evaluate((t) => {
+      const dt = new DataTransfer(); dt.setData('text/plain', t)
+      ;(document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }))
+    }, text)
+    await page.waitForTimeout(100)
+  }
+  const wide = Array.from({ length: 40 }, (_, i) => `w${i}`).join('\t')
+  await paste(cellSel(1, 0), wide)
+  ok(/column\(s\) did not fit/.test(await said()), `a line wider than the sheet is reported (${await said()})`)
+  await paste(cellSel(1, 0), 'fits')
+  ok(await said() === '', 'and the next paste that fits takes the message down')
+  await paste(cellSel(1, 0), wide)
+  await page.evaluate(() => window.bento.importCsv('D,V\n01/02/2024,1\n03/04/2024,2\n', 'amb.csv'))
+  await page.waitForTimeout(200)
+  const warned = await said()
+  ok(/DD\/MM/.test(warned), `control: the import has its own warning (${warned})`)
+  await paste(cellSel(0, 1), '5')
+  ok(await said() === warned, `which a paste that fits leaves alone (${await said()})`)
   await ctx.close()
 }
 

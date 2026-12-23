@@ -372,11 +372,14 @@ const lines = (n: number, w: number, tag = 'P') =>
   grid.pasteTsv(lines(2, 4))
   ok(colV(store, 'value')[1] === 'P1' && said.length === 1 && said[0].startsWith('3 column(s)'),
     `columns that do not fit are counted (${JSON.stringify(said)})`)
-  let last: string[] = ['none yet']
-  grid.onNotice = (m) => { last = m }
+  let down = 0
+  grid.onNotice = () => () => { down++ }
+  grid.pasteTsv(lines(2, 4))
+  ok(down === 0, 'CONTROL: it stays up while nothing replaces it')
   grid.sel.moveTo(0, 0)
   grid.pasteTsv(lines(2, 2))
-  ok(last.length === 0, 'and the message comes down with the next paste that fits')
+  grid.pasteTsv(lines(2, 2))
+  ok(down === 1, `and is taken down, once, by the next paste that fits (${down})`)
   const rows = rowsIn(sheetOf(store))
   grid.sel.moveTo(7, 0)
   grid.pasteTsv('x\n\n\n\n')

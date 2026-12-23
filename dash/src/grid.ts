@@ -617,8 +617,11 @@ export class Grid {
    * Something the grid did that the reader has to be told about, in the words
    * the grid chose: what happened to the formulas in an appended row (only
    * `appendRow` knows), and what part of a paste had nowhere to go.
+   *
+   * Hands back a way to take the message down, which does nothing once
+   * something else (an import's findings, say) is showing in its place.
    */
-  onNotice?: (messages: string[]) => void
+  onNotice?: (messages: string[]) => (() => void) | void
   /**
    * A footer cell was clicked — the totals row is the CONTROL now.
    *
@@ -1986,11 +1989,11 @@ export class Grid {
 
   /** A paste's own message comes down with the next paste that fits, or
    *  pasting again as it asks would leave it saying the paste failed. */
-  private pasteSaid = false
+  private unsayPaste: (() => void) | void = undefined
 
   private sayPaste(notes: string[]): void {
-    if (notes.length || this.pasteSaid) this.onNotice?.(notes)
-    this.pasteSaid = notes.length > 0
+    this.unsayPaste?.()
+    this.unsayPaste = notes.length ? this.onNotice?.(notes) : undefined
   }
 
   /** Clear every selected cell — one undo step, formula COLUMNS untouched. */
