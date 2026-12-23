@@ -22,8 +22,11 @@ import { defaultCode, uid, type CodeElement, type SlideElement, type TextElement
  *  NBSPs around it are allowed — contentEditable turns spaces into NBSPs. */
 const FENCE = /^[ \t ]*```[ \t ]*([\w+#.-]*)[ \t ]*$/
 
-const isOpen = (line: string) => FENCE.test(line)
-const isClose = (line: string) => { const m = line.match(FENCE); return !!m && m[1] === '' }
+/** A fence is a short line: the bound keeps FENCE off a long run of spaces,
+ *  where its backtracking is quadratic. */
+const fence = (line: string) => (line.length > 256 ? null : line.match(FENCE))
+const isOpen = (line: string) => !!fence(line)
+const isClose = (line: string) => fence(line)?.[1] === ''
 
 /** Common info-string spellings → the built-in tokenizer's language ids. */
 const ALIASES: Record<string, string> = {
@@ -73,9 +76,10 @@ export function splitFences(text: string): FencePart[] {
     if (buf.length) parts.push({ kind: 'text', lines: buf })
     buf = []
   }
+  let closable = true // no closer below one opener means none below any later one
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(FENCE)
-    if (m) {
+    const m = fence(lines[i])
+    if (m && closable) {
       let j = i + 1
       while (j < lines.length && !isClose(lines[j])) j++
       if (j < lines.length) {
@@ -85,6 +89,7 @@ export function splitFences(text: string): FencePart[] {
         i = j
         continue
       }
+      closable = false
     }
     buf.push(lines[i])
   }

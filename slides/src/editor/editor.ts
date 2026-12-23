@@ -44,7 +44,7 @@ import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
 import { addVersion, checkpointRecovery, clearRecovery, clearVersions, sameRecoveryContent, getRecovery, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
-import { freshGroups, insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from './clipboard'
+import { clipTooLarge, fitText, freshGroups, insertElements, insertSlides, isClip, overClipCount, parseClip, serializeElements, serializeSlides } from './clipboard'
 import { estimatedFrames, fencedElements, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
 import { openSpeakerWindow, speakerIdleBody, speakerWindow } from '../screens'
@@ -107,6 +107,8 @@ const SEARCH_FROM = 8
 const LONG_PRESS_MS = 500
 /** …and how far it may wander first. Past this it was a drag or a pan. */
 const LONG_PRESS_SLOP = 10
+/** How much pasted plain text is read at all: past what several full text boxes hold. */
+const PASTE_TEXT_MAX = 1024 * 1024
 
 /** Shape-menu rows that are also one-letter tools (commands.ts), by label. */
 const SHAPE_TOOL: Record<string, string> = { Rectangle: 'tool-rect', Ellipse: 'tool-ellipse', Line: 'tool-line', Pen: 'tool-pen' }
@@ -3057,7 +3059,7 @@ export class Editor {
       let added: SlideElement[] = []
       this.store.commit(() => { added = insertElements(clip, this.store.doc, this.store.slide) })
       this.store.select(added.map((e) => e.id))
-      this.toast(added.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: added.length }))
+      this.toast(clip.lossy ? t('Some of that copy could not be pasted') : added.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: added.length }))
       return true
     }
     if (clip?.kind === 'slides') {
@@ -3066,30 +3068,51 @@ export class Editor {
       this.store.commit(() => { made = insertSlides(clip, this.store.doc, at) }, 'slides')
       this.rebuildSidebar()
       this.store.goTo(at)
-      this.toast(made.length === 1 ? t('Pasted 1 slide') : t('Pasted {n} slides', { n: made.length }))
+      this.toast(clip.lossy ? t('Some of that copy could not be pasted') : made.length === 1 ? t('Pasted 1 slide') : t('Pasted {n} slides', { n: made.length }))
+      return true
+    }
+    // a clip that was refused is not text: its JSON never lands on a slide
+    if (isClip(text)) {
+      this.toast(clipTooLarge(text) ? t('That is too much to copy at once. Copy fewer slides or items at a time.') : t('That copy could not be pasted'))
       return true
     }
     // 3) plain text → a text element; a ``` fenced block in it → a Code
     // element (with any text around it as text boxes above and below)
     if (text && text.trim()) {
       const { width } = this.store.doc.size
-      const parts = splitFences(text.slice(0, 20000))
+      const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const total = text.trim().length
+      let left = Math.max(0, total - PASTE_TEXT_MAX) // characters that found no room
+      const parts = splitFences(text.slice(0, PASTE_TEXT_MAX))
       if (parts.some((p) => p.kind === 'code')) {
+        for (const p of parts) {
+          const all = p.lines.join('\n')
+          const kept = fitText(all, p.kind === 'code' ? (s) => s : (s) => s.split('\n').map(esc).join('<br>'))
+          if (kept.length < all.length) { left += all.length - kept.length; p.lines = kept.split('\n') }
+        }
         const src = defaultText({ html: '', color: readableInk(this.store.slide.background), x: Math.round(width / 2 - 400), y: 120, w: 800 })
         const made = fencedElements(src, parts, estimatedFrames(src, parts))
         this.store.commit(() => this.store.slide.elements.push(...made))
         this.store.select(made.map((e) => e.id))
-        this.toast(made.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: made.length }))
+        if (left) this.toastShortened(total - left, total)
+        else this.toast(made.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: made.length }))
         return true
       }
-      const esc = text.replace(/^\s*\n/, '').trimEnd().slice(0, 4000).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').split('\n').map(keepSpaces).join('<br>')
-      const el = defaultText({ html: esc, color: readableInk(this.store.slide.background), x: Math.round(width / 2 - 300), y: 260, w: 600 })
+      const body = text.replace(/^\s*\n/, '').trimEnd()
+      const toHtml = (s: string) => esc(s).split('\n').map(keepSpaces).join('<br>')
+      const kept = fitText(body, toHtml)
+      const el = defaultText({ html: toHtml(kept), color: readableInk(this.store.slide.background), x: Math.round(width / 2 - 300), y: 260, w: 600 })
       this.store.commit(() => this.store.slide.elements.push(el))
       this.store.select([el.id])
-      this.toast(t('Text pasted'))
+      if (kept.length < body.length) this.toastShortened(kept.length, body.length)
+      else this.toast(t('Text pasted'))
       return true
     }
     return false
+  }
+
+  private toastShortened(n: number, total: number) {
+    this.toast(t('Pasted only the first {n} of {total} characters. Paste the rest into another text box.', { n: n.toLocaleString(locale()), total: total.toLocaleString(locale()) }))
   }
 
   private pasteImageFile(file: File) {
@@ -4189,17 +4212,8 @@ export class Editor {
         // Copy to BOTH the in-app clipboard (fast, same session) and the system
         // clipboard as a Bento payload (works across decks/tabs). Elements when
         // any are selected; otherwise the current slide.
-        if (this.store.selection.length) {
-          void navigator.clipboard?.writeText?.(serializeElements(withDescendants(this.store.slide, this.store.selectedElements), this.store.doc)).catch(() => {})
-        } else {
-          const slides = this.selectedSlides()
-          void navigator.clipboard?.writeText?.(serializeSlides(slides, this.store.doc)).catch(() => {})
-          if (slides.length > 1) {
-            this.toast(t('Slides copied — ⌘V in any deck to paste them'))
-          } else {
-            this.toast(t('Slide copied — ⌘V in any deck to paste it'))
-          }
-        }
+        if (!this.copySelection() || this.store.selection.length) return
+        this.toast(this.selectedSlides().length > 1 ? t('Slides copied — ⌘V in any deck to paste them') : t('Slide copied — ⌘V in any deck to paste it'))
         return
       }
       // ⌘V is handled by the document 'paste' listener (wirePaste) so it can
@@ -4421,13 +4435,20 @@ export class Editor {
   }
 
   /** Put the selection (or, with nothing selected, the slides) on the system
-   *  clipboard as a Bento payload. Shared by ⌘C and the context menu. */
-  private copySelection() {
-    if (this.prot) return this.prot.refused('copy')
-    const text = this.store.selection.length
-      ? serializeElements(withDescendants(this.store.slide, this.store.selectedElements), this.store.doc)
-      : serializeSlides(this.selectedSlides(), this.store.doc)
+   *  clipboard as a Bento payload. Shared by ⌘C and the context menu. A copy
+   *  no deck would take is refused here, and said: false, clipboard untouched. */
+  private copySelection(): boolean {
+    if (this.prot) { this.prot.refused('copy'); return false }
+    const els = this.store.selection.length ? withDescendants(this.store.slide, this.store.selectedElements) : null
+    const slides = els ? [] : this.selectedSlides()
+    const text = overClipCount(els ? 'elements' : 'slides', (els ?? slides).length) ? ''
+      : els ? serializeElements(els, this.store.doc) : serializeSlides(slides, this.store.doc)
+    if (!text || text.length > LIMITS.clipText) {
+      this.toast(t('That is too much to copy at once. Copy fewer slides or items at a time.'))
+      return false
+    }
     void navigator.clipboard?.writeText?.(text).catch(() => {})
+    return true
   }
 
   // --- context menu -------------------------------------------------------
@@ -4701,7 +4722,7 @@ export class Editor {
       'sep',
       // protected mode: no clipboard export, so no Cut or Copy
       ...(this.prot ? [] : [
-        { label: t('Cut'), hint: '⌘X', run: () => { this.copySelection(); this.deleteSelection(true) } },
+        { label: t('Cut'), hint: '⌘X', run: () => { if (this.copySelection()) this.deleteSelection(true) } },
         { label: t('Copy'), hint: this.keysOf('copy'), cmd: 'copy', run: () => this.copySelection() },
       ]),
       { label: t('Duplicate'), hint: this.keysOf('duplicate'), cmd: 'duplicate', run: () => this.duplicateSelection() },

@@ -12,7 +12,10 @@
 //   2. an html clipboard whose text sits in a <pre> or a `white-space: pre`
 //      span keeps its spaces and its line breaks;
 //   3. html that is NOT preformatted still collapses, as it always did;
-//   4. pasting text with no box open makes a text element that keeps them.
+//   4. pasting text with no box open makes a text element that keeps them;
+//   5. and keeps ALL of a long text: 12,000 characters of prose in one box,
+//      28,000 of fenced code in one Code element. Past what one box holds, the
+//      box is filled and the toast says how much was pasted.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 let failures = 0
@@ -94,13 +97,38 @@ try {
   // 4. paste with nothing open
   await p.mouse.click(1300, 900)
   await p.evaluate(() => document.activeElement?.blur?.())
-  await p.evaluate(async () => {
-    const dt = new DataTransfer(); dt.setData('text/plain', 'k    v')
-    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
-  })
-  await p.waitForTimeout(300)
+  const pasteOnCanvas = async (text) => {
+    await p.evaluate((d) => {
+      const dt = new DataTransfer(); dt.setData('text/plain', d)
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, text)
+    await p.waitForTimeout(300)
+  }
+  await pasteOnCanvas('k    v')
   const added = await p.evaluate(() => window.bento.doc.slides[0].elements.map((e) => e.html).find((h) => h && h.startsWith('k')))
   ok(added === `k${N}${N}${N} v`, `pasting with no box open keeps them (${JSON.stringify(added)})`)
+
+  // 5. a long text
+  const lines = (n) => Array.from({ length: Math.ceil(n / 40) }, (_, i) => (`${i} <a & b> ` + 'word '.repeat(9)).slice(0, 39)).join('\n').trimEnd()
+  const last = () => p.evaluate(() => {
+    const e = window.bento.doc.slides[0].elements.at(-1)
+    const d = document.createElement('div')
+    d.innerHTML = (e.html ?? '').replace(/<br>/g, '\n')
+    return { type: e.type, text: e.content ?? d.textContent.replaceAll('\u00a0', ' '), stored: (e.content ?? e.html).length, toast: [...document.querySelectorAll('.ed-toast')].at(-1)?.textContent ?? '' }
+  })
+  const prose = lines(12_000)
+  await pasteOnCanvas(prose)
+  let r = await last()
+  ok(r.type === 'text' && r.text === prose, `${prose.length} characters of prose are all in the box (${r.text.length})`)
+  const code = lines(28_000)
+  await pasteOnCanvas('```js\n' + code + '\n```')
+  r = await last()
+  ok(r.type === 'code' && r.text === code, `${code.length} characters of fenced code are one Code element (${r.type}, ${r.text.length})`)
+  const tome = lines(90_000)
+  await pasteOnCanvas(tome)
+  r = await last()
+  ok(r.stored > 62_000 && tome.startsWith(r.text) && r.stored <= 64 * 1024, `past what one box holds, the box is filled from the start (${r.text.length} of ${tome.length})`)
+  ok(r.toast.includes(r.text.length.toLocaleString('en')) && r.toast.includes(tome.length.toLocaleString('en')), `and the toast says so ("${r.toast}")`)
 
   ok(errors.length === 0, `no page errors ${errors.join('; ')}`)
 } finally {

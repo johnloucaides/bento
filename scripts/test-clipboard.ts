@@ -15,6 +15,7 @@
 // string functions, so the rig can call them for real instead of asserting
 // about them.
 
+import * as clipboard from '../slides/src/editor/clipboard.ts'
 import { insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from '../slides/src/editor/clipboard.ts'
 import {
   defaultChart, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText,
@@ -350,6 +351,29 @@ console.log('\nthe validator never emits an element the renderer throws on')
       ok(sanitizeElement(without) === null, `a ${type} missing ${key} is dropped`)
     }
   }
+}
+
+// --- a big copy is still a clip -----------------------------------------------
+
+console.log('\na copy past the old counts pastes, and a refused one is never text')
+{
+  // read by name: the CI red-on-base check runs this rig against the old module
+  const isClip = Reflect.get(clipboard, 'isClip') as ((s: string) => boolean) | undefined
+  const clipTooLarge = Reflect.get(clipboard, 'clipTooLarge') as ((s: string) => boolean) | undefined
+  const many = (n: number) => Array.from({ length: n }, (_, i) => defaultText({ id: 't' + i, html: 'x' }))
+  const slides = (n: number) => Array.from({ length: n }, (_, i) => ({ ...newDoc().slides[0], id: 's' + i }))
+  const doc = newDoc()
+  ok(parseClip(serializeSlides(slides(501), doc))?.slides?.length === 501, '501 slides are a clip')
+  ok(parseClip(serializeElements(many(5001), doc))?.elements?.length === 5001, '5,001 elements are a clip')
+  ok(parseClip(serializeSlides([{ ...slides(1)[0], elements: many(5001) }], doc))?.slides?.[0].elements.length === 5001, 'a copied slide of 5,001 elements keeps them')
+  const over = serializeSlides(slides(LIMITS.clipSlides + 1), doc)
+  ok(parseClip(over) === null && isClip?.(over) === true && clipTooLarge?.(over) === true, 'past the ceiling it is refused, and known as a clip that is too large')
+  const junk = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [{ type: 'script', id: 'x' }] })
+  ok(parseClip(junk) === null && isClip?.(junk) === true && clipTooLarge?.(junk) === false, 'a clip with nothing usable in it is known as one, and not called too large')
+  ok(isClip?.('{"__bento": "note"}') === false && isClip?.('plain text') === false, 'other text is not a clip')
+  const part = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [...many(1), { type: 'text', id: 'long', html: 'x'.repeat(LIMITS.html + 1) }] })
+  ok((parseClip(part) as { lossy?: boolean } | null)?.lossy === true, 'a clip that lost an element says so')
+  ok(!('lossy' in (parseClip(serializeElements(many(1), doc)) ?? { lossy: 1 })), 'a whole one does not')
 }
 
 console.log('\ncolours are judged by the same rule in both layers')
