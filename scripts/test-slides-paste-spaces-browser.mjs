@@ -275,6 +275,21 @@ try {
     await paste({ 'text/plain': 'p\nq' })
     const back = await bottom('ControlOrMeta+z'), forth = await bottom('ControlOrMeta+Shift+z')
     ok(back.includes('hey you') && back.at(-1) === rows && forth.at(-1) === 'p<br>q', `typed over, deleted, pasted: undo passes every step and redo gets to the end (${[back.includes('hey you'), back.at(-1) === rows, JSON.stringify(forth.at(-1).slice(0, 40))]})`)
+    // the same keys on a layout with no Latin letters
+    await leave()
+    await column(400)
+    const at = await p.locator('.ed-stage-scale .bento-el-text').boundingBox(), top = await p.locator('.ed-canvas-wrap').boundingBox()
+    await p.mouse.dblclick(at.x + 20, Math.max(at.y, top.y) + 60) // nothing typed: the browser has no step of its own
+    await press('ControlOrMeta+a')
+    await press('Delete')
+    const cdp = await p.context().newCDPSession(p)
+    const mod = process.platform === 'darwin' ? 4 : 2
+    const ya = async (shift) => {
+      for (const type of ['rawKeyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: shift ? 'Я' : 'я', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: mod | (shift ? 8 : 0) })
+      return inner()
+    }
+    const gone = await inner(), undone = await ya(false), redone = await ya(true)
+    ok(undone === rows && gone !== rows && redone === gone, `Ctrl+Z and Ctrl+Shift+Z on a Cyrillic layout take back a long delete and put it back (${JSON.stringify([gone, undone.slice(0, 20), redone])})`)
   }
   await leave()
 

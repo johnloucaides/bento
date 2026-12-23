@@ -13,6 +13,9 @@
  * and from the first swap until the box closes ⌘Z and ⇧⌘Z step through these.
  * Before one they stay the browser's.
  *
+ * Undo from a MENU reaches us only while the browser has a step of its own to
+ * take back, so right after a swap it can do nothing: the keyboard does.
+ *
  * Left to the browser: a heading or list over PART of a box, and one over text
  * that already holds lists it would have to take apart.
  */
@@ -27,8 +30,9 @@ const INLINE: Record<string, string> = {
 }
 const LISTS: Record<string, string> = { insertUnorderedList: 'ul', insertOrderedList: 'ol' }
 
-/** States kept, as many as the browser keeps steps. */
+/** States kept, as many as the browser keeps steps, and the characters they may hold in all. */
 const KEPT = 1000
+const KEPT_CHARS = 40_000_000
 /** Edits that make one step while they follow one another at the caret. */
 const RUNS = new Set(['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'])
 
@@ -91,7 +95,13 @@ function historyOf(root: HTMLElement): History {
 function note(root: HTMLElement, h: History, more = false): boolean {
   const html = root.innerHTML
   if (html === h.now.html) return false
-  if (!more && h.undo.push(h.now) > KEPT) h.undo.shift()
+  if (!more) {
+    h.undo.push(h.now)
+    let held = 0, i = h.undo.length
+    while (i > 0 && h.undo.length - i < KEPT && (held += h.undo[i - 1].html.length) <= KEPT_CHARS) i--
+    if (i === h.undo.length) i-- // the last step can always be taken back
+    h.undo.splice(0, i)
+  }
   h.now = { html, sel: points(root) }
   h.redo = []
   return true
@@ -431,11 +441,18 @@ export function wireBigEdits(root: HTMLElement, signal: AbortSignal) {
   }, { signal })
 }
 
-/** ⌘Z or ⇧⌘Z / Ctrl+Y. True when that was done here, not left to the browser. */
+/** What a key pressed with ⌘ or Ctrl asks for: ⌘Z, or ⇧⌘Z / Ctrl+Y. On a layout with
+ *  no Latin letters `key` is the letter of that layout, so the place of the key counts. */
+export function undoKey(ev: KeyboardEvent): 'undo' | 'redo' | null {
+  const key = ev.key.length === 1 && ev.key > '\x7f' ? ev.code.replace(/^Key/, '').toLowerCase() : ev.key.toLowerCase()
+  return key === 'z' ? (ev.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : null
+}
+
+/** Undo or redo by the keyboard. True when that was done here, not left to the browser. */
 export function bigKey(root: HTMLElement, ev: KeyboardEvent): boolean {
-  const key = ev.key.toLowerCase(), h = histories.get(root)
-  if (!h?.own || (key !== 'z' && key !== 'y')) return false
-  travel(root, h, key === 'z' && !ev.shiftKey ? 'undo' : 'redo')
+  const way = undoKey(ev), h = histories.get(root)
+  if (!h?.own || !way) return false
+  travel(root, h, way)
   return true
 }
 

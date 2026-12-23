@@ -11,7 +11,7 @@ import { t } from '../i18n'
 import { defaultShape, internAsset, ratioLocked, readableInk, uid, type ShapeElement, type SlideElement, type TableElement, type TextElement } from '../model'
 import { estimatedFrames, fencedElements, FENCES_MAX, splitFences, toggleCodeOnSelection, type FencePart, type PartFrame } from './codefence'
 import { cssColor, renderSlide, sanitizeHtml } from '../render'
-import { bigKey, clearBig, insertHtml, wireBigEdits } from './bigedit'
+import { bigKey, clearBig, insertHtml, undoKey, wireBigEdits } from './bigedit'
 import { autoformatAtCaret, autolinkAtCaret, clearAutoformat, markdownToHtml, stripMarkerEscapes, undoAutoformat } from './markdown'
 import { enterInEmptyNested } from './typedlist'
 import { inList, shiftList, shiftListHtml, undoIndent } from './listindent'
@@ -2291,7 +2291,7 @@ export class SlideCanvas {
       if (ev.metaKey || ev.ctrlKey) {
         // ⌘Z right after a markdown conversion restores the literal markers;
         // otherwise the browser's native contentEditable undo runs
-        if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+        if (undoKey(ev) === 'undo') {
           if (undoAutoformat() || undoIndent(inner) || bigKey(inner, ev)) ev.preventDefault()
           return
         }
@@ -2536,7 +2536,7 @@ export class SlideCanvas {
       if (ev.key === 'Tab') { ev.preventDefault(); this.moveCell(ev.shiftKey ? -1 : 1, 'cell'); return }
       if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); this.moveCell(1, 'row'); return }
       if (ev.metaKey || ev.ctrlKey) {
-        if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) { if (undoAutoformat() || bigKey(inner, ev)) ev.preventDefault(); return }
+        if (undoKey(ev) === 'undo') { if (undoAutoformat() || bigKey(inner, ev)) ev.preventDefault(); return }
         if (bigKey(inner, ev)) { ev.preventDefault(); return }
         const cmd = { b: 'bold', i: 'italic', u: 'underline' }[ev.key.toLowerCase()]
         if (cmd) { ev.preventDefault(); execFormat(cmd) }
