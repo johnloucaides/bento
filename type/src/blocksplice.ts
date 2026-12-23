@@ -58,11 +58,28 @@ export function splitIn(d: TypeDoc, i: number, at: number): string | null {
 export const ATOM_KEYS = ['notes', 'refs', 'cites', 'fields'] as const;
 
 /**
- * The text from `from` to `to`, rebased to 0, with marks clipped to it and
- * every atom from `from` to `to` INCLUSIVE kept (an atom sits between two
- * characters, so one at either edge belongs to this piece).
+ * A place in the text. Atoms take up no characters, so an offset beside one
+ * does not say which side of it is meant: `left` is how many of the atoms AT
+ * the offset are before the place. Without it, that is not known.
  */
-export function spliceKeep(b: Block, from: number, to: number): Block {
+export interface Spot { id: string; at: number; left?: AtomCounts }
+
+/** Which atoms of `b` lie from one place to another. Where a side is not known, the atom counts as between them. */
+function between(b: Block, key: typeof ATOM_KEYS[number], from: number, to: number, fl?: AtomCounts, tl?: AtomCounts): Array<{ at: number }> {
+  let atFrom = 0, atTo = 0;
+  return ((b[key] ?? []) as Array<{ at: number }>).filter(x => {
+    const past = x.at > from || (x.at === from && (atFrom++ >= (fl ? fl[key] ?? 0 : 0)));
+    const short = x.at < to || (x.at === to && (!tl || atTo++ < (tl[key] ?? 0)));
+    return past && short;
+  });
+}
+
+/**
+ * The text from `from` to `to`, rebased to 0, with marks clipped to it and
+ * the atoms between them. One exactly at an edge is kept unless `fl` or `tl`
+ * (a Spot's `left` there) says it is on the other side.
+ */
+export function spliceKeep(b: Block, from: number, to: number, fl?: AtomCounts, tl?: AtomCounts): Block {
   const text = b.text.slice(from, to);
   const out: Block = { ...b, text };
   const marks = (b.marks ?? [])
@@ -70,7 +87,7 @@ export function spliceKeep(b: Block, from: number, to: number): Block {
     .filter(m => m.to > m.from);
   if (marks.length) out.marks = marks; else delete out.marks;
   for (const key of ATOM_KEYS) {
-    const list = (b[key] ?? []).filter(n => n.at >= from && n.at <= to).map(n => ({ ...n, at: n.at - from }));
+    const list = between(b, key, from, to, fl, tl).map(n => ({ ...n, at: n.at - from }));
     if (list.length) (out as Record<string, unknown>)[key] = list; else delete out[key];
   }
   return out;
@@ -100,8 +117,12 @@ function shiftPast(b: Block, at: number): Partial<Pick<Block, 'marks' | typeof A
 export type By = { by: string; at: string } | null;
 const track = (prev: Block, next: Block, by: By): Block => by ? trackEdit(prev, next, by.by, by.at) : next;
 
-/** Where an insertion goes: block index, offset, and how many of the atoms AT that offset stay in front of it. */
-export interface Place { k: number; at: number; left?: AtomCounts }
+/**
+ * Where an insertion goes: block index, offset, and how many of the atoms AT
+ * that offset stay in front of it. `was` is the text comments are still
+ * anchored in, when a selection was taken out here and they have not been told.
+ */
+export interface Place { k: number; at: number; left?: AtomCounts; was?: string }
 export type AtomCounts = Partial<Record<typeof ATOM_KEYS[number], number>>;
 const atomsAt = (b: Block, at: number): AtomCounts =>
   Object.fromEntries(ATOM_KEYS.map(key => [key, (b[key] ?? []).filter(x => x.at === at).length]));
@@ -118,16 +139,27 @@ const atomsAt = (b: Block, at: number): AtomCounts =>
  * clear the selected text: a range that touches a table (fusing a cell with a
  * paragraph would break the grid) and a tracked document (the deletion is
  * recorded as struck-through text, and a paragraph break cannot be).
+ *
+ * `replacing`: something else goes in here next, so where it can, this leaves
+ * comments to `insertBlocks`. Told of a deletion and then of an insertion, a
+ * comment on exactly the replaced words would be detached by the first; told of
+ * one edit it stays, as it does when the words are typed over.
  */
-export function deleteSpan(d: TypeDoc, a: { id: string; at: number }, b: { id: string; at: number }, line: string, by: By): Place | null {
+export function deleteSpan(d: TypeDoc, a: Spot, b: Spot, line: string, by: By, replacing = false): Place | null {
   const i = d.body.findIndex(x => x.id === a.id), j = d.body.findIndex(x => x.id === b.id);
   if (i < 0 || j < 0 || j < i) return null;
   const keep = !!by || d.body.slice(i, j + 1).some(x => x.kind === 'cell');
-  const left = TEXT_KINDS.has(d.body[i].kind) ? atomsAt(d.body[i], a.at) : undefined;
+  const left = TEXT_KINDS.has(d.body[i].kind) ? a.left ?? atomsAt(d.body[i], a.at) : undefined;
+  const text = (n: number) => TEXT_KINDS.has(d.body[n].kind);
+  let was: string | undefined;
+  if (replacing && text(i) && text(j) && (i === j || !keep)) {
+    was = d.body[i].text + (i === j ? '' : d.body[j].text);
+    if (i !== j) commentsOnMerge(d, a.id, b.id, d.body[i].text.length);
+  }
   const put = (n: number, next: Block) => {
     const prev = d.body[n], out = track(prev, next, by);
     d.body[n] = out;
-    commentsOnEdit(d, prev.id, prev.text, out.text);
+    if (was === undefined) commentsOnEdit(d, prev.id, prev.text, out.text);
   };
   let at: number, k: number;
   if (keep) {
@@ -137,27 +169,51 @@ export function deleteSpan(d: TypeDoc, a: { id: string; at: number }, b: { id: s
       if (!TEXT_KINDS.has(blk.kind)) continue;
       const from = n === i ? Math.min(a.at, blk.text.length) : 0;
       const to = n === j ? Math.min(b.at, blk.text.length) : blk.text.length;
-      if (to > from) put(n, spliceText(blk, from, to - from, ''));
+      let stay: Partial<Block> | null = null;
+      let next = to > from ? spliceText(blk, from, to - from, '') : blk;
+      if (a.left && b.left) {
+        // the sides are known: exactly the atoms selected go
+        next = { ...next };
+        stay = {};
+        const tl = n === j ? b.left : undefined;
+        for (const key of ATOM_KEYS) {
+          const gone = new Set(between(blk, key, from, to, n === i ? a.left : undefined, tl));
+          const held = ((blk[key] ?? []) as Array<{ at: number }>).filter(x => !gone.has(x));
+          const list = held.map(x => x.at >= to ? { ...x, at: x.at - to + from } : x);
+          (stay as Record<string, unknown>)[key] = held;
+          if (gone.size) (next as Record<string, unknown>)[key] = list.length ? list : undefined;
+          if (!next[key]) delete next[key];
+        }
+      }
+      if (JSON.stringify(next) !== JSON.stringify(blk)) put(n, next);
+      // a tracked deletion leaves the words where they are, so what is beside them stays too
+      if (stay && by && d.body[n].text === blk.text) {
+        const out = { ...d.body[n], ...stay };
+        for (const key of ATOM_KEYS) if (!out[key]?.length) delete out[key];
+        d.body[n] = out;
+      }
       if (k < 0) { k = n; at = from; }
     }
     if (k < 0) return null;                     // nothing editable in range
   } else {
-    // A footnote, citation or field strictly inside the selection goes with
-    // it; one exactly at either end stays (spliceKeep's rule for a split).
+    // A footnote, citation or field inside the selection goes with it; one
+    // exactly at an end stays, unless `left` says it was selected too.
     // The typed text is appended to the head BEFORE the join, so it lands
     // after a marker that sat just before the selection and before one
     // that sat just after it, the way it reads on screen.
     const A = d.body[i], B = d.body[j];
-    let head = TEXT_KINDS.has(A.kind) ? spliceKeep(A, 0, Math.min(a.at, A.text.length)) : null;
+    let head = TEXT_KINDS.has(A.kind) ? spliceKeep(A, 0, Math.min(a.at, A.text.length), undefined, a.left) : null;
     if (line) head = { ...(head ?? { id: uid(), kind: 'para', text: '' }), text: (head?.text ?? '') + line };
-    const tail = TEXT_KINDS.has(B.kind) ? spliceKeep(B, Math.min(b.at, B.text.length), B.text.length) : null;
+    const tail = TEXT_KINDS.has(B.kind) ? spliceKeep(B, Math.min(b.at, B.text.length), B.text.length, b.left) : null;
     // nothing but an atom selected: it is at both edges, and stays with the head
-    if (tail && i === j && a.at === b.at) for (const key of ATOM_KEYS) if (tail[key]) (tail as Record<string, unknown>)[key] = tail[key]!.filter(x => x.at > 0);
+    if (tail && !b.left && i === j && a.at === b.at) for (const key of ATOM_KEYS) if (tail[key]) (tail as Record<string, unknown>)[key] = tail[key]!.filter(x => x.at > 0);
     let merged: Block;
     if (i === j && head && tail) {
       // one block (Select All in a one-paragraph document): an edit, not a merge
       merged = joinBlocks(head, tail);
-      commentsOnEdit(d, A.id, A.text, merged.text);
+      if (was === undefined) commentsOnEdit(d, A.id, A.text, merged.text);
+    } else if (head && tail && was !== undefined) {
+      merged = joinBlocks(head, tail);
     } else if (head && tail) {
       commentsOnEdit(d, A.id, A.text, head.text);
       commentsOnEdit(d, B.id, B.text, tail.text);
@@ -178,7 +234,7 @@ export function deleteSpan(d: TypeDoc, a: { id: string; at: number }, b: { id: s
     put(k, spliceText(d.body[k], at, 0, line));
     at += line.length;
   }
-  return { k, at, left: d.body[k].id === a.id ? left : undefined };
+  return { k, at, left: d.body[k].id === a.id ? left : undefined, was };
 }
 
 // ───────────────────────────────────────────────────────── pasted blocks
@@ -248,7 +304,10 @@ function flatten(pieces: readonly Fragment[]): Fragment {
   const text: string[] = [], marks: Mark[] = [];
   const atoms: Record<string, unknown[]> = {};
   let at = 0;
-  for (const p of pieces) {
+  for (let p of pieces) {
+    // a formula of its own goes on as one within the line; a picture cannot
+    if (p.kind === 'math') p = { kind: 'para', text: p.text, marks: covering([{ t: 'math', from: 0, to: 0 }], p.text.length) };
+    else if (!TEXT_KINDS.has(p.kind)) continue;
     if (!p.text && !ATOM_KEYS.some(key => (p[key] as unknown[] | undefined)?.length)) continue;
     if (text.length) { text.push(' '); at++; }
     for (const m of p.marks ?? []) marks.push({ ...m, from: m.from + at, to: m.to + at });
@@ -261,6 +320,21 @@ function flatten(pieces: readonly Fragment[]): Fragment {
   if (marks.length) out.marks = marks;
   return Object.assign(out, atoms);
 }
+
+const joins = (f: Fragment) => TEXT_KINDS.has(f.kind) && f.kind !== 'cell';
+const bare = (b: Fragment | Block) => b.text === '' && !ATOM_KEYS.some(key => (b[key] as unknown[] | undefined)?.length);
+/** Whether `insertBlocks` would change `src` and no other block. */
+export const staysInside = (src: Block | undefined, pieces: readonly Fragment[]): boolean =>
+  !!src && (src.kind === 'cell' || (TEXT_KINDS.has(src.kind) && pieces.length === 1 && joins(pieces[0])));
+
+/** An empty block takes a pasted block's kind, and what belongs to that kind. */
+const kindOf = (b: Block, f: Fragment): Block => {
+  const out: Block = { ...b, kind: f.kind };
+  delete out.level; delete out.caption;
+  if (f.level) out.level = f.level;
+  if (f.caption) out.caption = f.caption;
+  return out;
+};
 
 /**
  * Put pasted blocks into the document at `place`, inside the caller's commit.
@@ -297,7 +371,6 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
     const b: Block = { ...f, id: mint(), text: spaced(f.text, undefined, undefined) };
     return TEXT_KINDS.has(b.kind) ? track({ ...b, text: '', marks: undefined }, b, o.by) : b;
   };
-  const joins = (f: Fragment) => TEXT_KINDS.has(f.kind) && f.kind !== 'cell';
   const endOf = (b: Block) => ({ id: b.id, at: b.text.length });
 
   if (!src || !TEXT_KINDS.has(src.kind)) {
@@ -309,18 +382,19 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
   const at = Math.min(place.at, src.text.length);
   const styled = (f: Fragment): Fragment => o.plain && o.style?.length ? { ...f, marks: covering(o.style, f.text.length) } : f;
 
-  if (src.kind === 'cell' || (pieces.length === 1 && joins(pieces[0]))) {
-    let piece = styled(src.kind === 'cell' ? flatten(pieces.filter(f => TEXT_KINDS.has(f.kind))) : pieces[0]);
+  if (staysInside(src, pieces)) {
+    let piece = styled(src.kind === 'cell' ? flatten(pieces) : pieces[0]);
+    // one heading, list item or quote in an empty paragraph is still one
+    const base = src.kind === 'para' && !o.plain && bare(src) && piece.kind !== 'para' ? kindOf(src, piece) : src;
     // inside a link, a formula or a tracked change, one line goes on being part of it
     const around = (src.marks ?? []).filter(m => m.from < at && m.to > at && (!o.plain || !FOLLOWS.has(m.t)));
     if (around.length) piece = { ...piece, marks: [...(piece.marks ?? []), ...covering(around, piece.text.length)] };
-    const out = track(src, insertInline(src, at, piece, place.left), o.by);
+    const out = track(base, insertInline(base, at, piece, place.left), o.by);
     d.body[k] = out;
-    commentsOnEdit(d, src.id, src.text, out.text);
+    commentsOnEdit(d, src.id, place.was ?? src.text, out.text);
     return { id: out.id, at: at + piece.text.length };
   }
 
-  const bare = (b: Fragment | Block) => b.text === '' && !ATOM_KEYS.some(key => (b[key] as unknown[] | undefined)?.length);
   // Lines and paragraphs pasted into a list or a quote go on being one, as
   // after Enter; anything with structure of its own keeps it.
   const goesOn = src.kind === 'para' || src.kind === 'quote' || isList(src.kind);
@@ -332,15 +406,16 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
   }
   const first = list[0], last = list[list.length - 1];
 
-  if (at === 0 && !bare(src)) {
+  if (at === 0 && !bare(src) && !ATOM_KEYS.some(key => place.left?.[key])) {
     const tail = joins(last);
     const before = (tail ? list.slice(0, -1) : list).map(fresh);
     if (tail) {
       const out = track(src, insertInline(src, 0, last), o.by);
-      commentsOnEdit(d, src.id, src.text, out.text);
+      commentsOnEdit(d, src.id, place.was ?? src.text, out.text);
       write(k, 1, [...before, out]);
       return { id: out.id, at: last.text.length };
     }
+    if (place.was !== undefined) commentsOnEdit(d, src.id, place.was, src.text);
     write(k, 0, before);
     return endOf(before[before.length - 1]);
   }
@@ -366,8 +441,7 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
   let caret: { id: string; at: number };
   if (joins(first)) {
     // an empty paragraph takes the pasted block's kind; words keep their own
-    const base = !bare(head) || o.plain ? head : { ...head, kind: first.kind, ...(first.level ? { level: first.level as number } : {}) };
-    if (!isList(base.kind)) delete base.level;
+    const base = !bare(head) || o.plain ? head : kindOf(head, first);
     out.push(track(base, insertInline(base, at, first, left), o.by));
   } else {
     if (!bare(head)) out.push(head);
@@ -384,23 +458,31 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
     caret = { id: base.id, at: last.text.length };
   }
   const tailBlock = out[out.length - 1];
-  if (!bare(tail)) commentsOnSplit(d, src.id, at, src.text.length, tailBlock.id);
-  const kept = out.find(b => b.id === src.id);
-  commentsOnEdit(d, src.id, head.text, kept?.text ?? '');
-  if (!bare(tail)) commentsOnEdit(d, tailBlock.id, tail.text, tailBlock.text);
+  const kept = out.find(b => b.id === src.id)?.text ?? '';
+  if (place.was !== undefined) {
+    // words replaced: one edit, then the cut
+    const all = kept + (bare(tail) ? '' : tailBlock.text);
+    commentsOnEdit(d, src.id, place.was, all);
+    if (!bare(tail)) commentsOnSplit(d, src.id, kept.length, all.length, tailBlock.id);
+  } else {
+    if (!bare(tail)) commentsOnSplit(d, src.id, at, src.text.length, tailBlock.id);
+    commentsOnEdit(d, src.id, head.text, kept);
+    if (!bare(tail)) commentsOnEdit(d, tailBlock.id, tail.text, tailBlock.text);
+  }
   write(k, 1, out);
   return caret;
 }
 
 /** The model between two places, as pasteable blocks; null when it holds table cells. */
-export function sliceSpan(body: readonly Block[], a: { id: string; at: number }, b: { id: string; at: number }): Fragment[] | null {
+export function sliceSpan(body: readonly Block[], a: Spot, b: Spot): Fragment[] | null {
   const i = body.findIndex(x => x.id === a.id), j = body.findIndex(x => x.id === b.id);
   if (i < 0 || j < i) return null;
   const run = body.slice(i, j + 1);
   if (run.some(x => x.kind === 'cell')) return null;
   return run.map((x, n) => {
     const { id: _id, ...f } = TEXT_KINDS.has(x.kind)
-      ? spliceKeep(x, n === 0 ? a.at : 0, n === run.length - 1 ? b.at : x.text.length) : x;
+      ? spliceKeep(x, n === 0 ? a.at : 0, n === run.length - 1 ? b.at : x.text.length,
+        n === 0 ? a.left : undefined, n === run.length - 1 ? b.left : undefined) : x;
     return f;
   });
 }

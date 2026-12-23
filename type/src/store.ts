@@ -23,9 +23,12 @@ import { copyIsReceiveOnly } from './model.ts';
 import { FROM_LIVE, applyRestore, type RestoreDirection } from '../../kernel/src/docfields.ts';
 import { RESTORE_RULES } from './restorerules.ts';
 
-type Snap =
+/** Where the caret was before an edit and after it, for undo and redo to put it back. */
+export interface Carets { before: { id: string; at: number } | null; after: { id: string; at: number } | null }
+
+type Snap = { carets?: Carets } & (
   | { kind: 'doc'; doc: TypeDoc }
-  | { kind: 'block'; id: string; index: number; block: Block };
+  | { kind: 'block'; id: string; index: number; block: Block });
 
 export type Scope = 'doc' | { block: string };
 type Listener = (doc: TypeDoc) => void;
@@ -125,7 +128,7 @@ export class Store {
    * five. Any commit without a run, or with a different one, closes the group.
    */
   commit(fn: (doc: TypeDoc) => void,
-         opts: { scope?: Scope; run?: string; system?: boolean; undoable?: boolean } = {}): void {
+         opts: { scope?: Scope; run?: string; system?: boolean; undoable?: boolean; carets?: Carets } = {}): void {
     // A receive-only copy takes no USER edits — the relay would drop them, so
     // they would live only here and quietly diverge this file from the room it
     // claims to follow. `system` is for the sync session's own bookkeeping
@@ -139,7 +142,7 @@ export class Store {
     // not an edit, so ⌘Z must not take them back. Safe only because a
     // document-level undo keeps history LIVE (#apply below): undoing an
     // earlier edit restores the content of before it, never the history.
-    if (opts.undoable !== false && (run === null || run !== this.#run)) this.#push(this.#snap(scope));
+    if (opts.undoable !== false && (run === null || run !== this.#run)) this.#push({ ...this.#snap(scope), carets: opts.carets });
     this.#run = opts.undoable === false ? this.#run : run;
     fn(this.#doc);
     this.#emit();
@@ -204,10 +207,15 @@ export class Store {
     return inverse;
   }
 
+  /** Where the last undo or redo left the caret; null when that edit did not say. */
+  get steppedTo(): { id: string; at: number } | null { return this.#steppedTo; }
+  #steppedTo: { id: string; at: number } | null = null;
+
   undo(): boolean {
     const s = this.#undo.pop();
     if (!s) return false;
-    this.#redo.push(this.#apply(s));
+    this.#redo.push({ ...this.#apply(s), carets: s.carets });
+    this.#steppedTo = s.carets?.before ?? null;
     this.#run = null;
     this.#emit();
     return true;
@@ -216,7 +224,8 @@ export class Store {
   redo(): boolean {
     const s = this.#redo.pop();
     if (!s) return false;
-    this.#undo.push(this.#apply(s));
+    this.#undo.push({ ...this.#apply(s), carets: s.carets });
+    this.#steppedTo = s.carets?.after ?? null;
     this.#run = null;
     this.#emit();
     return true;

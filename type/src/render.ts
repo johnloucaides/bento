@@ -240,6 +240,8 @@ export function renderBlock(b: Block, doc: TypeDoc | undefined = lastDoc): HTMLE
   const el = document.createElement(TAG[b.kind]);
   el.dataset.id = b.id;
   el.dataset.kind = b.kind;
+  // what a caption captions, for a copy of it to say (paste.ts): its number may not be in the selection
+  if (b.caption) el.dataset.captions = b.caption.kind;
   // A named style's typography arrives through a STYLESHEET keyed by this
   // attribute (docstyles.ts ensureStyleSheet/styleSheetCss), never through
   // this element's `style` attribute — that one belongs to layout.ts's

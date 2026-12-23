@@ -90,6 +90,22 @@ const select = (p, a, b = a) => p.evaluate(([a, b]) => {
   e.setCaret({ id: b[0], at: b[1] }); const t = getSelection().getRangeAt(0); r.setEnd(t.startContainer, t.startOffset)
   getSelection().removeAllRanges(); getSelection().addRange(r)
 }, [a, b])
+/**
+ * A selection whose ends are on a known side of a footnote, citation, reference
+ * or field, which offsets cannot say: '<0' is just before the block's first
+ * one, '>0' just after it, and a number is an offset in the text.
+ */
+const pick = (p, id, a, b = a) => p.evaluate(([id, a, b]) => {
+  const e = window.bento.editor, el = document.querySelector(`#paper [data-id="${id}"]`), r = document.createRange()
+  e.host.focus()
+  const at = (x) => {
+    if (typeof x === 'number') { e.setCaret({ id, at: x }); const s = getSelection().getRangeAt(0); return [s.startContainer, s.startOffset] }
+    const atom = el.querySelectorAll('.t-note,.t-cite,.t-xref,.t-field')[+x.slice(1)]
+    return [atom.parentNode, [...atom.parentNode.childNodes].indexOf(atom) + (x[0] === '>' ? 1 : 0)]
+  }
+  const s = at(a), t = at(b)
+  r.setStart(...s); r.setEnd(...t); getSelection().removeAllRanges(); getSelection().addRange(r)
+}, [id, a, b])
 const paste = async (p, data, chord = `${MOD}+v`) => { await clip(p, data); await p.keyboard.press(chord); await p.waitForTimeout(60) }
 const norm = (s) => s.replace(/\u00a0/g, ' ')
 /** The document as "kind:text" lines, and its marks as "kind:text" runs. */
@@ -116,12 +132,12 @@ async function part(fn) { try { await fn() } catch (e) { ok(false, `it runs to t
 
 /** One paste: where, what, and what the document then holds. */
 const row = (name, o) => part(() => paste1(name, o))
-async function paste1(name, { doc, at, to, all, data, want, wantMarks, end, chord, keep, marker }) {
+async function paste1(name, { doc, at, to, all, picked, data, want, wantMarks, end, chord, keep }) {
   const p = await open(doc)
   try {
     const before = JSON.stringify(await body(p))
     if (at) await select(p, at, to ?? at)
-    if (marker) await p.evaluate(() => { const r = document.createRange(); r.selectNode(document.querySelector('#paper sup')); getSelection().removeAllRanges(); getSelection().addRange(r) })
+    if (picked) await pick(p, 'a', ...picked)
     if (all) { await select(p, [doc.body[0].id, 0]); await p.keyboard.press(`${MOD}+a`) }
     const depth = await p.evaluate(() => window.bento.store.undoDepth)
     await paste(p, data, chord)
@@ -195,9 +211,54 @@ try {
       } })
   })
 
-  // a selection that holds nothing but a footnote marker
-  await row('over a selected footnote marker', { doc: { ...one('para', 'Pay now.', { notes: [{ id: 'n1', at: 3 }] }), footnotes: { n1: 'one' } }, at: ['a', 3], marker: true, data: text('One\nTwo'),
-    want: ['para:PayOne', 'para:Two now.'], keep: async (_p, b) => eq(b.map((x) => x.notes?.length ?? 0), [1, 0], 'over a selected footnote marker: one marker still') })
+  // a marker goes with a selection that holds it, and stays beside one that does not
+  const noted = { ...one('para', 'Pay now or later.', { notes: [{ id: 'n1', at: 7 }] }), footnotes: { n1: 'one' } }
+  const cited = one('para', 'See Smith for more.', { cites: [{ at: 9, keys: ['k'] }] })
+  const atoms = (b) => b.map((x) => ['notes', 'refs', 'cites', 'fields'].flatMap((k) => (x[k] ?? []).map((q) => `${k}@${q.at}`)))
+  const holds = (want, m) => async (_p, b) => eq(atoms(b), want, m)
+  await row('over a selected footnote marker', { doc: noted, picked: ['<0', '>0'], data: text('One\nTwo'),
+    want: ['para:Pay nowOne', 'para:Two or later.'], keep: holds([[], []], 'over a selected footnote marker: the marker is replaced') })
+  await row('one line over a word and its footnote marker', { doc: noted, picked: [4, '>0'], data: text('soon'), want: ['para:Pay soon or later.'], end: [0, 8],
+    keep: holds([[]], 'one line over a word and its footnote marker: both are replaced') })
+  await row('lines over a word and its footnote marker', { doc: noted, picked: [4, '>0'], data: text('One\nTwo'), want: ['para:Pay One', 'para:Two or later.'],
+    keep: holds([[], []], 'lines over a word and its footnote marker: both are replaced') })
+  await row('one line over a word before a footnote marker', { doc: noted, picked: [4, '<0'], data: text('soon'), want: ['para:Pay soon or later.'],
+    keep: holds([['notes@8']], 'one line over a word before a footnote marker: the marker stays') })
+  await row('one line over a word after a citation', { doc: cited, picked: ['>0', 13], data: text(' and'), want: ['para:See Smith and more.'],
+    keep: holds([['cites@9']], 'one line over a word after a citation: the citation stays') })
+  await row('tracked: one line over a word before a footnote marker', { doc: { ...noted, track: true }, picked: [4, '<0'], data: text('soon'), want: ['para:Pay soonnow or later.'],
+    wantMarks: ['ins:soon', 'del:now'], keep: holds([['notes@11']], 'tracked: the marker stays') })
+  for (const [how, data, want, at] of [['one line', '-', ['para:See Smith- for more.'], [['cites@9']]], ['lines', '-\nthen', ['para:See Smith-', 'para:then for more.'], [['cites@9'], []]]]) {
+    await row(`tracked: ${how} over the space after a citation`, { doc: { ...cited, track: true }, picked: ['>0', 10], data: text(data), want,
+      keep: holds(at, `tracked: ${how} over the space after a citation: the citation stays`) })
+  }
+  // the caret after something at the very start of a paragraph is not at its start
+  for (const [what, more] of [['citation', { cites: [{ at: 0, keys: ['k'] }] }], ['field', { fields: [{ at: 0, name: 'title' }] }]]) {
+    await row(`lines after a leading ${what}`, { doc: one('para', ' says so.', more), picked: ['>0'], data: text('One\nTwo'), want: ['para:One', 'para:Two says so.'], end: [1, 3],
+      keep: holds([[`${what === 'field' ? 'fields' : 'cites'}@0`], []], `lines after a leading ${what}: it stays in front of them`) })
+  }
+  await row('lines before a leading citation', { doc: one('para', ' says so.', { cites: [{ at: 0, keys: ['k'] }] }), picked: ['<0'], data: text('One\nTwo'), want: ['para:One', 'para:Two says so.'],
+    keep: holds([[], ['cites@3']], 'lines before a leading citation: it stays behind them') })
+  await row('lines at the start of a caption', { doc: { body: [{ id: 'a', kind: 'caption', text: 'Fees', caption: { kind: 'table' } }] }, at: ['a', 0], data: text('One\nTwo '),
+    want: ['para:One', 'caption:Two Fees'], keep: async (_p, b) => ok(b[1].id === 'a', 'lines at the start of a caption: it keeps its id') })
+
+  // a comment on the words a paste replaces stays with what replaced them, as when they are typed over
+  for (const [how, more, data, want] of [
+    ['one line', {}, 'later', 'a:later'], ['lines', {}, 'later\nnot', 'a:later'], ['tracked, one line', { track: true }, 'later', 'a:laternow'],
+  ]) await part(async () => {
+    const p = await open({ ...three, ...more, body: [{ id: 'a', kind: 'para', text: 'Pay now please.' }], comments: { c: { id: 'c', block: 'a', from: 4, to: 7, quote: 'now', messages: [{ id: 'm', author: 'A', at: '2026-01-01T00:00:00Z', text: 'when?' }] } } })
+    await select(p, ['a', 4], ['a', 7]); await paste(p, text(data))
+    eq(await p.evaluate(() => { const c = window.bento.doc.comments.c, b = window.bento.doc.body.find((x) => x.id === c.block); return c.orphan ? 'detached' : `${c.block}:${b?.text.slice(c.from, c.to)}` }), want, `a comment on replaced words (${how}): still attached`)
+    await p.done()
+  })
+  await part(async () => {
+    const p = await open({ body: [{ id: 'a', kind: 'para', text: 'Pay now' }, { id: 'b', kind: 'para', text: 'or later.' }],
+      comments: Object.fromEntries([['c', 'a', 4, 7], ['e', 'b', 3, 8]].map(([id, block, from, to]) => [id, { id, block, from, to, quote: 'x', messages: [{ id: 'm', author: 'A', at: '2026-01-01T00:00:00Z', text: '?' }] }])) })
+    await select(p, ['a', 4], ['b', 2]); await paste(p, text('One\nTwo'))
+    eq(await p.evaluate(() => Object.values(window.bento.doc.comments).map((c) => (c.orphan ? 'detached' : window.bento.doc.body.find((x) => x.id === c.block)?.text.slice(c.from, c.to)))), ['One', 'later'], 'comments around a replaced selection across paragraphs: still attached')
+    await p.done()
+  })
+
   // a citation, a reference and a field show text that is not the paragraph's
   await row('after a citation, a reference and a field', { doc: { body: [{ id: 'cap', kind: 'caption', text: 'Fees', caption: { kind: 'table' } },
     { id: 'a', kind: 'para', text: 'See and then more.', cites: [{ at: 4, keys: ['k'] }], refs: [{ to: 'cap', at: 7 }], fields: [{ at: 7, name: 'title' }] }] },
@@ -213,6 +274,11 @@ try {
     wantMarks: ['b:in full', 'i:full', 'link:Friday>https://example.com/x', 'b:Heavy', 's:gone'], end: [7, 9] })
   await row('rich text joins at both ends', { doc: three, at: ['a', 5], data: html('<p>One</p><h2>Two</h2><p>Three</p>'),
     want: ['para:StartOne', 'h2:Two', 'para:Three here.', 'para:Middle words.', 'para:End.'], end: [2, 5] })
+  await row('one heading in an empty paragraph', { doc: one('para', ''), at: ['a', 0], data: html('<h2>Title</h2>'), want: ['h2:Title'], end: [0, 5] })
+  await row('one list item in an empty paragraph', { doc: one('para', ''), at: ['a', 0], data: html('<ol><li>Item</li></ol>'), want: ['ol:Item'] })
+  await row('one heading into words', { doc: three, at: ['a', 5], data: html('<h2>ed</h2>'), want: ['para:Started here.', 'para:Middle words.', 'para:End.'] })
+  await row('a display formula in a table cell', { doc: table, at: ['c1', 1], data: html('<p>One</p><div class="t-mathblock" data-tex="x^2">drawn</div>'),
+    want: ['para:Before.', 'cell:A', 'cell:BOne x^2', 'cell:C', 'cell:D', 'para:After.'], wantMarks: ['math:x^2'] })
   await row('a table', { doc: three, at: ['a', 5], data: html('<table><thead><tr><th>Item</th><th>Fee</th></tr></thead><tbody><tr><td>Rent</td><td><b>10</b></td></tr><tr><td colspan="2">Total</td></tr></tbody></table>'),
     want: ['para:Start', 'cell:Item', 'cell:Fee', 'cell:Rent', 'cell:10', 'cell:Total', 'cell:', 'para: here.', 'para:Middle words.', 'para:End.'], wantMarks: ['b:10'],
     keep: async (_p, b) => ok(b.slice(1, 7).every((c) => c.cell?.cols === 2 && c.cell.table === b[1].cell.table) && b[1].cell.head === true && !b[3].cell.head, 'the cells are one two-column table with a head') })
@@ -250,6 +316,43 @@ try {
     await p.done()
   })
 
+  // what only shows on the page (a caption's number, a quotation's slant, how a
+  // tracked change is drawn) is not text or formatting when it is copied
+  await part(async () => {
+    const by = { by: 'Ann', at: '2026-01-01T00:00:00Z' }
+    const p = await open({ body: [{ id: 'c', kind: 'caption', text: 'Cap', caption: { kind: 'figure' } }, { id: 'q', kind: 'quote', text: 'Said so' },
+      { id: 't', kind: 'para', text: 'old new end', marks: [{ t: 'del', from: 0, to: 4, ...by }, { t: 'ins', from: 4, to: 8, ...by }] }, { id: 'e', kind: 'para', text: '' }] })
+    await select(p, ['c', 0], ['t', 11]); await p.keyboard.press(`${MOD}+c`)
+    await select(p, ['e', 0]); await p.keyboard.press(`${MOD}+v`); await p.waitForTimeout(60)
+    const b = (await body(p)).slice(3)
+    eq([shape(b), marks(b), b[0]?.caption], [['caption:Cap', 'quote:Said so', 'para:new end'], [], { kind: 'figure' }], 'a caption, a quotation and tracked changes copied and pasted back')
+    ok(await sound(p), 'a caption, a quotation and tracked changes copied and pasted back: the page shows them')
+    await p.done()
+  })
+
+  // ─────────────────────────────────────────── undo
+  await part(async () => {
+    const p = await open(three)
+    await select(p, ['b', 6]); await paste(p, text('One'))
+    // as the live session delivers a collaborator's edit
+    await p.evaluate(() => { window.bento.doc.body[0].text = 'Changed by somebody else.'; window.bento.store.touch() })
+    await p.keyboard.press(`${MOD}+z`)
+    eq(shape(await body(p)), ['para:Changed by somebody else.', 'para:Middle words.', 'para:End.'], 'undoing a one-line paste keeps what a collaborator did to another paragraph meanwhile')
+    await p.done()
+  })
+  await part(async () => {
+    const p = await open(three)
+    await select(p, ['b', 6]); await paste(p, text('One\nTwo'))
+    await p.keyboard.press(`${MOD}+z`); await p.keyboard.type('XY')
+    eq(shape(await body(p)), ['para:Start here.', 'para:MiddleXY words.', 'para:End.'], 'typing after undoing a paste goes where the paste was')
+    await p.keyboard.press(`${MOD}+z`); await select(p, ['b', 6]); await paste(p, text('One\nTwo'))
+    await p.keyboard.press(`${MOD}+z`); await p.keyboard.press(`${MOD}+v`); await p.waitForTimeout(60)
+    eq(shape(await body(p)), ['para:Start here.', 'para:MiddleOne', 'para:Two words.', 'para:End.'], 'pasting again after undoing a paste goes where the paste was')
+    await p.keyboard.press(`${MOD}+z`); await p.keyboard.press(`${MOD}+Shift+z`); await p.keyboard.type('XY')
+    eq(shape(await body(p)), ['para:Start here.', 'para:MiddleOne', 'para:TwoXY words.', 'para:End.'], 'typing after redoing a paste goes after the pasted text')
+    await p.done()
+  })
+
   // ──────────────────────────────────────────── other ways in with line breaks
   await part(async () => {
     const p = await open(three)
@@ -282,10 +385,12 @@ try {
     r.setStart(t, at); r.setEnd(t, at + 1); const q = r.getBoundingClientRect(); return [q.left + 1, q.top + q.height / 2] }, [id, at])
   // On a busy machine the browser sometimes ends a simulated drag with no `drop`
   // at all, so the page is told nothing. Only that is tried again.
-  const drag = async (p, [x, y], [u, v]) => {
+  const drag = async (p, [x, y], [u, v], key) => {
     await p.evaluate(() => { window.__drops = 0; document.addEventListener('drop', () => { window.__drops++ }, true) })
     for (let i = 0; i < 6; i++) {
+      if (key) await p.keyboard.down(key)
       await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 8, y + 2, { steps: 3 }); await p.mouse.move(u, v, { steps: 6 }); await p.mouse.up(); await p.waitForTimeout(80)
+      if (key) await p.keyboard.up(key)
       if (await p.evaluate(() => window.__drops)) return
     }
     ok(false, 'the browser delivered the drop')
@@ -306,6 +411,47 @@ try {
     await p.done()
   })
   }
+  // what is dragged takes exactly the markers inside it, and none is ever in two places
+  const other = { id: 'b', kind: 'para', text: 'Other text here.' }
+  const saveOf = async (p) => { const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 60000 }), p.keyboard.press(`${MOD}+s`)]); const f = join(tmp, `drag-${n++}`); await dl.saveAs(f); return docOf(readFileSync(f, 'utf8')).body }
+  for (const [name, doc, from, want, held] of [
+    ['a word before a footnote marker', noted, [4, '<0'], ['para:Pay  or later.', 'para:Other nowtext here.'], [['notes@4'], []]],
+    ['a word with its footnote marker', noted, [4, '>0'], ['para:Pay  or later.', 'para:Other nowtext here.'], [[], ['notes@9']]],
+    ['words around a footnote marker', noted, [4, 10], ['para:Pay  later.', 'para:Other now ortext here.'], [[], ['notes@9']]],
+    ['a word before a citation', cited, [4, '<0'], ['para:See  for more.', 'para:Other Smithtext here.'], [['cites@4'], []]],
+    ['a word after a citation', cited, ['>0', 13], ['para:See Smith more.', 'para:Other  fortext here.'], [['cites@9'], []]],
+    ['a word with the citation before it', cited, ['<0', 13], ['para:See Smith more.', 'para:Other  fortext here.'], [[], ['cites@6']]],
+  ]) await part(async () => {
+    const p = await open({ ...doc, body: [...doc.body, other] })
+    await pick(p, 'a', ...from)
+    const mid = await p.evaluate(() => { const q = getSelection().getRangeAt(0).getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2] })
+    await drag(p, mid, await point(p, 'b', 6))
+    ok(await sound(p), `${name} dragged: the page shows it`)
+    const b = await saveOf(p)
+    eq([shape(b), atoms(b)], [want, held], `${name} dragged: words and marker, in the saved file`)
+    await p.done()
+  })
+  await part(async () => {
+    const p = await open(three)
+    await select(p, ['b', 0], ['b', 6]); await drag(p, await point(p, 'b', 1), await point(p, 'a', 5), 'Control')
+    eq(shape(await body(p)), ['para:StartMiddle here.', 'para:Middle words.', 'para:End.'], 'words dragged with Ctrl held: copied')
+    await p.done()
+  })
+  await part(async () => {
+    const cells = ['A cell', 'B cell'].map((t, i) => ({ id: `c${i}`, kind: 'cell', text: t, cell: { table: 't', cols: 2 } }))
+    const formula = { id: 'm', kind: 'math', text: 'x^2' }, picture = { id: 'i', kind: 'image', text: '', image: { src: 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' } }
+    for (const [name, mid, want] of [
+      ['a formula', formula, ['para:before ter', 'cell:A cell', 'cell:B text x^2 afcell']],
+      // it would be gone from the document: the drop is refused
+      ['a picture', picture, ['para:before text', 'image:', 'para:after', 'cell:A cell', 'cell:B cell']],
+    ]) {
+      const p = await open({ body: [{ id: 's', kind: 'para', text: 'before text' }, mid, { id: 'e', kind: 'para', text: 'after' }, ...cells] })
+      await select(p, ['s', 7], ['e', 2]); await drag(p, await point(p, 's', 9), await point(p, 'c1', 2))
+      eq(shape(await body(p)), want, `paragraphs with ${name} between them dragged into a table cell: nothing is lost`)
+      ok(await sound(p), '  and the page shows it')
+      await p.done()
+    }
+  })
   await part(async () => {
     // from another element: a real drag of real text from outside the paper
     const p = await open(three)

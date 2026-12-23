@@ -22,10 +22,10 @@ import { renderBody, renderBlock, readBlock, isNoteAtom, TAG } from './render.ts
 import { fillFields } from './fields.ts';
 import { toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
 import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
-import type { Store } from './store.ts';
+import type { Carets, Scope, Store } from './store.ts';
 import { commentsOnEdit, commentsOnSplit, commentsOnMerge } from './comments.ts';
-import { TEXT_KINDS, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spliceKeep, splitIn, typedMarks,
-  type AtomCounts, type By, type Fragment } from './blocksplice.ts';
+import { TEXT_KINDS, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spliceKeep, splitIn, staysInside, typedMarks,
+  type AtomCounts, type By, type Fragment, type Spot } from './blocksplice.ts';
 import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
 import { isXrefAtom } from './xref.ts';
 import { isCiteAtom } from './cite.ts';
@@ -35,7 +35,7 @@ import { tracking, trackEdit, editSpan, caretAfter } from './track.ts';
 
 export interface Caret { id: string; at: number; to?: number }
 
-interface Where { spot: { id: string; at: number; left?: AtomCounts } | null; a: { id: string; at: number } | null; b: { id: string; at: number } | null }
+interface Where { spot: Spot | null; a: Spot | null; b: Spot | null }
 
 export class Editor {
   readonly host: HTMLElement;
@@ -372,14 +372,18 @@ export class Editor {
   /** Put pasted blocks there, over whatever is selected: one undo step. */
   #insert({ spot, a, b }: Where, pieces: Fragment[], plain: boolean): void {
     const by = this.#by();
+    const from = a ?? spot;
+    // Inside one block it is that block's edit, as typing is: undoing it then
+    // leaves alone what collaborators did to the others meanwhile.
+    const one = from && (!a || !b || a.id === b.id) && staysInside(this.store.block(from.id), pieces);
     this.#structural(d => {
       const index = (id: string) => d.body.findIndex(x => x.id === id);
       const src = d.body[index(a?.id ?? spot?.id ?? '')];
       const style = src ? typedMarks(src, a?.at ?? spot!.at, !!a && !!b && (a.id !== b.id || a.at < b.at)) : [];
-      const cut = a && b ? deleteSpan(d, a, b, '', by) : null;
+      const cut = a && b ? deleteSpan(d, a, b, '', by, true) : null;
       const k = spot ? index(spot.id) : -1;
       return insertBlocks(d, cut ?? { k: k < 0 ? d.body.length : k, at: spot?.at ?? 0, left: spot?.left }, pieces, { plain, style, by });
-    });
+    }, { before: from, scope: one ? { block: from.id } : 'doc' });
     this.#reveal();
   }
 
@@ -394,7 +398,7 @@ export class Editor {
    * document (beside a table, in a cell that pads a short row, inside an
    * embedded document) it is the nearest one, so text put there is never lost.
    */
-  #place(node: Node, offset: number): { id: string; at: number; left?: AtomCounts } | null {
+  #place(node: Node, offset: number): Spot | null {
     for (let n: Node | null = node; n && n !== this.host; n = n.parentNode) {
       const id = n.nodeType === 1 ? (n as HTMLElement).dataset.id : undefined;
       if (!id || !this.store.block(id)) continue;
@@ -410,15 +414,23 @@ export class Editor {
     const point = document.createRange();
     point.setStart(node, offset);
     for (const el of block.querySelectorAll('[contenteditable="false"]')) {
-      const key = isNoteAtom(el) ? 'notes' : isXrefAtom(el) ? 'refs' : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : null;
-      if (!key || point.comparePoint(el, el.childNodes.length) >= 0) continue;
+      // section and caption numbers are derived: drawn like these, and not in the document
+      const key = el.matches('sup.t-note') ? 'notes' : el.matches('span.t-xref') ? 'refs' : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : null;
+      if (!key) continue;
+      if (el.contains(node)) {
+        // a selection may end inside what an atom shows: past all of it is past the atom
+        const rest = document.createRange();
+        rest.selectNodeContents(el);
+        rest.setStart(node, offset);
+        if (rest.toString()) continue;
+      } else if (point.comparePoint(el, el.childNodes.length) >= 0) continue;
       if (this.#offsetIn(block, el.parentNode!, Array.prototype.indexOf.call(el.parentNode!.childNodes, el)) === at) left[key] = (left[key] ?? 0) + 1;
     }
     return left;
   }
 
   /** What is being dragged out of this document, in its own coordinates. */
-  #dragging: { a: { id: string; at: number }; b: { id: string; at: number } } | null = null;
+  #dragging: { a: Spot; b: Spot } | null = null;
   #dragStart = (): void => {
     const sel = getSelection();
     const r = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
@@ -451,11 +463,16 @@ export class Editor {
     const own = from && sliceSpan(body, from.a, from.b);
     const { pieces, plain } = own ? { pieces: own, plain: false } : readTransfer(e.dataTransfer, this.store.doc);
     if (!pieces.length) return;
-    const by = this.#by();
-    const place = (d: TypeDoc) => ({ k: d.body.findIndex(x => x.id === to.id), at: to.at, left: to.left });
+    const target = this.store.block(to.id);
     const move = from && !e.ctrlKey && !e.altKey;
+    // a cell has no room for a picture, and moving it there would delete it
+    if (move && target?.kind === 'cell' && pieces.some(f => f.kind !== 'math' && !TEXT_KINDS.has(f.kind))) return;
+    const by = this.#by();
+    const inside = staysInside(target, pieces) && (!move || (from.a.id === to.id && from.b.id === to.id));
+    const how = { before: move ? from.a : to, scope: inside ? { block: to.id } : 'doc' as const };
+    const place = (d: TypeDoc) => ({ k: d.body.findIndex(x => x.id === to.id), at: to.at, left: to.left });
     if (!move) {
-      this.#structural(d => insertBlocks(d, place(d), pieces, { plain, by, style: typedMarks(d.body[place(d).k], to.at) }));
+      this.#structural(d => insertBlocks(d, place(d), pieces, { plain, by, style: typedMarks(d.body[place(d).k], to.at) }), how);
       return;
     }
     const { a, b } = from;
@@ -474,7 +491,7 @@ export class Editor {
       const cut = deleteSpan(d, a, b, '', by);
       const at = d.body.find(x => x.id === caret.id) ?? (cut ? d.body[cut.k] : undefined);
       return at ? { id: at.id, at: at.text.length - after } : null;
-    });
+    }, how);
   };
 
   /**
@@ -566,27 +583,32 @@ export class Editor {
     if (!a || !b) return null;
     const body = this.store.doc.body;
     if (body.findIndex(x => x.id === a.id) > body.findIndex(x => x.id === b.id)) return null;   // nothing selected
-    return { a, b };
+    return { a: { id: a.id, at: a.at }, b: { id: b.id, at: b.at } };
   }
 
   /**
-   * A selection boundary as (block id, offset). Inside a block it is the
-   * caret's own reading; between blocks (Chrome puts Select All's end on the
-   * paper itself when a table starts or ends the document) it snaps to the nearest block INSIDE the selection: the start to
-   * the beginning of the next block, the end to the end of the previous one.
+   * A selection boundary as (block id, offset, side of any atom there). Inside
+   * a block it is the caret's own reading; between blocks (Chrome puts Select
+   * All's end on the paper itself when a table starts or ends the document) it
+   * snaps to the nearest block INSIDE the selection: the start to the
+   * beginning of the next block, the end to the end of the previous one.
    */
-  #resolve(node: Node, offset: number, side: 'start' | 'end'): { id: string; at: number } | null {
+  #resolve(node: Node, offset: number, side: 'start' | 'end'): Spot | null {
+    const spot = (el: HTMLElement, n: Node, o: number): Spot => {
+      const at = this.#offsetIn(el, n, o);
+      return { id: el.dataset.id!, at, left: this.#atomsBefore(el, n, o, at) };
+    };
     const own = this.#blockOf(node);
-    if (own) return { id: own.dataset.id!, at: this.#offsetIn(own, node, offset) };
+    if (own) return spot(own, node, offset);
     const point = document.createRange();
     point.setStart(node, offset);
     const els = [...this.host.querySelectorAll<HTMLElement>('[data-id]')].filter(el => this.#blockOf(el.parentNode!) === null);
     if (side === 'start') {
       const el = els.find(x => point.comparePoint(x, 0) >= 0);
-      return el ? { id: el.dataset.id!, at: 0 } : null;
+      return el ? { id: el.dataset.id!, at: 0, left: {} } : null;
     }
     const el = els.filter(x => point.comparePoint(x, x.childNodes.length) <= 0).pop();
-    return el ? { id: el.dataset.id!, at: this.#offsetIn(el, el, el.childNodes.length) } : null;
+    return el ? spot(el, el, el.childNodes.length) : null;
   }
 
   /**
@@ -617,14 +639,19 @@ export class Editor {
     return tracking(this.store.doc) ? { by: knownAuthor() || 'Anonymous', at: new Date().toISOString() } : null;
   }
 
-  /** One structural edit: one commit, one undo step, redrawn, the caret where `fn` says. */
-  #structural(fn: (d: TypeDoc) => Caret | null): void {
-    let caret: Caret | null = null;
+  /**
+   * One structural edit: one commit, one undo step, redrawn, the caret where
+   * `fn` says. Undo puts the caret back where the edit began (`before`), since
+   * the block the edit left it in may be gone.
+   */
+  #structural(fn: (d: TypeDoc) => Caret | null, o: { before?: Spot | null; scope?: Scope } = {}): void {
+    const from = o.before === undefined ? this.caret() : o.before;
+    const carets: Carets = { before: from && { id: from.id, at: from.at }, after: null };
     this.store.breakRun();
     this.#runId = null;
-    this.store.commit(d => { caret = fn(d); });
+    this.store.commit(d => { carets.after = fn(d); }, { scope: o.scope, carets });
     this.render();
-    this.setCaret(caret);
+    this.setCaret(carets.after);
     this.onChange?.();
   }
 
@@ -890,9 +917,10 @@ export class Editor {
     if (k === 'z') {
       e.preventDefault();
       const c = this.caret();
-      if (e.shiftKey) this.store.redo(); else this.store.undo();
+      const stepped = e.shiftKey ? this.store.redo() : this.store.undo();
       this.render();
-      if (c && this.#el(c.id)) this.setCaret(c);
+      const to = stepped ? this.store.steppedTo : null;
+      this.setCaret(to && this.#el(to.id) ? to : c);
       this.onChange?.();
       return;
     }

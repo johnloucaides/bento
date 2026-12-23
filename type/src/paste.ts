@@ -41,8 +41,8 @@ const MARK: Record<string, Mark['t']> = { b: 'b', strong: 'b', i: 'i', em: 'i', 
 
 type Live = Omit<Mark, 'from' | 'to'>;
 interface Reading { kind: BlockKind; level: number; text: string; marks: Mark[]; notes: NonNullable<Block['notes']>;
-  refs: NonNullable<Block['refs']>; cites: NonNullable<Block['cites']>; fields: NonNullable<Block['fields']> }
-interface Ctx { kind: BlockKind; level: number; marks: Live[]; pre: boolean }
+  refs: NonNullable<Block['refs']>; cites: NonNullable<Block['cites']>; fields: NonNullable<Block['fields']>; caption?: Block['caption'] }
+interface Ctx { kind: BlockKind; level: number; marks: Live[]; pre: boolean; caption?: Block['caption'] }
 
 const css = (style: string, prop: string): string =>
   new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i').exec(style)?.[1].trim().toLowerCase() ?? '';
@@ -68,11 +68,14 @@ function marksIn(el: HTMLElement, tag: string, style: string, ctx: Ctx): Live[] 
   }
   // Chrome wraps a selection from inside one element in a span that restates
   // the page's own styles: how the words looked there, not formatting on them.
+  // This app's own marks for a tracked insertion or a quotation look like this;
+  // they are not underline or italic.
+  if (el.classList.contains('t-trk')) return marks;
   if (!style || /display\s*:\s*inline\s*!important/i.test(style)) return marks;
   // a heading is heavy because it is a heading, and a table's head likewise
   const weight = tag === 'th' || Object.hasOwn(HEADING, tag) ? '' : css(style, 'font-weight');
   if (weight) set('b', weight === 'bold' || weight === 'bolder' || +weight >= 600);
-  const slant = css(style, 'font-style');
+  const slant = tag === 'blockquote' && el.dataset.kind === 'quote' ? '' : css(style, 'font-style');
   if (slant) set('i', slant.startsWith('italic') || slant.startsWith('oblique'));
   const line = css(style, 'text-decoration(?:-line)?');
   if (line.includes('underline') && !marks.some(m => m.t === 'link')) set('u', true);
@@ -92,7 +95,8 @@ class Reader {
   constructor(doc: TypeDoc) { this.#doc = doc; }
 
   #block(ctx: Ctx): Reading {
-    return this.#cur ??= { kind: ctx.kind, level: ctx.level, text: '', marks: [], notes: [], refs: [], cites: [], fields: [] };
+    return this.#cur ??= { kind: ctx.kind, level: ctx.level, text: '', marks: [], notes: [], refs: [], cites: [], fields: [],
+      ...(ctx.caption ? { caption: ctx.caption } : {}) };
   }
 
   text(raw: string, ctx: Ctx): void {
@@ -136,6 +140,7 @@ class Reader {
     if (empty && !blank && !b.text.includes('\u00a0')) return;
     const f: Fragment = { kind: b.kind, text: empty ? '' : b.text };
     if (isList(b.kind) && b.level) f.level = b.level;
+    if (b.caption) f.caption = b.caption;
     const marks = normalize(b.marks, f.text.length);
     if (marks.length) f.marks = marks;
     for (const key of ['notes', 'refs', 'cites', 'fields'] as const) if (b[key].length) (f as Record<string, unknown>)[key] = b[key];
@@ -178,6 +183,9 @@ class Reader {
       if (!listed) next.kind = HEADING[tag];
     } else if (tag === 'blockquote') {
       if (!listed) next.kind = 'quote';
+    } else if (el.dataset.kind === 'caption') {
+      next.kind = 'caption';
+      next.caption = { kind: el.dataset.captions === 'figure' ? 'figure' : 'table' };
     } else if (tag === 'pre') {
       next.pre = true;
       next.marks = [...next.marks.filter(m => m.t !== 'code'), { t: 'code' }];
@@ -202,7 +210,8 @@ class Reader {
   #atom(el: HTMLElement, ctx: Ctx): boolean {
     const c = el.classList;
     if (!c.length) return false;
-    if (c.contains('t-secnum')) return true;                      // a section number: derived
+    if (c.contains('t-secnum') || c.contains('t-cap-num')) return true;   // a section or caption number: derived
+    if (c.contains('t-trk') && el.tagName === 'DEL') return true;         // text a tracked change took out
     if (el.tagName === 'SUP' && c.contains('t-note')) {
       // a marker needs its note, and only this document's notes are here
       const id = el.getAttribute('data-note') ?? '';
@@ -214,7 +223,8 @@ class Reader {
       if (tex) this.#write(tex, { ...ctx, marks: [...ctx.marks, { t: 'math' }] });
       return true;
     }
-    if (tex !== null && c.contains('t-mathblock') && !this.inline) {
+    if (tex !== null && c.contains('t-mathblock')) {
+      if (this.inline) { if (tex) this.#write(tex, { ...ctx, marks: [...ctx.marks, { t: 'math' }] }); return true; }
       this.flush();
       this.out.push({ kind: 'math', text: clean(tex) });
       return true;
