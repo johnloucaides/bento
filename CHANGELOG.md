@@ -21,8 +21,8 @@ pre-1.0.
   characters without a word, and long fenced code lost its box. A text box now
   takes about 65,000, and past that the message says how much was pasted.
 - **Copying more than 500 slides works.** Pasting them put a box of raw data on
-  the slide. Up to 2,000 slides (or 20,000 elements) now paste as copied; past
-  that, the copy says it is too much.
+  the slide. Up to 2,000 slides now paste as copied. Past that, or past
+  5,000 elements picked by hand, the copy says it is too much.
 
 ## [1.3.2] — 2026-12-10
 

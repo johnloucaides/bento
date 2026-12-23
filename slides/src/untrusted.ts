@@ -142,10 +142,11 @@ export const LIMITS = {
   clipText: 64 * 1024 * 1024,
   elements: 5_000,
   slides: 500,
-  /** a copy from another deck (clipboard.ts). Whole decks are merged this way
-   *  and a traced map is many shapes, so both counts sit above real decks; the
-   *  payload as a whole is bounded by clipText. */
-  clipElements: 20_000,
+  /** slides copied from another deck (clipboard.ts): whole decks are merged
+   *  this way, some with a traced map of many shapes, so both counts sit above
+   *  real decks; the payload as a whole is bounded by clipText. Loose elements
+   *  keep `elements`: a paste selects them all, which takes seconds at 5,000. */
+  clipSlideElements: 20_000,
   clipSlides: 2_000,
   rows: 2_000,
   cols: 200,
@@ -184,7 +185,7 @@ export const over = (n: number, max: number): boolean => !ownSizes && n > max
 let slideElements: number = LIMITS.elements
 export function withClipCounts<T>(fn: () => T): T {
   const prev = slideElements
-  slideElements = LIMITS.clipElements
+  slideElements = LIMITS.clipSlideElements
   try { return fn() } finally { slideElements = prev }
 }
 const depth = (max: number): number => (ownSizes ? OWN_DEPTH : max)

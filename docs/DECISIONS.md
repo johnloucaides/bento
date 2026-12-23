@@ -18693,6 +18693,7 @@ and its mutant rig.
 - **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
   it and asks before the open document is replaced, and puts the complete copy in Version history first,
   because the restore's own auto-save overwrites the recovery copy.
-- **Clips keep their ceilings**, except two counts raised to 2,000 slides and 20,000 elements. They are separate
-  names (`clipSlides`, `clipElements`), so the published schema does not change. A refused clip is told as
+- **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
+  elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
+  names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as
   such; its JSON is never pasted as text.

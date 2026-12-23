@@ -148,7 +148,7 @@ export function parseClip(text: string): (ClipPayload & { lossy?: true }) | null
 
 /** Are these more slides, or elements, than one clip may carry? */
 export const overClipCount = (kind: ClipPayload['kind'], n: number): boolean =>
-  n > (kind === 'slides' ? LIMITS.clipSlides : LIMITS.clipElements)
+  n > (kind === 'slides' ? LIMITS.clipSlides : LIMITS.elements)
 
 /** Is this text a Bento clip, whether or not parseClip took it? serialize*
  *  write the tag first, so the test costs nothing on a payload too long to parse. */
