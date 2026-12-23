@@ -72,7 +72,17 @@ export function externalHref(raw: unknown): string {
  * first time this one changes, and validate() would then advise an agent to
  * "fix" markup that is actually fine — or stay silent about markup that is not.
  */
-export const UNWRAP = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'BLOCKQUOTE', 'PRE', 'FONT'])
+export const UNWRAP = new Set([
+  'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE',
+  'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'DL', 'DT', 'DD', 'MAIN', 'HEADER', 'FOOTER',
+  'NAV', 'ASIDE', 'FIGURE', 'FIGCAPTION', 'ADDRESS', 'DETAILS', 'SUMMARY', 'CENTER', 'FORM', 'FIELDSET', 'LEGEND',
+  // these sit INSIDE a line, so no gap is owed where they were (RUNS_ON)
+  'FONT', 'SMALL', 'BIG', 'KBD', 'SAMP', 'VAR', 'TT', 'ABBR', 'ACRONYM', 'CITE', 'Q', 'DFN', 'TIME', 'DATA', 'LABEL',
+  'DEL', 'INS', 'STRIKE', 'BDI', 'BDO', 'NOBR',
+])
+const RUNS_ON = new Set([...UNWRAP].slice([...UNWRAP].indexOf('FONT')))
+/** The tags that end a line of text: a paste starts a new block at each (paste.ts). */
+export const BLOCK_TAGS = new Set([...UNWRAP].filter((tag) => !RUNS_ON.has(tag)))
 
 /**
  * Parse untrusted html into an INERT document, and never into a live element.
@@ -95,6 +105,21 @@ export function inertBody(html: string): HTMLElement {
   return new DOMParser().parseFromString(html, 'text/html').body
 }
 
+/** Is there text right beside `el`, with no space or line break between? Looked
+ *  for past the edges of the inline marks around it: in `x<b><p>y</p></b>` the
+ *  `<p>` is its parent's first child and still touches the `x`. */
+function touches(el: Node, host: Node, side: 'previousSibling' | 'nextSibling'): boolean {
+  for (let n: Node | null = el; n && n !== host; n = n.parentNode) {
+    for (let s = n[side]; s; s = s[side]) {
+      if (s.nodeName === 'BR') return false
+      if (s.nodeType === Node.COMMENT_NODE) continue
+      const text = s.textContent ?? ''
+      if (text) return !/\s/.test(side === 'previousSibling' ? text[text.length - 1] : text[0])
+    }
+  }
+  return false
+}
+
 /**
  * Strip everything outside the allowlist, in place.
  *
@@ -115,15 +140,19 @@ export function sanitizeInline(html: string): string {
 
       if (!ALLOWED.has(tag)) {
         walk(el)
-        if (UNWRAP.has(tag)) {
-          // a block boundary inside inline content becomes a space, not a join:
-          // "<p>a</p><p>b</p>" must not become "ab"
-          const needsGap = el.nextSibling || el.previousSibling
-          while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el)
+        // (`<o:p>`, `<my-thing>`: a name nobody defined is a wrapper round words)
+        if (UNWRAP.has(tag) || /[-:]/.test(tag)) {
+          // a block boundary inside inline content becomes a space, not a join,
+          // on BOTH sides: "a<p>b</p>c" must not become "ab c"
+          const block = BLOCK_TAGS.has(tag)
+          const text = el.textContent ?? ''
           // el.ownerDocument, not `document`: the host lives in the inert
           // parsed document now. Cross-document insert would work (DOM4 adopts
           // implicitly) but relying on that is a trap for the next edit.
-          if (needsGap) el.parentNode!.insertBefore(el.ownerDocument.createTextNode(' '), el)
+          const gap = () => el.ownerDocument.createTextNode(' ')
+          if (block && !/^\s/.test(text) && touches(el, host, 'previousSibling')) el.parentNode!.insertBefore(gap(), el)
+          if (block && /\S$/.test(text) && touches(el, host, 'nextSibling')) el.after(gap())
+          while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el)
         }
         el.remove()
         continue
