@@ -27,6 +27,11 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   Removing the last column with the caret in it, or undoing one just added, no
   longer leaves an empty column behind. A file whose table has one enormous row
   and thousands of short ones opens, rather than taking the tab down.
+  In a table of hundreds of thousands of cells the button says **Show more**, and
+  adds about 100,000 of them each time. On a page of many big tables the later
+  ones start with their first ten rows and the same button. Exported as slides,
+  such a table is split over fewer of them, with every row kept and a note saying
+  that the last slide holds the rest.
 
   *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
   kinds, in one undo step. Before, they ran together into one paragraph when you
@@ -36,7 +41,7 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   copied from a spreadsheet become a table, or fill the table you paste them in.
   Pasting a single line works as it did.
   Badly made html, in a paste or in a file, no longer holds the page up, nor
-  does a copied table whose merged cells claim a thousand columns each.
+  do copied tables, one or many, whose merged cells claim a thousand columns each.
 
   *Undo.* The last change can always be undone. In a space whose text and
   embedded apps passed 24 MB, Undo was greyed out for good. An embedded app's

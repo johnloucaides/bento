@@ -17,6 +17,9 @@
 //      cell behind in that row, and so an empty column in the whole table;
 //   6. a table with one very wide row and many short ones was squared: a 200 KB
 //      file, or 20 KB of pasted `colspan`s, was a billion cells and a dead tab.
+//   7. the same came back when many small tables asked for blanks together, when
+//      "Show all" was pressed on such a table, and when each column was measured
+//      in turn: every limit here is on the whole page or paste, not on one table.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -63,7 +66,7 @@ async function open(pages) {
   page.asked = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('dialog', (d) => { page.asked.push(d.message()); void d.accept() })
-  await page.goto(origin)
+  await page.goto(origin, { timeout: 60000 })
   await page.waitForFunction(() => window.bento?.doc)
   return page
 }
@@ -204,6 +207,52 @@ await scene(onePage({ id: 't', type: 'table', rows: [['wide', ...Array(29998).fi
   same([rows.length, Math.max(...rows.map((r) => r.length)), rows[6]?.[3]], [30000, 30000, 'typed'], '…and with the wide row removed the table keeps its columns')
 })
 
+/** Do this in the page, and the ms until it has been painted. */
+const painted = (page, what) => page.evaluate((what) => new Promise((done) => {
+  const t = performance.now()
+  if (what === 'more') document.querySelector('[data-table-all]').click()
+  else window.bento.updateBlock('z', { html: what })
+  requestAnimationFrame(() => setTimeout(() => done(Math.round(performance.now() - t)), 0))
+}), what)
+const drawnOf = (page) => page.evaluate(() => [document.querySelectorAll('.sp-tb tr').length, document.querySelectorAll('.sp-tb col').length])
+// "Show all" on a table bigger than a browser lays out at a go
+await scene(onePage({ id: 't', type: 'table', rows: [['wide', ...Array(2998).fill(''), 'far'], ...Array.from({ length: 3000 }, () => [])], html: 'x' }), 'more and more of a very big table', async (page) => {
+  const label = () => page.locator('[data-table-all]').first().innerText()
+  same(await label(), 'Show more', 'the button under a table of nine million cells offers more of it, not all')
+  await painted(page, 'more')
+  const [r1, c1] = await drawnOf(page)
+  ok(r1 > 400 && c1 > 32 && r1 * c1 < 150000, '…and draws more rows and more columns, few enough to lay out', [r1, c1])
+  await painted(page, 'more')
+  const [r2, c2] = await drawnOf(page)
+  ok(r2 > r1 && c2 > c1 && r2 * c2 < 300000, '…and more again when pressed again', [r2, c2])
+})
+await scene(onePage({ id: 't', type: 'table', rows: [['wide', ...Array(2998).fill(''), 'far'], ...Array.from({ length: 3000 }, () => [])], html: 'x' }), 'a word far along a very wide row', async (page) => {
+  await page.locator('[data-edit="z"]').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.locator('.sp-findbar input').nth(0).fill('far')
+  await page.locator('.sp-findbar input').nth(0).press('Enter', { timeout: 40000 })
+  await page.locator('.sp-tb-cell[data-r="0"][data-c="2999"]').waitFor({ timeout: 40000 })
+  const [rows, cols] = await drawnOf(page)
+  ok(rows * cols < 150000, 'Find goes to the last column of a very wide table without laying out 400 rows of it', [rows, cols])
+})
+// Every column has a grip placed over its edge. Measured one at a time, each
+// had the whole table laid out again.
+for (const [name, of, press] of [
+  ['columns of a wide table', (n) => [{ id: 't', type: 'table', rows: [Array.from({ length: n }, (_, i) => `a${i}`), ['z']], html: 'x' }], true],
+  ['small tables on a page', (n) => Array.from({ length: n }, (_, i) => ({ id: `t${i}`, type: 'table', rows: [['a', 'b']], html: 'a' })), false],
+]) {
+  const took = []
+  for (const n of [300, 2400]) await scene(onePage(...of(n)), name, async (page) => {
+    took.push(await painted(page, press ? 'more' : 'drawn again'))
+    const off = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.sp-tb-wrap')].slice(-3).flatMap((w) => {
+      const cells = w.querySelector('tr').children
+      return [...w.querySelectorAll('.sp-tb-grip')].map((g, c) => Math.abs(g.offsetLeft - (cells[c].offsetLeft + cells[c].offsetWidth - 3)))
+    })))
+    ok(off <= 1, `${n} ${name}: every grip is over its column's edge`, off)
+  })
+  ok(took[1] < took[0] * 20 + 300, `${name}: eight times as many do not take many times as long`, `${took[0]} ms, then ${took[1]} ms`)
+}
+
 console.log('paste')
 const THREE = 'Alpha one\nBeta two\nGamma three'
 for (const [name, block, clip, want] of [
@@ -293,6 +342,29 @@ for (const [name, span] of [['colspan', 1000], ['rowspan', 65534]]) await scene(
   })
   ok(cells < 250000, `many cells with ${name}=${span}: the blanks between them are kept few`, cells)
   same([xs, ys, /unsaved/.test(z)], [500, 900, true], '…every word of it is there, and so is what was typed before')
+})
+// …and one table after another, each asking for a little less than is too much
+for (const [name, table, xs, ys] of [
+  ['tables of merged cells', `<table>${'<tr><td colspan=1000>x<td>y'.repeat(195)}</table>`, 195, 195],
+  ['tables with one wide row', `<table><tr>${'<td>'.repeat(440)}x${'<tr><td>y'.repeat(440)}</table>`, 1, 440],
+]) await scene(onePage({ id: 'a', type: 'p', html: 'start' }), `a paste of many ${name}`, async (page) => {
+  const N = 15
+  await paste(page, { 'text/html': table.repeat(N), 'text/plain': 'x' })
+  const [tables, cells, x, y] = await page.evaluate(() => {
+    const of = window.bento.doc.pages[0].blocks.filter((b) => b.type === 'table').map((b) => b.rows.flat())
+    return [of.length, of.reduce((n, c) => n + c.length, 0), ...['x', 'y'].map((w) => of.reduce((n, c) => n + c.filter((v) => v === w).length, 0))]
+  })
+  ok(cells < 250000, `${N} ${name}: the blanks of all of them together are kept few`, cells)
+  same([tables, x, y], [N, xs * N, ys * N], '…and every table and word is there')
+  const drawn = await page.locator('.sp-tb-cell').count()
+  ok(drawn < 120000, '…and the page draws no more of them than it can lay out', drawn)
+  if (xs === 1) {
+    const rows = () => page.locator('.sp-b-table').last().locator('tr').count()
+    const before = await rows()
+    await page.locator('[data-table-all]').last().click({ timeout: 40000 })
+    const after = await rows()
+    ok(before < 400 && after > before, '…with more of the last one under its button', [before, after])
+  }
 })
 // a picture's file beside html: the cells win only when there are cells
 for (const [name, html, want] of [

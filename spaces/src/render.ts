@@ -9,7 +9,7 @@
 // story, native ⌘F, print fidelity and lossless markdown export at once, from
 // one decision.
 
-import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, TABLE_MAX_COLS, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
+import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, drawMore, TABLE_MAX_COLS, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
 import { proceduralCoverSvg, proceduralCoverFor } from './procedural'
 import { sanitizeInline, inertBody, esc } from './sanitize'
 import { decorateTags } from './tags.ts'
@@ -66,10 +66,10 @@ export interface RenderOpts {
    */
   allowRemote?: (src: string) => boolean
   /**
-   * How much of this table to draw, when it is more than the caps
+   * How much of this table to draw, when it is not the caps' worth
    * (model.ts `tableDrawn`). View state, never a document field.
    */
-  tableDrawn?: (blockId: string) => TableDrawn | undefined
+  tableDrawn?: (blockId: string, shape: TableShape) => TableDrawn | undefined
   /**
    * The pages already open above this render, host page first — the embed
    * cycle and depth guard (embed.ts `viewEmbed`).
@@ -686,7 +686,7 @@ export function renderBlock(b: Block, doc: SpacesDoc, opts: RenderOpts = {}, cal
  */
 function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   const shape = tableOf(b)
-  const drawn = tableDrawn(shape, opts.tableDrawn?.(b.id))
+  const drawn = tableDrawn(shape, opts.tableDrawn?.(b.id, shape))
   const cols = shape.cols.slice(0, drawn.cols)
   const wrap = document.createElement('div')
   // A wide table SCROLLS rather than widening the prose column: the measure is
@@ -764,7 +764,8 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
 }
 
 /** What the drawing left out, with the true count. Said on every surface, and
- *  with a button that draws the rest where there is an app to press it in. */
+ *  with a button that draws the rest, or more of a very big one, where there is
+ *  an app to press it in. */
 function tableMore(b: Block, shape: TableShape, drawn: Required<TableDrawn>, opts: RenderOpts): HTMLElement {
   const p = document.createElement('p')
   p.className = 'sp-tb-more'
@@ -778,7 +779,7 @@ function tableMore(b: Block, shape: TableShape, drawn: Required<TableDrawn>, opt
     all.type = 'button'
     all.className = 'sp-btn'
     all.dataset.tableAll = b.id
-    all.textContent = t('Show all')
+    all.textContent = drawMore(shape, drawn).rows === Infinity ? t('Show all') : t('Show more')
     p.append(' ', all)
   }
   return p

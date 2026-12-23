@@ -16,7 +16,7 @@
 
 // `.ts` extensions ON PURPOSE: this module is imported directly by
 // `scripts/test-spaces-model.ts`, which node resolves without a bundler.
-import { type Block, type Page, uid, writeTable, evenRows, widest, linkCard, linkCardHtml } from './model.ts'
+import { type Block, type Page, uid, writeTable, evenRows, widest, TABLE_MAX_BLANKS, linkCard, linkCardHtml } from './model.ts'
 import { esc, externalHref } from './sanitize.ts'
 import { takeDefinitions, mergeNotes, renameRefs } from './footnotes.ts'
 import { parseEmbedLine, linkEmbeds } from './embed.ts'
@@ -561,6 +561,7 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
   const images: PendingImage[] = []
   let remoteImages = 0
   let tables = 0
+  const blanks = { left: TABLE_MAX_BLANKS }
   let frontmatter: string | undefined
   let i = 0
 
@@ -754,7 +755,7 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
       const headed = head.some((c) => c.trim() !== '')
       const rows = headed ? raw : raw.slice(1)
       writeTable(table, {
-        rows: evenRows((rows.length ? rows : [[]]).map((r) => r.slice(0, w).map((c) => inline(c))), w),
+        rows: evenRows((rows.length ? rows : [[]]).map((r) => r.slice(0, w).map((c) => inline(c))), w, blanks),
         cols: Array<number>(w).fill(1),
         colAlign: Array.from({ length: w }, (_, k) => align[k] ?? ''),
         header: headed,

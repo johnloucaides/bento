@@ -12,7 +12,7 @@
 // and an imported one read the same way. Html is read out of an INERT parse,
 // and every text it yields goes through `canonicalize`, the app's one gate.
 
-import { type Block, uid, writeTable, evenRows, widest, tableFallbackHtml } from './model.ts'
+import { type Block, type Blanks, uid, writeTable, evenRows, widest, tableFallbackHtml, TABLE_MAX_BLANKS } from './model.ts'
 import { parseNote, resolveWikilinks, resolvePageLinks } from './markdown.ts'
 import { linkEmbeds } from './embed.ts'
 import { BLOCK_TAGS, canonicalize, escText, inertBody } from './sanitize.ts'
@@ -41,11 +41,11 @@ const imageText = (b: Block): string => {
 }
 
 /** One grid of cells as a table block. */
-function tableBlock(rows: string[][], header: boolean): Block {
+function tableBlock(rows: string[][], header: boolean, blanks?: Blanks): Block {
   const w = widest(rows)
   const b = mk('table')
   writeTable(b, {
-    rows: evenRows(rows, w),
+    rows: evenRows(rows, w, blanks),
     cols: Array<number>(w).fill(1), colAlign: Array<string>(w).fill(''), header,
   })
   return b
@@ -61,8 +61,10 @@ interface Cell { text: string; across: number; down: number }
  * A SPAN IS A NUMBER THE PAGE CHOSE, and 20 KB of them is half a million blanks
  * by a thousand rows. Where the blanks far outnumber the cells the spans are
  * not believed, and each row is its own cells side by side: every word is there.
+ * The blanks are the whole paste's (`left`), and a table that asks for too many
+ * costs half of them, or thousands of such tables would each be tried in full.
  */
-function placeCells(grid: Cell[][], most: number): string[][] {
+function placeCells(grid: Cell[][], left: Blanks): string[][] {
   let blanks = 0
   /** the first row no `rowspan` above covers, by column */
   const free: number[] = []
@@ -73,7 +75,10 @@ function placeCells(grid: Cell[][], most: number): string[][] {
     for (const { text, across, down } of cells) {
       while (free[at] > y) at++
       blanks += at - row.length + (down > 1 ? across : 0)
-      if (blanks > most) return grid.map((r) => r.map((c) => c.text))
+      if (blanks > left.left) {
+        left.left >>= 1
+        return grid.map((r) => r.map((c) => c.text))
+      }
       while (row.length < at) row.push('')
       row.push(text)
       if (down > 1) for (let k = 0; k < across; k++) free[at + k] = y + down
@@ -81,6 +86,7 @@ function placeCells(grid: Cell[][], most: number): string[][] {
     }
     rows.push(row)
   }
+  left.left -= blanks
   return rows
 }
 
@@ -213,10 +219,12 @@ function preText(el: HTMLElement): string {
 
 /** Html as blocks. Unsafe markup never reaches one: each text is canonicalized. */
 export function blocksFromHtml(html: string): Block[] {
-  return readNode(inertBody(html), { type: 'p' })
+  const body = inertBody(html)
+  const blanks = { left: Math.max(TABLE_MAX_BLANKS, body.querySelectorAll('td,th').length * 4) }
+  return readNode(body, { type: 'p' }, blanks)
 }
 
-function readNode(root: HTMLElement, start: Ctx): Block[] {
+function readNode(root: HTMLElement, start: Ctx, blanks: Blanks): Block[] {
   const out: Block[] = []
   const holders = holdersOf(root)
   let run = ''
@@ -274,14 +282,14 @@ function readNode(root: HTMLElement, start: Ctx): Block[] {
     }
     if (el.caption) { walk(el.caption, ctx); flush(ctx) }
     const rows = placeCells(trs.map((tr) => [...tr.cells].map((td) => ({
-      text: td.childElementCount ? asInline(readNode(td, { type: 'p' })) : escText((td.textContent ?? '').replace(/[ \t\r\n]+/g, ' ').trim()),
+      text: td.childElementCount ? asInline(readNode(td, { type: 'p' }, blanks)) : escText((td.textContent ?? '').replace(/[ \t\r\n]+/g, ' ').trim()),
       across: Math.min(Math.max(td.colSpan, 1), 1000),
       down: Math.min(Math.max(td.rowSpan, 1), 65534),
-    }))), Math.max(200_000, cells.length * 10))
+    }))), blanks)
     if (!rows.some((r) => r.some(Boolean))) return
     const first = trs[0]
     const headed = first.parentElement?.tagName === 'THEAD' || [...first.cells].every((c) => c.tagName === 'TH')
-    add(tableBlock(rows, headed), ctx)
+    add(tableBlock(rows, headed, blanks), ctx)
   }
 
   const walk = (node: Node, ctx: Ctx): void => {

@@ -1395,6 +1395,32 @@ for (const [label, input, err] of [
   ok(drawn(2, 1000, { rows: 400, cols: 32, top: 990 }).top === 600 && drawn(2, 1000, { rows: 400, cols: 32, top: -5 }).top === 0 && drawn(2, 1000).top === 0,
     'the rows drawn can start further down, and stay inside the table')
 
+  // THE BUTTON UNDER A TABLE draws all of it, or a bounded step of a very big one
+  // that still gets to the end.
+  {
+    const more = (modelNow as Record<string, unknown> as { drawMore?: (t: { w: number; h: number }, now: Size) => Size }).drawMore ?? (() => ({ rows: Infinity, cols: Infinity }))
+    ok(more({ w: 100, h: 1000 }, drawn(100, 1000)).rows === Infinity, 'a table of 100 columns by 1,000 rows is drawn whole by one press')
+    for (const [w, h] of [[10_000, 10_000], [1, 1_000_000], [1_000_000, 1], [50, 20_000], [33_333, 2]]) {
+      let now = drawn(w, h), presses = 0, most = 0, back = false
+      while ((now.rows < h || now.cols < w) && presses < 2000) {
+        const next = drawn(w, h, more({ w, h }, now))
+        most = Math.max(most, next.rows * next.cols - now.rows * now.cols)
+        back ||= next.rows < now.rows || next.cols < now.cols
+        now = next
+        presses++
+      }
+      ok(most <= 100_000 && !back && now.rows === h && now.cols === w, `${w} columns by ${h} rows: no press adds over 100,000 cells or takes any away, and pressing on gets to all of it`)
+    }
+  }
+  // MANY TABLES IN ONE NOTE share the blanks made up to square them
+  {
+    const one = `|${' a |'.repeat(440)}\n|${'---|'.repeat(440)}\n${'| b |\n'.repeat(440)}`
+    const tables = parseNote(`${one}\n`.repeat(8), '').blocks.filter((b) => b.type === 'table')
+    const cells = tables.flatMap((b) => (b.rows as string[][]).flat())
+    ok(cells.length < 250_000, '8 tables with one wide row each: a note is not squared table by table')
+    ok(tables.length === 8 && cells.filter((c) => c === 'b').length === 8 * 440, '…and every cell of them is read')
+  }
+
   // THE FALLBACK IS THE WHOLE OF ADDITIVITY FOR A NEW BLOCK TYPE. A build that
   // predates this one has no 'table' case, so it renders `html` — and if there
   // is no html it renders nothing, which is a table that VANISHES when the
@@ -5293,6 +5319,21 @@ function fsTable(f: string): string {
       { id: '2', type: 'divider' },
       { id: '3', type: 'p', html: 'b' },
     ]).length === 2, 'a divider starts a second, untitled slide')
+  }
+
+  // --- 3b. a table that goes on over many slides repeats its columns and header
+  // on each. Two of these were 750 slides of 3,000 columns: bounded for the page.
+  {
+    const big = (id: string) => ({ id, type: 'table', rows: [Array.from({ length: 3000 }, (_, i) => `h${i}`), ...Array.from({ length: 3000 }, (_, i) => [`r${i}`])] })
+    const out = pageToDeck(deckDoc([page([big('a'), big('b'), { id: 'c', type: 'table', rows: Array.from({ length: 40 }, (_, i) => [`s${i}`, 'x']) }])]), 'p1', { docId: 'd', now: '' })
+    const tables = out.doc.slides.flatMap((s) => s.elements).filter((e) => e.type === 'table') as unknown as Array<{ columns: unknown[]; rows: Array<{ cells: Array<{ html: string }> }> }>
+    const held = tables.reduce((n, x) => n + x.columns.length + x.rows.reduce((m, r) => m + r.cells.length, 0), 0)
+    ok(held < 300_000, 'big tables do not repeat a wide header over hundreds of slides')
+    const words = new Map<string, number>()
+    for (const x of tables) for (const r of x.rows) for (const c of r.cells) words.set(c.html, (words.get(c.html) ?? 0) + 1)
+    ok(Array.from({ length: 3000 }, (_, i) => words.get(`r${i}`)).every((n) => n === 2), '…every row of them is in the deck once')
+    ok(out.notes.some((n) => (n.code as string) === 'table-long' && n.n === 2), '…and the export says that the last slide holds the rest')
+    ok(tables.filter((x) => x.rows.some((r) => /^s\d/.test(r.cells[0].html))).length > 1, '…while an ordinary long table after them is still split')
   }
 
   // --- 4. NO NETWORK (PLATFORM §1). Nothing the deck carries may be fetchable.

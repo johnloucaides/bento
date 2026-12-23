@@ -10,7 +10,7 @@
 
 import {
   type Block, type Page, type TableShape, type SpacesDoc, newBlock, newPage, effectiveParents, isRemote,
-  tableOf, writeTable, setCell, evenRows, widest, tableDrawn, type TableDrawn, TABLE_MAX_COLS, linkCard, linkCardHtml, unresolvedOn,
+  tableOf, writeTable, setCell, evenRows, widest, tableDrawn, drawMore, type TableDrawn, TABLE_MAX_COLS, TABLE_MAX_ROWS, TABLE_DRAW_STEP, linkCard, linkCardHtml, unresolvedOn,
   parseDoc, uid,
 } from './model'
 import { CommentsUi, commentBadge } from './comments.ts'
@@ -1386,6 +1386,8 @@ export class Editor {
     if (!page) { this.main.append(el('p', 'sp-empty', t('This space has no pages.'))); return }
 
     this.painting = true
+    this.tablesShort.clear()
+    let cells = 0
     const trail: string[] = []
     for (let p = page.parent; p; p = s.index.page.get(p)?.parent) {
       const owner = s.index.page.get(p)
@@ -1397,7 +1399,16 @@ export class Editor {
       editable: !s.readOnly && !this.reading,
       titleOf: (id) => s.index.page.get(id)?.title,
       allowRemote: (src) => this.allowedRemote.has(src),
-      tableDrawn: (id) => this.tablesDrawn.get(id),
+      tableDrawn: (id, shape) => {
+        // a page of big tables draws the first of them, and the top of the rest,
+        // beside those a reader has gone into or asked for
+        if (!this.tablesDrawn.has(id)) {
+          const { rows, cols } = tableDrawn(shape)
+          if (cells + rows * cols > TABLE_DRAW_STEP) this.tablesShort.add(id)
+          else cells += rows * cols
+        }
+        return this.tableWant(id)
+      },
       readerWidth: readerWidth(),
       // the same resolution the surface just took, preview included
       design,
@@ -2973,12 +2984,15 @@ export class Editor {
       })
     }
 
-    // "Show all": view state too, and on any table drawn here, an embed's included
+    // "Show all" and "Show more": view state too, and on any table drawn here, an embed's included
     view.addEventListener('click', (e) => {
       const id = (e.target as HTMLElement).closest<HTMLElement>('[data-table-all]')?.dataset.tableAll
       if (!id) return
       e.preventDefault()
-      this.tablesDrawn.set(id, { rows: Infinity, cols: Infinity })
+      const b = s.block(id)
+      if (!b) return
+      const shape = tableOf(b)
+      this.tablesDrawn.set(id, drawMore(shape, tableDrawn(shape, this.tableWant(id))))
       this.paintPage()
     })
 
@@ -3409,21 +3423,34 @@ export class Editor {
 
   /** Tables drawn past the caps this session, by block id (model.ts tableDrawn). */
   private tablesDrawn = new Map<string, TableDrawn>()
+  /** Tables this paint drew only the top of, there being so many cells before
+   *  them on the page. */
+  private tablesShort = new Set<string>()
+  private tableWant(id: string): TableDrawn | undefined {
+    return this.tablesDrawn.get(id) ?? (this.tablesShort.has(id) ? { rows: SHORT_ROWS, cols: TABLE_MAX_COLS } : undefined)
+  }
 
   /** Make sure a cell is one of those drawn. True when a repaint is owed. */
   private revealCell(id: string, r: number, c: number): boolean {
     const b = this.store.block(id)
     if (!b) return false
     const shape = tableOf(b)
-    const d = tableDrawn(shape, this.tablesDrawn.get(id))
+    const d = tableDrawn(shape, this.tableWant(id))
     const inRows = (r >= d.top && r < d.top + d.rows) || (r === 0 && shape.header)
-    if (inRows && c < d.cols) return false
+    if (inRows && c < d.cols) {
+      // going to it is reason enough to draw it, on a page not painted yet too
+      if (r >= SHORT_ROWS && !this.tablesDrawn.has(id)) this.tablesDrawn.set(id, d)
+      return false
+    }
     // THE ROWS MOVE, their number does not: drawing every row down to the last
     // of 20,000 took nine seconds. The cell lands in the middle, so walking on
-    // from it in either direction does not repaint per row.
+    // from it in either direction does not repaint per row. Columns are drawn
+    // from the first, so for one very far along there are fewer rows of them.
+    const cols = Math.max(d.cols, (Math.floor(c / TABLE_MAX_COLS) + 1) * TABLE_MAX_COLS)
+    const most = Math.max(TABLE_DRAW_STEP, d.rows * d.cols)
+    const rows = Math.max(1, Math.min(Math.max(d.rows, TABLE_MAX_ROWS), Math.floor(most / cols)))
     this.tablesDrawn.set(id, {
-      rows: d.rows, top: inRows ? d.top : r - (d.rows >> 1),
-      cols: Math.max(d.cols, (Math.floor(c / TABLE_MAX_COLS) + 1) * TABLE_MAX_COLS),
+      rows, cols, top: inRows && rows >= d.rows ? d.top : r - (rows >> 1),
     })
     return true
   }
@@ -3527,6 +3554,7 @@ export class Editor {
    */
   private wireTables(view: HTMLElement): void {
     const s = this.store
+    const gripped = new Map<Element, GrippedTable>()
 
     for (const td of view.querySelectorAll<HTMLElement>('[data-cell]')) {
       const id = td.dataset.cell!
@@ -3610,23 +3638,10 @@ export class Editor {
       // the language chip sit outside theirs for the same reason.
       const wrap = node.querySelector<HTMLElement>('.sp-tb-wrap')
       const table = node.querySelector<HTMLElement>('.sp-tb')
-      const drawn = tableDrawn(shape, this.tablesDrawn.get(id))
+      const drawn = tableDrawn(shape, this.tableWant(id))
       if (!wrap || !table || drawn.cols < 2) continue
       const grips: HTMLElement[] = []
-      // `offsetLeft` is measured against the WRAP (the nearest positioned
-      // ancestor), which is also what the grips are positioned in — so the two
-      // agree inside the horizontal scroller as well, and scroll together.
-      const place = () => {
-        const row = [...table.querySelector('tr')!.children] as HTMLElement[]
-        grips.forEach((g, c) => {
-          const td = row[c]
-          if (!td) return
-          // physical `left`, to match the physical `offsetLeft` it comes from
-          g.style.left = `${td.offsetLeft + td.offsetWidth - 3}px`
-          g.style.top = `${table.offsetTop}px`
-          g.style.height = `${table.offsetHeight}px`
-        })
-      }
+      const place = () => placeGrips([{ table, grips }])
       for (let c = 0; c < drawn.cols - 1; c++) {
         const grip = document.createElement('button')
         grip.type = 'button'
@@ -3637,12 +3652,17 @@ export class Editor {
         grips.push(grip)
         wrap.append(grip)
       }
-      place()
-      // the column boundaries move when the window does, and a grip that is no
-      // longer over its boundary is worse than no grip
-      new ResizeObserver(place).observe(table)
+      gripped.set(table, { table, grips })
     }
+    placeGrips([...gripped.values()])
+    // the column boundaries move when the window does, and a grip that is no
+    // longer over its boundary is worse than no grip. (One observer, so that
+    // the tables which moved are placed together too.)
+    this.gripWatch?.disconnect()
+    this.gripWatch = new ResizeObserver((seen) => placeGrips(seen.map((e) => gripped.get(e.target)!)))
+    for (const table of gripped.keys()) this.gripWatch.observe(table)
   }
+  private gripWatch?: ResizeObserver
 
   /**
    * Drag a column boundary.
@@ -7126,6 +7146,36 @@ function markKey(e: KeyboardEvent, mod: boolean): MarkTag | null {
   return k === 'b' ? 'strong' : k === 'i' ? 'em' : k === 'u' ? 'u' : k === 'e' ? 'code' : null
 }
 
+/** Rows drawn of a table that comes after a page's worth of cells. */
+const SHORT_ROWS = 10
+
+interface GrippedTable { table: HTMLElement; grips: HTMLElement[] }
+
+/**
+ * Put each column grip over its boundary.
+ *
+ * EVERY MEASUREMENT BEFORE ANY WRITE, over all the tables at once: a style
+ * written between two reads has the browser lay the page out again for the next
+ * read, which for 3,000 columns, or 3,000 tables, was twenty seconds.
+ *
+ * `offsetLeft` is measured against the WRAP (the nearest positioned ancestor),
+ * which is also what the grips are positioned in, so the two agree inside the
+ * horizontal scroller as well, and scroll together. Physical `left`, to match.
+ */
+function placeGrips(tables: GrippedTable[]): void {
+  const at = tables.map(({ table, grips }) => {
+    const row = table.querySelector('tr')!.children as HTMLCollectionOf<HTMLElement>
+    const [top, height] = [table.offsetTop, table.offsetHeight]
+    return grips.map((g, c) => ({ g, top, height, right: row[c] ? row[c].offsetLeft + row[c].offsetWidth : null }))
+  })
+  for (const { g, top, height, right } of at.flat()) {
+    if (right === null) continue
+    g.style.left = `${right - 3}px`
+    g.style.top = `${top}px`
+    g.style.height = `${height}px`
+  }
+}
+
 // ---- small dom helpers ------------------------------------------------------
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag)
@@ -7228,6 +7278,7 @@ function deckNoteText(n: DeckNote): string {
     case 'callout-plain': return t('A callout kept its words and its kind, in a plain panel.')
     case 'canvas-flattened': return t('A canvas became a slide; the card sizes were chosen here.')
     case 'table-split': return t('A table was too tall for one slide and continues on the next.')
+    case 'table-long': return t('A table was too big to split; the rest of its rows are all on its last slide.')
     case 'view-derived': return t('A board became a table of the rows it stood for.')
     case 'unknown-block': return t('A block this build does not know became its text.')
     case 'empty-block': return t('A block with nothing in it was left out.')

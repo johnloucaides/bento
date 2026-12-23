@@ -1076,8 +1076,13 @@ export function loadsRemotely(src: string, doc: SpacesDoc): boolean {
 export const TABLE_MAX_COLS = 32
 export const TABLE_MAX_ROWS = 400
 
-/** The most blank cells one reading of a table makes up to square it. */
-const TABLE_MAX_BLANKS = 200_000
+/** The most blank cells one reading of a table makes up to square it, and the
+ *  most that all the tables of one paste or import do together. */
+export const TABLE_MAX_BLANKS = 200_000
+
+/** Blank cells that may still be made up. Shared by the tables of one paste or
+ *  import: a limit for each of them is no limit on many small ones. */
+export interface Blanks { left: number }
 
 export interface TableShape {
   /** as wide as the table, except in one whose blanks would outweigh it many
@@ -1095,9 +1100,11 @@ export interface TableShape {
  *  nobody wrote: one row of 33,000 cells over 33,000 empty ones is a 200 KB
  *  file and a billion cells squared, which no tab survives. Those stay as they
  *  are. */
-export function evenRows(rows: string[][], w: number): string[][] {
-  const blanks = rows.reduce((n, r) => n + w - r.length, 0)
-  if (blanks <= TABLE_MAX_BLANKS) for (const r of rows) while (r.length < w) r.push('')
+export function evenRows(rows: string[][], w: number, blanks: Blanks = { left: TABLE_MAX_BLANKS }): string[][] {
+  const n = rows.reduce((sum, r) => sum + w - r.length, 0)
+  if (n > blanks.left) return rows
+  blanks.left -= n
+  for (const r of rows) while (r.length < w) r.push('')
   return rows
 }
 /** (a reduce, not a spread: a spread of 200,000 rows overflows the stack) */
@@ -1149,15 +1156,29 @@ export function tableOf(b: Block): TableShape {
 export interface TableDrawn { rows: number; cols: number; top?: number }
 
 /** Which `rows` x `cols` of a table are drawn: the caps' worth from the top, or
- *  `want` when a reader has gone further down this one or asked for all of it
+ *  `want` when a reader has gone further down this one or asked for more of it
  *  (editor), and always for all of it on paper. */
 export function tableDrawn(t: Pick<TableShape, 'w' | 'h'>, want?: TableDrawn): Required<TableDrawn> {
-  const rows = Math.min(t.h, Math.max(TABLE_MAX_ROWS, want?.rows ?? 0))
+  const rows = Math.min(t.h, want?.rows ?? TABLE_MAX_ROWS)
   return {
     rows,
-    cols: Math.min(t.w, Math.max(TABLE_MAX_COLS, want?.cols ?? 0)),
+    cols: Math.min(t.w, want?.cols ?? TABLE_MAX_COLS),
     top: Math.max(0, Math.min(want?.top ?? 0, t.h - rows)),
   }
+}
+
+/** How many more cells one press, or one page's tables, may ask the browser to
+ *  lay out. Counted as rows times columns, blank or not: a cell that spans the
+ *  blanks of a short row costs what they would. */
+export const TABLE_DRAW_STEP = 100_000
+
+/** What the button under a table draws next: all of it, or in one too big to
+ *  lay out at a go some more rows and columns, from the row it is at. */
+export function drawMore(t: Pick<TableShape, 'w' | 'h'>, now: Required<TableDrawn>): TableDrawn {
+  const area = now.rows * now.cols
+  if (t.w * t.h <= area + TABLE_DRAW_STEP) return { rows: Infinity, cols: Infinity }
+  const cols = Math.min(t.w, Math.floor((area + TABLE_DRAW_STEP / 2) / now.rows))
+  return { rows: Math.min(t.h, Math.max(now.rows, Math.floor((area + TABLE_DRAW_STEP) / cols))), cols, top: now.top }
 }
 
 /**
