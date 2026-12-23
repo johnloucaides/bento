@@ -20,7 +20,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "이 사본의 일부를 복원할 수 없습니다",
   "These parts are not valid and would be left out:": "다음 부분은 올바르지 않아 제외됩니다:",
   "The complete copy stays in Version history.": "전체 사본은 버전 기록에 남아 있습니다.",
-  "The complete copy will be downloaded as a file first.": "전체 사본을 먼저 파일로 다운로드합니다.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "전체 사본은 저장할 때까지 보관됩니다. 그때까지 새 변경 사항은 백업되지 않습니다.",
   "Restore the rest": "나머지 복원",
   "View": "보기",
   "Current slide": "현재 슬라이드",

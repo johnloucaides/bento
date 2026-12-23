@@ -30,7 +30,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "En del av denne kopien kan ikke gjenopprettes",
   "These parts are not valid and would be left out:": "Disse delene er ugyldige og ville blitt utelatt:",
   "The complete copy stays in Version history.": "Hele kopien blir liggende i Versjonslogg.",
-  "The complete copy will be downloaded as a file first.": "Hele kopien lastes først ned som en fil.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Hele kopien beholdes til du lagrer. Inntil da sikkerhetskopieres ikke nye endringer.",
   "Restore the rest": "Gjenopprett resten",
   "View": "Visning",
   "Current slide": "Gjeldende lysbilde",

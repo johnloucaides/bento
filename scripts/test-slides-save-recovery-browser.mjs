@@ -18,14 +18,21 @@
 //      version hold the saved deck, written by the deferred checkpoint.
 //   3. a recovery copy holding more than a pasted clip may (a note over 64 KiB, a
 //      33 MB embedded video) comes back whole through Restore, reaches the saved
-//      file, and one press of undo gives the opened deck back;
+//      file, and one press of undo gives the opened deck back. Cut on the text
+//      box, which is too long to paste, leaves it there and says so;
 //   4. a copy with a part the gate refuses: Restore first names that part and
 //      changes nothing; Cancel leaves deck and offer; going on restores the
-//      rest, and the complete copy is in Version history.
+//      rest, and the complete copy is in Version history;
+//   5. the same in a sandboxed host frame, where Version history cannot keep a
+//      copy and a download fails without a word: Restore says the complete copy
+//      is kept until the next save, and auto-save leaves it alone until then.
 // Mutation: cancel the timer at the start of save() again and 1 goes red.
+import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 let checks = 0
@@ -60,13 +67,14 @@ async function open(withPicker, doc) {
   p.on('pageerror', (e) => errors.push(e.message))
   p.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss())) // a reload leaves unsaved work behind on purpose
   const file = join(dir, `deck-${Math.random().toString(36).slice(2)}.bento.html`)
-  // a deck of our own: the shell with its document block replaced
-  writeFileSync(file, doc ? shell.replace(/(<script\b[^>]*\bid="bento-doc"[^>]*>)[\s\S]*?(<\/script)/, (_, a, b) => a + JSON.stringify(doc).replace(/</g, '\\u003c') + b) : shell)
+  writeFileSync(file, doc ? withDoc(doc) : shell)
   await p.goto('file://' + file)
   await p.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-topbar .ed-title'))
   await p.waitForTimeout(400)
   return { ctx, p, errors }
 }
+// a deck of our own: the shell with its document block replaced
+const withDoc = (doc) => shell.replace(/(<script\b[^>]*\bid="bento-doc"[^>]*>)[\s\S]*?(<\/script)/, (_, a, b) => a + JSON.stringify(doc).replace(/</g, '\\u003c') + b)
 const box = (type, id, o) => ({ id, type, x: 80, y: 60, w: 400, h: 90, rotation: 0, opacity: 1, ...o })
 const text = (id, html) => box('text', id, { html, fontSize: 24, fontFamily: 'sans-serif', fontWeight: 400, color: '#111111', align: 'left', valign: 'top', lineHeight: 1.2 })
 const shape = (id, fill) => box('shape', id, { y: 300, shape: 'rect', fill, stroke: 'transparent', strokeWidth: 0, radius: 0 })
@@ -144,7 +152,7 @@ try {
     const NOTE = 70_000, VIDEO = 33 * 1024 * 1024
     const { ctx, p, errors } = await open(false, deck('large-own', [
       { elements: [text('t', 'first')], notes: 'n'.repeat(NOTE) },
-      { elements: [text('long', 'w'.repeat(NOTE)), box('media', 'v', { kind: 'video', src: 'asset:clip', controls: true })] },
+      { elements: [text('long', 'w'.repeat(NOTE)), box('media', 'v', { x: 800, kind: 'video', src: 'asset:clip', controls: true })] },
     ], { assets: { clip: 'data:video/mp4;base64,' + 'A'.repeat(VIDEO) } }))
     const sizes = (d) => [d.slides[0].notes?.length, d.slides[1]?.elements.map((e) => e.html?.length ?? e.type).join(), Object.values(d.assets ?? {}).map((a) => a.length).join()].join(' / ')
     const held = async () => sizes(await p.evaluate(() => window.bento.doc))
@@ -165,6 +173,14 @@ try {
     await p.locator('.ed-canvas-wrap').click({ position: { x: 4, y: 4 } })
     await p.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     ok(await p.evaluate(() => window.bento.doc.title) === 'large-own' && await held() === whole, 'undo gives the opened deck back, complete')
+    // a text box too long to paste is not cut away: it would be gone
+    await p.locator('.ed-sidebar .ed-thumb').nth(1).click()
+    const at = await p.locator('.ed-stage-scale [data-el-id="long"]').boundingBox()
+    await p.mouse.click(at.x + 20, at.y + 20, { button: 'right' })
+    await p.getByText('Cut', { exact: true }).first().click()
+    await p.waitForTimeout(400)
+    const told = await p.locator('.ed-toast').allTextContents()
+    ok(await held() === whole && /too much/.test(told.join()), `Cut on the long text says it is too much, and leaves it (${JSON.stringify(told)})`)
     ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
     await ctx.close()
   }
@@ -208,6 +224,63 @@ try {
     ok(hits.includes('versions'), `the complete copy is still in Version history (${hits.join(', ') || 'nowhere'})`)
     ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
     await ctx.close()
+  }
+
+  console.log('\nthe same, in a host frame that can keep only the recovery copy\n')
+  {
+    // home/web's frame (library.ts): its sandbox, and its per-document store
+    const root = fileURLToPath(new URL('..', import.meta.url))
+    const entry = join(dir, 'host.ts'), out = join(dir, 'host.js')
+    writeFileSync(entry, `export * from ${JSON.stringify(join(root, 'kernel/src/docstoreport.ts'))}`)
+    execFileSync(join(root, 'slides/node_modules/.bin/esbuild'), [entry, '--bundle', '--format=iife', '--global-name=H', '--log-level=error', '--outfile=' + out])
+    const doc = deck('hosted', [{ elements: [text('t', 'first')] }])
+    const kept = structuredClone(doc)
+    kept.slides[0].elements.push(text('u', 'unsaved'), { ...text('n', 'ONLY COPY'), type: 'hologram' })
+    const page = `<body style="margin:0"><script src="/host.js"></script><script>
+      const mem = H.memoryBackend(), key = H.entryKey('e', 'recovery')
+      const at = Date.now(), json = ${JSON.stringify(JSON.stringify(kept)).replace(/</g, '\\u003c')}
+      mem.put(key, { docId: 'hosted', bytes: new TextEncoder().encode(JSON.stringify({ docId: 'hosted', at, title: 'x', json })) })
+      window.stored = async () => { const r = await mem.get(key); return r ? new TextDecoder().decode(r.bytes) : '' }
+      addEventListener('message', (e) => { if (e.data === 'store') H.serveDocStore(e.ports[0], { entry: 'e', docId: 'hosted', backend: mem }) })
+    </script><iframe sandbox="allow-scripts allow-popups allow-modals" src="/deck" style="border:0;width:1280px;height:840px"></iframe>`
+    const srv = createServer((q, r) => {
+      r.writeHead(200, { 'Content-Type': q.url === '/host.js' ? 'text/javascript' : 'text/html; charset=utf-8' })
+      r.end(q.url === '/host.js' ? readFileSync(out) : q.url === '/deck' ? withDoc(doc) : page)
+    })
+    await new Promise((res) => srv.listen(0, '127.0.0.1', res))
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } })
+      await ctx.addInitScript(() => {
+        if (top === self) return
+        const c = new MessageChannel()
+        parent.postMessage('store', '*', [c.port1])
+        Object.defineProperty(window, '__bentoDocStore', { value: { v: 1, take: () => c.port2 } })
+        // the host's save: a handle that takes the bytes
+        window.showSaveFilePicker = async (o) => ({ kind: 'file', name: o?.suggestedName ?? 'a.bento.html', createWritable: async () => ({ write: async () => {}, close: async () => {} }) })
+      })
+      const p = await ctx.newPage()
+      const errors = []
+      p.on('pageerror', (e) => errors.push(e.message))
+      await p.goto(`http://127.0.0.1:${srv.address().port}/`)
+      const f = p.frameLocator('iframe')
+      await f.locator('.ed-recover button', { hasText: /^Restore/ }).click()
+      const dialog = f.locator('dialog.ed-restore-loss')
+      await dialog.waitFor({ timeout: 5000 }).catch(() => {})
+      const said = await dialog.innerText({ timeout: 100 }).catch(() => '')
+      ok(/kept until you save/.test(said) && !/download/.test(said), `Restore says how long the complete copy is kept, and promises no download (${JSON.stringify(said)})`)
+      if (said) await dialog.locator('button.ok').click()
+      await f.locator('.ed-stage-scale [data-el-id="u"]').waitFor()
+      const title = async (s) => { await f.locator('.ed-topbar .ed-title').fill(s); await f.locator('.ed-topbar .ed-title').press('Enter') }
+      await title('after restore')
+      await p.waitForTimeout(3500) // past the auto-save
+      const now = await p.evaluate(() => window.stored())
+      ok(now.includes('ONLY COPY'), 'auto-save after the restore leaves the complete copy in the host store')
+      await p.keyboard.press(SAVE)
+      await p.waitForTimeout(1200)
+      ok((await p.evaluate(() => window.stored())).includes('after restore'), 'a save takes a new recovery copy, as ever')
+      ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+      await ctx.close()
+    } finally { srv.close(); srv.closeAllConnections() }
   }
 } finally {
   await browser.close()

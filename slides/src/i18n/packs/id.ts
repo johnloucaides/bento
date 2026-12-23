@@ -26,7 +26,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Sebagian salinan ini tidak dapat dipulihkan",
   "These parts are not valid and would be left out:": "Bagian ini tidak valid dan akan dihilangkan:",
   "The complete copy stays in Version history.": "Salinan lengkap tetap ada di Riwayat versi.",
-  "The complete copy will be downloaded as a file first.": "Salinan lengkap akan diunduh sebagai file terlebih dahulu.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Salinan lengkap disimpan sampai Anda menyimpan file. Sampai saat itu, perubahan baru tidak dicadangkan.",
   "Restore the rest": "Pulihkan sisanya",
   "View": "Tampilan",
   "Current slide": "Slide saat ini",

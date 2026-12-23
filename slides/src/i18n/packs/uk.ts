@@ -36,7 +36,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Частину цієї копії не можна відновити",
   "These parts are not valid and would be left out:": "Ці частини недійсні й будуть пропущені:",
   "The complete copy stays in Version history.": "Повна копія залишається в журналі версій.",
-  "The complete copy will be downloaded as a file first.": "Повну копію спочатку буде завантажено як файл.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Повна копія зберігається, доки ви не збережете файл. До того часу нові зміни не мають резервної копії.",
   "Restore the rest": "Відновити решту",
   "View": "Вигляд",
   "Current slide": "Поточний слайд",

@@ -11,7 +11,7 @@ export const zhHant: Catalog = {
   "Part of this copy can’t be restored": "此副本的一部分無法還原",
   "These parts are not valid and would be left out:": "以下部分無效，將被捨棄：",
   "The complete copy stays in Version history.": "完整副本會保留在版本歷程中。",
-  "The complete copy will be downloaded as a file first.": "會先將完整副本下載為檔案。",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "完整副本會保留到您儲存為止。在此之前，新的變更不會備份。",
   "Restore the rest": "還原其餘部分",
   "View": "檢視",
   "Current slide": "目前投影片",

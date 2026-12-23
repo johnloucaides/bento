@@ -16,13 +16,17 @@ pre-1.0.
   text box or notes over 64 KB, a table over 2,000 rows, a chart of thousands
   of points, a slide of more than 5,000 elements. They now come back whole. If
   a part of a copy is damaged and can't be restored, Bento names it and asks
-  first, and the complete copy stays in Version history.
+  first, and the complete copy stays in Version history, or is kept until you
+  save where there is no Version history.
 - **Pasting long text keeps it.** Text pasted onto a slide was cut at 4,000
   characters without a word, and long fenced code lost its box. A text box now
   takes about 65,000, and past that the message says how much was pasted.
 - **Copying more than 500 slides works.** Pasting them put a box of raw data on
   the slide. Up to 2,000 slides now paste as copied. Past that, or past
-  5,000 elements picked by hand, the copy says it is too much.
+  5,000 elements picked by hand, the copy says it is too much. Cut no longer
+  removes something too large to paste back.
+- **Long code is quick to draw.** A code block of tens of thousands of
+  characters froze the editor for seconds each time its slide was drawn.
 
 ## [1.3.2] — 2026-12-10
 

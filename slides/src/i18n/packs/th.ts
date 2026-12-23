@@ -30,7 +30,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "กู้คืนบางส่วนของสำเนานี้ไม่ได้",
   "These parts are not valid and would be left out:": "ส่วนเหล่านี้ไม่ถูกต้องและจะถูกตัดออก:",
   "The complete copy stays in Version history.": "สำเนาฉบับเต็มยังอยู่ในประวัติเวอร์ชัน",
-  "The complete copy will be downloaded as a file first.": "ระบบจะดาวน์โหลดสำเนาฉบับเต็มเป็นไฟล์ก่อน",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "ระบบจะเก็บสำเนาฉบับเต็มไว้จนกว่าคุณจะบันทึก ระหว่างนั้นการเปลี่ยนแปลงใหม่จะไม่ถูกสำรองข้อมูล",
   "Restore the rest": "กู้คืนส่วนที่เหลือ",
   "View": "มุมมอง",
   "Current slide": "สไลด์ปัจจุบัน",

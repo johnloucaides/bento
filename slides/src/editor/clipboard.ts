@@ -19,7 +19,7 @@ import { uid } from '../model'
 import { adoptComponents } from '../components'
 import { firstFamily } from '../fonts'
 import { stripEmbeddedEnvelopes } from '../envelope'
-import { LIMITS, sanitizeAssets, sanitizeElement, sanitizeFonts, sanitizeSlide, withClipCounts, withDropReport, withPathSegment } from '../untrusted'
+import { LIMITS, sanitizeAssets, sanitizeElement, sanitizeFonts, sanitizeSlide, withClipCounts, withDropReport, withOwnSizes, withPathSegment, type Dropped } from '../untrusted'
 import { lostContent } from '../restoregate'
 
 export interface ClipPayload {
@@ -119,9 +119,15 @@ export function serializeSlides(slides: Slide[], doc: BentoDoc): string {
  * A payload past a ceiling, or with nothing left after the rebuild, returns
  * null. It is still a clip, so the paste handler asks isClip/clipTooLarge and
  * says what happened: its JSON is never pasted as text. `lossy` is set when
- * part of an accepted payload was left out.
+ * part of an accepted payload was left out, and `leftOut` holds its assets that
+ * were: those are a loss only where the deck lacks them (clipLost).
  */
-export function parseClip(text: string): (ClipPayload & { lossy?: true }) | null {
+export function parseClip(text: string): ParsedClip | null {
+  return readClip(text)?.clip ?? null
+}
+type ParsedClip = ClipPayload & { lossy?: true; leftOut?: Record<string, unknown> }
+
+function readClip(text: string): { clip: ParsedClip; dropped: Dropped[] } | null {
   if (!text || text.length > LIMITS.clipText) return null
   let raw: unknown
   try { raw = JSON.parse(text) } catch { return null }
@@ -143,7 +149,32 @@ export function parseClip(text: string): (ClipPayload & { lossy?: true }) | null
     ...(p.kind === 'elements' ? { elements: each(sanitizeElement) } : { slides: each(sanitizeSlide) }),
   })))
   if (!payload[payload.kind]!.length) return null
-  return dropped.length && lostContent(dropped, p).length ? { ...payload, lossy: true } : payload
+  if (!dropped.length) return { clip: payload, dropped }
+  const clip: ParsedClip = payload
+  if (lostContent(dropped.filter((d) => !ofAsset(d)), p).length) clip.lossy = true
+  const left = Object.entries(p.assets && typeof p.assets === 'object' ? p.assets : {}).filter(([k, v]) => v && !Object.hasOwn(payload.assets!, k))
+  if (left.length) clip.leftOut = Object.fromEntries(left)
+  return { clip, dropped }
+}
+const ofAsset = (d: Dropped) => d.path === '/assets' || d.path.startsWith('/assets/')
+
+/** Will pasting `clip` into `doc` leave something of the copy behind? Ask
+ *  before inserting it. An asset the deck already holds is not missed. */
+export const clipLost = (clip: ParsedClip, doc: BentoDoc): boolean =>
+  !!clip.lossy || Object.entries(clip.leftOut ?? {}).some(([k, v]) => doc.assets?.[k] !== v)
+
+/**
+ * What a paste would take of this copy: all of it, a part (one item is past a
+ * ceiling: a long text box in a group, a table of 3,000 rows), or nothing. Only
+ * size counts, and not an asset's: that one stays in the deck it is copied from.
+ */
+export function clipFits(text: string): 'all' | 'part' | 'nothing' {
+  const read = readClip(text)
+  if (!read) return 'nothing'
+  const dropped = read.dropped.filter((d) => !ofAsset(d))
+  if (!dropped.length) return 'all'
+  const anySize = new Set(withOwnSizes(() => readClip(text))?.dropped.map((d) => d.path))
+  return dropped.some((d) => !anySize.has(d.path)) ? 'part' : 'all'
 }
 
 /** Are these more slides, or elements, than one clip may carry? */

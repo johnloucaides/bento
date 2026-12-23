@@ -20,7 +20,7 @@ import { CHART_PRESETS } from '../charts'
 import { cssColor, renderSlide, renderThumbnail, thumbnailFrame } from '../render'
 import { ThumbnailChanges } from './thumbchanges'
 import { printPages } from '../printpages'
-import { downloadBlob, openExportImagesDialog } from './exportimages'
+import { openExportImagesDialog } from './exportimages'
 import { adoptComponents, components, detach, mainsLost, makeComponent, promoteCopy, resetOverrides } from '../components'
 import { goToMain, selectedComponent } from './inspector/component'
 import { activeMode, bindToken, modesOf } from '../tokens'
@@ -44,7 +44,7 @@ import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
 import { addVersion, checkpointRecovery, clearRecovery, clearVersions, sameRecoveryContent, getRecovery, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecovery, recoveryLooksOlder, type Snapshot } from '../autosave'
-import { clipTooLarge, fitText, freshGroups, insertElements, insertSlides, isClip, overClipCount, parseClip, serializeElements, serializeSlides } from './clipboard'
+import { clipFits, clipLost, clipTooLarge, fitText, freshGroups, insertElements, insertSlides, isClip, overClipCount, parseClip, serializeElements, serializeSlides } from './clipboard'
 import { estimatedFrames, fencedElements, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
 import { openSpeakerWindow, speakerIdleBody, speakerWindow } from '../screens'
@@ -65,7 +65,6 @@ import { stripCollabSecrets } from '../envelope'
 import { compactJson } from '../compact'
 import { parseDocInputReport } from '../compactload'
 import { gateRestored, guardOpenedDoc, type Lost } from '../restoregate'
-import { LIMITS } from '../untrusted'
 import { lsGet, lsJson, lsSet } from '../../../kernel/src/storage.ts'
 import { hostRelay } from '../../../kernel/src/net.ts'
 import { shrinkImageFile, shrinkEnabled, setShrinkEnabled, shrinkNote, fmtBytes, type ShrinkResult } from './shrink'
@@ -3055,11 +3054,12 @@ export class Editor {
   private pasteFromText(text: string): boolean {
     // 2) Bento elements / slides copied from this or another deck
     const clip = parseClip(text)
+    const partly = !!clip && clipLost(clip, this.store.doc)
     if (clip?.kind === 'elements') {
       let added: SlideElement[] = []
       this.store.commit(() => { added = insertElements(clip, this.store.doc, this.store.slide) })
       this.store.select(added.map((e) => e.id))
-      this.toast(clip.lossy ? t('Some of that copy could not be pasted') : added.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: added.length }))
+      this.toast(partly ? t('Some of that copy could not be pasted') : added.length === 1 ? t('Pasted 1 item') : t('Pasted {n} items', { n: added.length }))
       return true
     }
     if (clip?.kind === 'slides') {
@@ -3068,7 +3068,7 @@ export class Editor {
       this.store.commit(() => { made = insertSlides(clip, this.store.doc, at) }, 'slides')
       this.rebuildSidebar()
       this.store.goTo(at)
-      this.toast(clip.lossy ? t('Some of that copy could not be pasted') : made.length === 1 ? t('Pasted 1 slide') : t('Pasted {n} slides', { n: made.length }))
+      this.toast(partly ? t('Some of that copy could not be pasted') : made.length === 1 ? t('Pasted 1 slide') : t('Pasted {n} slides', { n: made.length }))
       return true
     }
     // a clip that was refused is not text: its JSON never lands on a slide
@@ -3272,6 +3272,10 @@ export class Editor {
     this.flashSaved(t('Crash recovery is off for this deck — it’s too large to keep a backup copy. Save often.'), 8000)
   }
 
+  /** The document whose recovery copy auto-save must not replace: it is the only
+   *  complete one, after a restore that left a part out (showRecoveryBanner). */
+  private heldRecovery: string | null = null
+
   private scheduleAutosave() {
     if (this.store.doc.readonly) return
     clearTimeout(this.autosaveTimer)
@@ -3285,7 +3289,7 @@ export class Editor {
     // OR the identity seal); its file write-back below stays sealed via
     // serializeAuto.
     let snapshotted = false
-    if (!isBodySealed()) {
+    if (!isBodySealed() && this.heldRecovery !== doc.docId) {
       // only true if it REALLY stored — see putRecovery; no IndexedDB (Safari
       // private browsing, some file:// contexts) must not read as "backed up"
       const version = Date.now() - this.lastVersionAt > 120_000
@@ -3681,7 +3685,7 @@ export class Editor {
     this.autosaveTimer = 0
     this.store.setDirty(false)
     disk.accept()
-    if (!isBodySealed()) void putRecovery(next) // the recovery baseline is the file again
+    if (!isBodySealed() && this.heldRecovery !== next.docId) void putRecovery(next) // the recovery baseline is the file again
     this.canvas.render()
     this.syncWindowTitle()
     this.closeDiskBanner()
@@ -3812,16 +3816,18 @@ export class Editor {
       if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
       if (gated.lost.length) {
         // The restore's own auto-save writes over the stored copy, so the
-        // complete one goes to Version history first (or to a file, where this
-        // browser cannot keep it). A sealed deck keeps no plaintext anywhere.
+        // complete one goes to Version history first. Where that cannot keep it
+        // (a sandboxed host frame has no IndexedDB, and its downloads fail
+        // without a word) the stored copy stays, and auto-save leaves it alone
+        // until the author saves. A sealed deck keeps no plaintext anywhere.
         restore.disabled = true
         keptWhole ??= !isBodySealed() && await this.keepVersion({ ...JSON.parse(snap.json), docId: this.store.doc.docId })
-        const asFile = !keptWhole && !isBodySealed()
+        const hold = !keptWhole && !isBodySealed()
         const go = await this.confirmPartialRestore(gated.lost, keptWhole ? t('The complete copy stays in Version history.')
-          : asFile ? t('The complete copy will be downloaded as a file first.') : '')
+          : hold ? t('The complete copy is kept until you save. Until then, new changes are not backed up.') : '')
         restore.disabled = false
         if (!go || !bar.isConnected) return
-        if (asFile) downloadBlob(new Blob([snap.json], { type: 'application/json' }), 'recovered-copy.json')
+        if (hold) this.heldRecovery = this.store.doc.docId
         gated = gateRestored(snap.json, this.store.doc) // a live session may have moved on while the dialog was open
         if (!gated) return
       }
@@ -4013,6 +4019,7 @@ export class Editor {
       // writes nothing.
       const doc = this.store.doc
       Editor.whenIdle(() => {
+        this.heldRecovery = null
         // record a recovery baseline + a version checkpoint at each manual save
         if (!isBodySealed()) { void checkpointRecovery(doc, true); this.lastVersionAt = Date.now() }
         // A save from the WEB changes what this page is: the deck now lives in a
@@ -4117,7 +4124,7 @@ export class Editor {
       // works as after ⌘C. Plain ⌘X is unchanged.
       { id: 'ghost-cut', label: 'Cut to move', keys: `⇧${MOD}X`, scope: 'canvas', when: writable, match: (ev, mod) => mod && ev.shiftKey && key(ev) === 'x', run: () => {
         if (!this.store.selection.length || this.store.readOnly) return
-        if (!this.prot) this.copySelection() // protected mode: the move stays in memory
+        if (!this.prot) this.copySelection('move') // protected mode: the move stays in memory
         // a frame moves with its contents; a locked element is not moved off the slide (#838)
         const locked = flagged(this.store.slide, 'locked')
         const ids = withDescendants(this.store.slide, this.store.selectedElements.filter((e) => !locked.has(e.id))).map((e) => e.id)
@@ -4436,15 +4443,18 @@ export class Editor {
 
   /** Put the selection (or, with nothing selected, the slides) on the system
    *  clipboard as a Bento payload. Shared by ⌘C and the context menu. A copy
-   *  no deck would take is refused here, and said: false, clipboard untouched. */
-  private copySelection(): boolean {
+   *  no deck would take is refused here, and said: false, clipboard untouched. A
+   *  cut deletes what it copied, so it is refused if even a part would not paste.
+   *  A move (ghost cut) does not need the clipboard, so it says nothing. */
+  private copySelection(to: 'copy' | 'cut' | 'move' = 'copy'): boolean {
     if (this.prot) { this.prot.refused('copy'); return false }
     const els = this.store.selection.length ? withDescendants(this.store.slide, this.store.selectedElements) : null
     const slides = els ? [] : this.selectedSlides()
     const text = overClipCount(els ? 'elements' : 'slides', (els ?? slides).length) ? ''
       : els ? serializeElements(els, this.store.doc) : serializeSlides(slides, this.store.doc)
-    if (!text || text.length > LIMITS.clipText) {
-      this.toast(t('That is too much to copy at once. Copy fewer slides or items at a time.'))
+    const fits = text ? clipFits(text) : 'nothing'
+    if (fits === 'nothing' || (to === 'cut' && fits === 'part')) {
+      if (to !== 'move') this.toast(t('That is too much to copy at once. Copy fewer slides or items at a time.'))
       return false
     }
     void navigator.clipboard?.writeText?.(text).catch(() => {})
@@ -4722,7 +4732,7 @@ export class Editor {
       'sep',
       // protected mode: no clipboard export, so no Cut or Copy
       ...(this.prot ? [] : [
-        { label: t('Cut'), hint: '⌘X', run: () => { if (this.copySelection()) this.deleteSelection(true) } },
+        { label: t('Cut'), hint: '⌘X', run: () => { if (this.copySelection('cut')) this.deleteSelection(true) } },
         { label: t('Copy'), hint: this.keysOf('copy'), cmd: 'copy', run: () => this.copySelection() },
       ]),
       { label: t('Duplicate'), hint: this.keysOf('duplicate'), cmd: 'duplicate', run: () => this.duplicateSelection() },

@@ -39,7 +39,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "এই কপির একটি অংশ ফিরিয়ে আনা যাবে না",
   "These parts are not valid and would be left out:": "এই অংশগুলো বৈধ নয়, তাই বাদ পড়বে:",
   "The complete copy stays in Version history.": "সম্পূর্ণ কপিটি ভার্সন হিস্ট্রিতে থাকবে।",
-  "The complete copy will be downloaded as a file first.": "সম্পূর্ণ কপিটি আগে ফাইল হিসেবে ডাউনলোড হবে।",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "আপনি সেভ না করা পর্যন্ত সম্পূর্ণ কপিটি রাখা হবে। ততক্ষণ নতুন পরিবর্তনের ব্যাকআপ হবে না।",
   "Restore the rest": "বাকিটা ফিরিয়ে আনুন",
   "View": "দৃশ্য",
   "Current slide": "বর্তমান স্লাইড",

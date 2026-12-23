@@ -26,7 +26,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Không thể khôi phục một phần của bản sao này",
   "These parts are not valid and would be left out:": "Các phần này không hợp lệ và sẽ bị bỏ qua:",
   "The complete copy stays in Version history.": "Bản sao đầy đủ vẫn nằm trong Lịch sử phiên bản.",
-  "The complete copy will be downloaded as a file first.": "Bản sao đầy đủ sẽ được tải xuống dưới dạng tệp trước.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Bản sao đầy đủ được giữ cho đến khi bạn lưu. Trước lúc đó, các thay đổi mới không được sao lưu.",
   "Restore the rest": "Khôi phục phần còn lại",
   "View": "Hiển thị",
   "Current slide": "Trang chiếu hiện tại",

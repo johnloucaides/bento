@@ -36,7 +36,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "تعذّرت استعادة جزء من هذه النسخة",
   "These parts are not valid and would be left out:": "هذه الأجزاء غير صالحة وسيتم استبعادها:",
   "The complete copy stays in Version history.": "تبقى النسخة الكاملة في سجلّ الإصدارات.",
-  "The complete copy will be downloaded as a file first.": "ستُنزَّل النسخة الكاملة كملف أولًا.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "تبقى النسخة الكاملة محفوظة إلى أن تحفظ الملف. وحتى ذلك الحين لا تُنسخ التغييرات الجديدة احتياطيًا.",
   "Restore the rest": "استعادة الباقي",
   "View": "عرض",
   "Current slide": "الشريحة الحالية",

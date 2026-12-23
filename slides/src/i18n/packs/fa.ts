@@ -32,7 +32,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "بخشی از این نسخه قابل بازیابی نیست",
   "These parts are not valid and would be left out:": "این بخش‌ها معتبر نیستند و کنار گذاشته می‌شوند:",
   "The complete copy stays in Version history.": "نسخهٔ کامل در تاریخچهٔ نسخه‌ها می‌ماند.",
-  "The complete copy will be downloaded as a file first.": "نسخهٔ کامل ابتدا به‌صورت فایل دانلود می‌شود.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "نسخهٔ کامل تا زمانی که ذخیره کنید نگه داشته می‌شود. تا آن زمان از تغییرات جدید پشتیبان گرفته نمی‌شود.",
   "Restore the rest": "بازیابی بقیه",
   "View": "نما",
   "Current slide": "اسلاید فعلی",

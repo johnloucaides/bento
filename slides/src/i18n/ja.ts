@@ -11,7 +11,7 @@ export const ja: Catalog = {
   "Part of this copy can’t be restored": "このコピーの一部は復元できません",
   "These parts are not valid and would be left out:": "次の部分は無効なため、除外されます:",
   "The complete copy stays in Version history.": "完全なコピーはバージョン履歴に残ります。",
-  "The complete copy will be downloaded as a file first.": "完全なコピーを先にファイルとしてダウンロードします。",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "完全なコピーは、保存するまで残ります。それまで新しい変更はバックアップされません。",
   "Restore the rest": "残りを復元",
   "View": "表示",
   "Current slide": "現在のスライド",

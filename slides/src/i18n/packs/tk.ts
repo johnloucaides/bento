@@ -52,7 +52,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Bu nusganyň bir bölegini dikeldip bolmaýar",
   "These parts are not valid and would be left out:": "Bu bölekler nädogry we goýberiler:",
   "The complete copy stays in Version history.": "Doly nusga Wersiýa taryhynda galýar.",
-  "The complete copy will be downloaded as a file first.": "Doly nusga ilki faýl hökmünde ýüklenip alynar.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Doly nusga siz ýatda saklaýançaňyz saklanýar. Şoňa çenli täze üýtgeşmeleriň ätiýaçlyk nusgasy alynmaýar.",
   "Restore the rest": "Galanyny dikelt",
   "View": "Görnüş",
   "Current slide": "Häzirki slaýd",

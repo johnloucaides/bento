@@ -33,7 +33,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Osaa tästä kopiosta ei voi palauttaa",
   "These parts are not valid and would be left out:": "Nämä osat eivät kelpaa ja jäisivät pois:",
   "The complete copy stays in Version history.": "Koko kopio säilyy versiohistoriassa.",
-  "The complete copy will be downloaded as a file first.": "Koko kopio ladataan ensin tiedostona.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Koko kopio säilyy, kunnes tallennat. Siihen asti uusia muutoksia ei varmuuskopioida.",
   "Restore the rest": "Palauta loput",
   "View": "Näkymä",
   "Current slide": "Nykyinen dia",

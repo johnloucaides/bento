@@ -18687,13 +18687,17 @@ and its mutant rig.
 - **Why.** The ceilings are for a clip somebody else wrote. A file of any size opens and saves, so on a restore
   they only deleted the author's own large content: a 26 MB video, a 66,000-character note, a 2,001-row table.
 - **Denial of service.** Another local file can write to this store, so the input stays untrusted. What it can
-  cost is bounded by the stored string, which is read and parsed whole before the gate runs either way; every
-  check is one pass over its value (`test-slides-restore-gate.ts` holds this with 28 MB of adversarial values);
-  and nesting keeps a ceiling (64), because that guards the stack.
+  cost is bounded by the stored string, which is read and parsed whole before the gate runs either way, as long
+  as every check costs in proportion to its value. One did not: `parseThemeRef` was cubic in a run of spaces, and
+  only the ceiling had hidden it. It is linear now, and `test-slides-restore-gate.ts` holds the patterns to that
+  with adversarial values. A new check behind this gate must be linear too. Nesting keeps a ceiling (64), because
+  that guards the stack.
 - **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
   it and asks before the open document is replaced, and puts the complete copy in Version history first,
-  because the restore's own auto-save overwrites the recovery copy.
+  because the restore's own auto-save overwrites the recovery copy. Where Version history cannot keep it (a
+  sandboxed host frame), the recovery copy stays as it is and auto-save takes no new one until the author saves;
+  the dialog says so. Not a download: a frame without `allow-downloads` drops one silently, and the page cannot tell.
 - **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
   elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
   names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as
-  such; its JSON is never pasted as text.
+  such; its JSON is never pasted as text. Cut is refused when any item is too large to paste back.

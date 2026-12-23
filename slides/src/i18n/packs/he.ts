@@ -29,7 +29,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "לא ניתן לשחזר חלק מהעותק הזה",
   "These parts are not valid and would be left out:": "החלקים האלה אינם תקינים ויושמטו:",
   "The complete copy stays in Version history.": "העותק המלא נשאר בהיסטוריית הגרסאות.",
-  "The complete copy will be downloaded as a file first.": "העותק המלא יורד קודם כקובץ.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "העותק המלא נשמר עד שתשמרו את הקובץ. עד אז שינויים חדשים אינם מגובים.",
   "Restore the rest": "שחזור השאר",
   "View": "תצוגה",
   "Current slide": "השקופית הנוכחית",

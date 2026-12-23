@@ -27,7 +27,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Bu kopyanın bir kısmı geri yüklenemiyor",
   "These parts are not valid and would be left out:": "Bu parçalar geçerli değil ve dışarıda bırakılır:",
   "The complete copy stays in Version history.": "Tam kopya Sürüm geçmişinde kalır.",
-  "The complete copy will be downloaded as a file first.": "Tam kopya önce dosya olarak indirilir.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Tam kopya siz kaydedene kadar saklanır. O zamana kadar yeni değişiklikler yedeklenmez.",
   "Restore the rest": "Kalanını geri yükle",
   "View": "Görünüm",
   "Current slide": "Geçerli slayt",

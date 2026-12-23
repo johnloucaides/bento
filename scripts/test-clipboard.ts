@@ -375,6 +375,19 @@ console.log('\na copy past the old counts pastes, and a refused one is never tex
   const part = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [...many(1), { type: 'text', id: 'long', html: 'x'.repeat(LIMITS.html + 1) }] })
   ok((parseClip(part) as { lossy?: boolean } | null)?.lossy === true, 'a clip that lost an element says so')
   ok(!('lossy' in (parseClip(serializeElements(many(1), doc)) ?? { lossy: 1 })), 'a whole one does not')
+
+  const clipFits = Reflect.get(clipboard, 'clipFits') as ((s: string) => string) | undefined
+  const clipLost = Reflect.get(clipboard, 'clipLost') as ((c: unknown, d: unknown) => boolean) | undefined
+  const long = defaultText({ id: 'long', html: 'x'.repeat(LIMITS.html + 1) })
+  const fits = (els: Parameters<typeof serializeElements>[0]) => clipFits?.(serializeElements(els, doc))
+  const rows = defaultTable()
+  rows.rows = Array.from({ length: LIMITS.rows + 1 }, () => ({ cells: rows.columns.map(() => ({ html: 'x' })) }))
+  ok(fits(many(2)) === 'all' && fits([long]) === 'nothing' && fits([...many(1), long]) === 'part' && fits([...many(1), rows]) === 'part', 'a copy knows, before it is pasted, whether an item is too large to paste')
+  ok(fits([...many(1), { ...many(1)[0], id: 'odd', color: 'url(x)' }]) === 'all', 'a value refused for what it is, not its size, does not count')
+
+  const clip = { ...newDoc(), assets: { vv: 'data:video/mp4;base64,' + 'A'.repeat(LIMITS.asset) } }
+  const text = serializeElements([defaultMedia('video', 'asset:vv')], clip)
+  ok(clipFits?.(text) === 'all' && clipLost?.(parseClip(text), clip) === false && clipLost?.(parseClip(text), newDoc()) === true, 'a video too large for a clip is missed in another deck, and not in the deck that holds it')
 }
 
 console.log('\ncolours are judged by the same rule in both layers')

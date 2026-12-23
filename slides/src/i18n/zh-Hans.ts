@@ -11,7 +11,7 @@ export const zhHans: Catalog = {
   "Part of this copy can’t be restored": "此副本的一部分无法恢复",
   "These parts are not valid and would be left out:": "以下部分无效，将被舍弃：",
   "The complete copy stays in Version history.": "完整副本会保留在版本历史中。",
-  "The complete copy will be downloaded as a file first.": "将先把完整副本下载为文件。",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "完整副本会保留到您保存为止。在此之前，新的更改不会备份。",
   "Restore the rest": "恢复其余部分",
   "View": "视图",
   "Current slide": "当前幻灯片",

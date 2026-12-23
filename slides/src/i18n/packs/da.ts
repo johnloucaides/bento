@@ -28,7 +28,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "En del af denne kopi kan ikke gendannes",
   "These parts are not valid and would be left out:": "Disse dele er ugyldige og ville blive udeladt:",
   "The complete copy stays in Version history.": "Den fulde kopi bliver i Versionshistorik.",
-  "The complete copy will be downloaded as a file first.": "Den fulde kopi hentes først som en fil.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "Den fulde kopi beholdes, indtil du gemmer. Indtil da sikkerhedskopieres nye ændringer ikke.",
   "Restore the rest": "Gendan resten",
   "View": "Visning",
   "Current slide": "Aktuelt dias",

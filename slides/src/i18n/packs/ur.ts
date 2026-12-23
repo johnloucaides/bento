@@ -46,7 +46,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "اس کاپی کا کچھ حصہ بحال نہیں ہو سکتا",
   "These parts are not valid and would be left out:": "یہ حصے درست نہیں ہیں اور چھوڑ دیے جائیں گے:",
   "The complete copy stays in Version history.": "مکمل کاپی ورژن کی تاریخ میں رہے گی۔",
-  "The complete copy will be downloaded as a file first.": "مکمل کاپی پہلے فائل کے طور پر ڈاؤن لوڈ ہو گی۔",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "آپ کے محفوظ کرنے تک مکمل کاپی رکھی جائے گی۔ تب تک نئی تبدیلیوں کا بیک اپ نہیں ہو گا۔",
   "Restore the rest": "باقی بحال کریں",
   "View": "منظر",
   "Current slide": "موجودہ سلائیڈ",

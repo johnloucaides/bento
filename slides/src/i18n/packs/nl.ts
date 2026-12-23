@@ -24,7 +24,7 @@ export const strings: Catalog = {
   "Part of this copy can’t be restored": "Een deel van deze kopie kan niet worden hersteld",
   "These parts are not valid and would be left out:": "Deze delen zijn ongeldig en zouden worden weggelaten:",
   "The complete copy stays in Version history.": "De volledige kopie blijft in Versiegeschiedenis.",
-  "The complete copy will be downloaded as a file first.": "De volledige kopie wordt eerst als bestand gedownload.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "De volledige kopie blijft bewaard tot je opslaat. Tot dan wordt van nieuwe wijzigingen geen back-up gemaakt.",
   "Restore the rest": "De rest herstellen",
   "View": "Weergave",
   "Current slide": "Huidige dia",

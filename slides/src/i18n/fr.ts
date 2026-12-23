@@ -11,7 +11,7 @@ export const fr: Catalog = {
   "Part of this copy can’t be restored": "Une partie de cette copie ne peut pas être restaurée",
   "These parts are not valid and would be left out:": "Ces éléments ne sont pas valides et seraient omis :",
   "The complete copy stays in Version history.": "La copie complète reste dans l’Historique des versions.",
-  "The complete copy will be downloaded as a file first.": "La copie complète sera d’abord téléchargée dans un fichier.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "La copie complète est conservée jusqu’à votre enregistrement. D’ici là, les nouvelles modifications ne sont pas sauvegardées.",
   "Restore the rest": "Restaurer le reste",
   "View": "Affichage",
   "Current slide": "Diapositive actuelle",

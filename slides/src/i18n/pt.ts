@@ -14,7 +14,7 @@ export const pt: Catalog = {
   "Part of this copy can’t be restored": "Parte desta cópia não pode ser restaurada",
   "These parts are not valid and would be left out:": "Estas partes não são válidas e ficariam de fora:",
   "The complete copy stays in Version history.": "A cópia completa continua no Histórico de versões.",
-  "The complete copy will be downloaded as a file first.": "A cópia completa será baixada antes como arquivo.",
+  "The complete copy is kept until you save. Until then, new changes are not backed up.": "A cópia completa é mantida até você salvar. Até lá, as novas alterações não têm backup.",
   "Restore the rest": "Restaurar o restante",
   "View": "Exibir",
   "Current slide": "Slide atual",

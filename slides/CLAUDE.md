@@ -87,7 +87,9 @@ anim, charts, i18n, sync), shared by every app.
   Version history…; restore = `store.replaceDoc` (undoable), through `restoregate.ts`:
   every shape/URL/colour check, but NO size ceiling (`withOwnSizes` — the author's own
   work must come back whole), and whatever is still refused is named and asked about
-  first (`lost`, `confirmPartialRestore`). Keyed by docId, so recovery
+  first (`lost`, `confirmPartialRestore`; the complete copy goes to Version history, or
+  auto-save leaves it alone until a save, `heldRecovery`). A pattern behind this gate must
+  be linear: it runs at boot on a string of any length. Keyed by docId, so recovery
   needs a stable docId (saved files) — the fresh-each-load anonymous demo won't
   cross-reload-recover, by design.
 - `src/render.ts` — single model→DOM renderer shared by editor canvas, thumbnails, and
