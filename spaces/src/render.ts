@@ -9,7 +9,7 @@
 // story, native ⌘F, print fidelity and lossless markdown export at once, from
 // one decision.
 
-import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
+import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, TABLE_MAX_COLS, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
 import { proceduralCoverSvg, proceduralCoverFor } from './procedural'
 import { sanitizeInline, inertBody, esc } from './sanitize'
 import { decorateTags } from './tags.ts'
@@ -713,7 +713,11 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
     const row = shape.rows[r]
     const head = shape.header && r === 0
     const tr = document.createElement('tr')
-    row.slice(0, drawn.cols).forEach((cell, c) => {
+    // past what a very ragged row holds (model.ts evenRows), and in the editor
+    // the cells there are to click in, the blanks are one cell: a row of
+    // 33,000 over as many short ones is too much to print cell by cell
+    const cells = Math.min(drawn.cols, Math.max(row.length, opts.editable ? TABLE_MAX_COLS : 1))
+    for (let c = 0; c < cells; c++) {
       const td = document.createElement(head ? 'th' : 'td')
       td.className = 'sp-tb-cell'
       td.dataset.r = String(r)
@@ -729,17 +733,23 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
       }
       // the same either/or as inlineHost, for the same reason — a cell is an
       // editable host too
-      const cleanCell = sanitizeInline(cell)
+      const cleanCell = row[c] ? sanitizeInline(row[c]) : ''
       td.innerHTML = opts.editable || !opts.footnotes
         ? cleanCell
         : markRefs(cleanCell, opts.footnotes, opts.footnoteScope ?? '')
+      decorateTags(td)
       // per cell, for the reason text blocks carry it: a table of Arabic terms
       // beside English ones must lay each column out by what is IN it (and
       // after it is in, as in inlineHost)
       td.dir = 'auto'
-      decorateTags(td)
       tr.appendChild(td)
-    })
+    }
+    if (cells < drawn.cols) {
+      const rest = document.createElement('td')
+      rest.className = 'sp-tb-cell'
+      rest.colSpan = drawn.cols - cells
+      tr.appendChild(rest)
+    }
     if (head) {
       const thead = document.createElement('thead')
       thead.appendChild(tr)
@@ -929,16 +939,17 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
   inner.innerHTML = opts.editable || !opts.footnotes
     ? clean
     : markRefs(clean, opts.footnotes, opts.footnoteScope ?? '')
-  // direction is per-block from the CONTENT, inside a container pinned by the
-  // document's theme.dir — PLATFORM §8's two-layer rule. AFTER the content: set
-  // before, the browser looks for the first letter again at every node put in.
-  inner.dir = 'auto'
   // TAG CHIPS GO ON AFTER the footnote either/or above, never before: that
   // `innerHTML =` replaces the host's children, so chips drawn first were
   // wiped (the September integration bug). Chips skip <a>, so a footnote
   // marker is never decorated, and tags.ts readInline strips chips back out
   // of whatever an editable host commits.
   decorateTags(inner)
+  // direction is per-block from the CONTENT, inside a container pinned by the
+  // document's theme.dir — PLATFORM §8's two-layer rule. AFTER the content and
+  // its chips: set before, the browser looks for the first letter again at every
+  // node put in.
+  inner.dir = 'auto'
   if (!b.html) inner.dataset.empty = '1'
   return inner
 }

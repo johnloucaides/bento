@@ -12,7 +12,7 @@
 // and an imported one read the same way. Html is read out of an INERT parse,
 // and every text it yields goes through `canonicalize`, the app's one gate.
 
-import { type Block, uid, writeTable, tableFallbackHtml } from './model.ts'
+import { type Block, uid, writeTable, evenRows, widest, tableFallbackHtml } from './model.ts'
 import { parseNote, resolveWikilinks, resolvePageLinks } from './markdown.ts'
 import { linkEmbeds } from './embed.ts'
 import { BLOCK_TAGS, canonicalize, escText, inertBody } from './sanitize.ts'
@@ -42,13 +42,46 @@ const imageText = (b: Block): string => {
 
 /** One grid of cells as a table block. */
 function tableBlock(rows: string[][], header: boolean): Block {
-  const w = rows.reduce((n, r) => Math.max(n, r.length), 1)
+  const w = widest(rows)
   const b = mk('table')
   writeTable(b, {
-    rows: rows.map((r) => [...r, ...Array<string>(w - r.length).fill('')]),
+    rows: evenRows(rows, w),
     cols: Array<number>(w).fill(1), colAlign: Array<string>(w).fill(''), header,
   })
   return b
+}
+
+interface Cell { text: string; across: number; down: number }
+
+/**
+ * Cells at the columns their `colspan`s and `rowspan`s put them in, with blanks
+ * for what a span covers. Only up to a row's last own cell, so a rule drawn
+ * with `colspan=1000` across three columns leaves three.
+ *
+ * A SPAN IS A NUMBER THE PAGE CHOSE, and 20 KB of them is half a million blanks
+ * by a thousand rows. Where the blanks far outnumber the cells the spans are
+ * not believed, and each row is its own cells side by side: every word is there.
+ */
+function placeCells(grid: Cell[][], most: number): string[][] {
+  let blanks = 0
+  /** the first row no `rowspan` above covers, by column */
+  const free: number[] = []
+  const rows: string[][] = []
+  for (const [y, cells] of grid.entries()) {
+    const row: string[] = []
+    let at = 0
+    for (const { text, across, down } of cells) {
+      while (free[at] > y) at++
+      blanks += at - row.length + (down > 1 ? across : 0)
+      if (blanks > most) return grid.map((r) => r.map((c) => c.text))
+      while (row.length < at) row.push('')
+      row.push(text)
+      if (down > 1) for (let k = 0; k < across; k++) free[at + k] = y + down
+      at += across
+    }
+    rows.push(row)
+  }
+  return rows
 }
 
 // ---- plain text --------------------------------------------------------------
@@ -219,7 +252,10 @@ function readNode(root: HTMLElement, start: Ctx): Block[] {
       // Google Docs nests a list beside its item rather than inside it
       if (li.tagName === 'UL' || li.tagName === 'OL') { list(li, { type: 'p', parent: last?.id ?? ctx.parent }); continue }
       if (li.tagName !== 'LI') { walk(li, { type: 'p', parent: ctx.parent }); flush({ type: 'p', parent: ctx.parent }); continue }
-      const box = li.querySelector<HTMLInputElement>(':scope > input[type=checkbox], :scope > :is(p, label, span) > input[type=checkbox]')
+      // (looked for among the first two levels, not by a query: that reads all of
+      // a list's lists again from each level of them)
+      const box = [...li.children].flatMap((x) => (/^(?:P|LABEL|SPAN)$/.test(x.tagName) ? [x, ...x.children] : [x]))
+        .find((x) => x.matches('input[type=checkbox]'))
       const tick = box ? box.hasAttribute('checked') : li.getAttribute('role') === 'checkbox' ? li.getAttribute('aria-checked') === 'true' : null
       last = add(tick === null ? mk(el.tagName === 'OL' ? 'number' : 'bullet') : mk('todo', { done: tick }), { type: 'p', parent: ctx.parent })
       const inside: Ctx = { type: 'p', into: last, parent: last.id }
@@ -237,23 +273,11 @@ function readNode(root: HTMLElement, start: Ctx): Block[] {
       return
     }
     if (el.caption) { walk(el.caption, ctx); flush(ctx) }
-    const rows: string[][] = []
-    /** cells a `rowspan` above still covers, by column */
-    const down: number[] = []
-    for (const tr of trs) {
-      const row: string[] = []
-      const covered = () => { while (down[row.length] > 0) { down[row.length]--; row.push('') } }
-      for (const td of tr.cells) {
-        covered()
-        const text = td.childElementCount ? asInline(readNode(td, { type: 'p' })) : escText((td.textContent ?? '').replace(/[ \t\r\n]+/g, ' ').trim())
-        for (let k = 0; k < Math.min(Math.max(td.colSpan, 1), 1000); k++) {
-          down[row.length] = Math.min(Math.max(td.rowSpan, 1), 65534) - 1
-          row.push(k ? '' : text)
-        }
-      }
-      covered()
-      rows.push(row)
-    }
+    const rows = placeCells(trs.map((tr) => [...tr.cells].map((td) => ({
+      text: td.childElementCount ? asInline(readNode(td, { type: 'p' })) : escText((td.textContent ?? '').replace(/[ \t\r\n]+/g, ' ').trim()),
+      across: Math.min(Math.max(td.colSpan, 1), 1000),
+      down: Math.min(Math.max(td.rowSpan, 1), 65534),
+    }))), Math.max(200_000, cells.length * 10))
     if (!rows.some((r) => r.some(Boolean))) return
     const first = trs[0]
     const headed = first.parentElement?.tagName === 'THEAD' || [...first.cells].every((c) => c.tagName === 'TH')

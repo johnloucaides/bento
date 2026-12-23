@@ -1372,6 +1372,20 @@ for (const [label, input, err] of [
     ok((b.rows as string[][]).length === 1000 && String(b.html).endsWith('999.79'), '…and so it is written whole')
     ok(spec.toMd!({ ...b } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).length >= 1001, '…and exported whole')
   }
+  // …BUT NOT SQUARED WHATEVER IT TAKES. Filling every row out to the widest is
+  // width times height: 200 KB of one wide row over empty ones was a billion
+  // cells, on every paint, and the tab died opening the file.
+  {
+    const held = (rows: string[][]) => rows.reduce((n, r) => n + r.length, 0)
+    const rows = [['a', ...Array<string>(3998).fill(''), 'z'], ...Array.from({ length: 4000 }, () => ['b'])]
+    const s = t({ rows })
+    ok(held(s.rows) < 300_000, 'one wide row over thousands of short ones is not filled out to a square')
+    ok(s.w === 4000 && s.h === 4001 && s.cols.length === 4000 && s.rows[0][3999] === 'z' && s.rows[4000][0] === 'b', '…its size is still the true one, and every cell is there')
+    const text = spec.toMd!({ id: 'x', type: 'table', rows } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).join('\n')
+    ok(text.length < 1_000_000, '…nor is it squared by an export')
+    const back = parseNote(text, '').blocks[0].rows as string[][]
+    ok(back.length === 4001 && back[0].length === 4000 && back[4000][0] === 'b' && held(back) < 300_000, '…or by reading that export back')
+  }
   type Size = { rows: number; cols: number; top?: number }
   const drawn = (w: number, h: number, want?: Size) => (modelNow as Record<string, unknown> as { tableDrawn?: (t: { w: number; h: number }, want?: Size) => Size }).tableDrawn?.({ w, h }, want) ?? { rows: -1, cols: -1 }
   ok(drawn(80, 1000).rows === TABLE_MAX_ROWS && drawn(80, 1000).cols === TABLE_MAX_COLS,

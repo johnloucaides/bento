@@ -10,7 +10,7 @@
 
 import {
   type Block, type Page, type TableShape, type SpacesDoc, newBlock, newPage, effectiveParents, isRemote,
-  tableOf, writeTable, tableDrawn, type TableDrawn, TABLE_MAX_COLS, linkCard, linkCardHtml, unresolvedOn,
+  tableOf, writeTable, setCell, evenRows, widest, tableDrawn, type TableDrawn, TABLE_MAX_COLS, linkCard, linkCardHtml, unresolvedOn,
   parseDoc, uid,
 } from './model'
 import { CommentsUi, commentBadge } from './comments.ts'
@@ -3276,7 +3276,7 @@ export class Editor {
     const [before, after] = splitAtCaret(host, true)
     const joined = canonicalize(before + asInline(blocks) + after)
     if (cell) {
-      this.editTable(cell.id, (t) => { t.rows[cell.r][cell.c] = joined; return { r: cell.r, c: cell.c } })
+      this.editTable(cell.id, (t) => { setCell(t, cell.r, cell.c, joined); return { r: cell.r, c: cell.c } })
       return
     }
     const label = host.dataset.editNote!
@@ -3311,11 +3311,11 @@ export class Editor {
    *  when it reaches past the edge. */
   private pasteCells(at: { id: string; r: number; c: number }, grid: string[][]): void {
     this.editTable(at.id, (t) => {
-      const w = Math.max(t.w, at.c + grid[0].length)
+      const w = Math.max(t.w, at.c + widest(grid))
       while (t.cols.length < w) { t.cols.push(t.cols[t.cols.length - 1] ?? 1); t.colAlign.push('') }
       while (t.rows.length < at.r + grid.length) t.rows.push([])
-      for (const row of t.rows) while (row.length < w) row.push('')
-      grid.forEach((row, r) => row.forEach((x, c) => { t.rows[at.r + r][at.c + c] = x }))
+      grid.forEach((row, r) => row.forEach((x, c) => setCell(t, at.r + r, at.c + c, x)))
+      evenRows(t.rows, w)
       return { r: at.r, c: at.c }
     })
   }
@@ -3488,7 +3488,7 @@ export class Editor {
   addTableCol(id: string, at?: number): void {
     this.editTable(id, (t) => {
       const c = at === undefined ? t.w : at + 1
-      for (const row of t.rows) row.splice(c, 0, '')
+      for (const row of t.rows) if (c <= row.length) row.splice(c, 0, '')
       t.cols.splice(c, 0, t.cols[Math.min(c, t.cols.length - 1)] ?? 1)
       t.colAlign.splice(c, 0, '')
       return { r: 0, c }
@@ -3501,6 +3501,8 @@ export class Editor {
     this.editTable(id, (t) => {
       if (t.h <= 1) return
       t.rows.splice(Math.min(at, t.h - 1), 1)
+      // the one row that reached the last column may be the one that went
+      if (widest(t.rows) < t.w) setCell(t, 0, t.w - 1, '')
       return { r: Math.max(0, Math.min(at, t.rows.length - 1)), c: 0 }
     })
   }
@@ -3539,8 +3541,8 @@ export class Editor {
           const b = s.block(id)
           if (!b) return
           const t = tableOf(b)
-          if (t.rows[r]?.[c] === undefined) return
-          t.rows[r][c] = readInline(td)
+          if (r >= t.h || c >= t.w) return
+          setCell(t, r, c, readInline(td))
           writeTable(b, t)
         })
       })

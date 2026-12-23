@@ -788,8 +788,7 @@ const ROW_H = 46
 const CELL_FS = 18
 
 /** How tall this row draws, allowing for cells whose text wraps. */
-function rowHeight(cells: string[], columns: Array<{ w: number }>): number {
-  const total = columns.reduce((a, c) => a + c.w, 0) || 1
+function rowHeight(cells: string[], columns: Array<{ w: number }>, total: number): number {
   let lines = 1
   cells.forEach((html, i) => {
     const w = ((columns[i]?.w ?? 1) / total) * BODY_W - 28
@@ -843,12 +842,13 @@ function tableSlides(
   // HEIGHT-DRIVEN, not row-count-driven: one row of long prose is two rows of
   // labels, and a fixed rows-per-slide either clips the first or wastes the
   // second.
-  const headH = head ? rowHeight(head, columns) : 0
+  const total = columns.reduce((a, c) => a + c.w, 0) || 1
+  const headH = head ? rowHeight(head, columns, total) : 0
   const parts: string[][][] = []
   let part: string[][] = []
   let used = headH
   for (const r of body) {
-    const rh = rowHeight(r, columns)
+    const rh = rowHeight(r, columns, total)
     if (part.length && used + rh > BODY_H) { parts.push(part); part = []; used = headH }
     part.push(r)
     used += rh
@@ -857,7 +857,7 @@ function tableSlides(
   if (parts.length > 1) ctx.note('table-split', title)
   for (const chunk of parts) {
     const rows = [...(head ? [toRow(head)] : []), ...chunk.map(toRow)]
-    const h = headH + chunk.reduce((a, r) => a + rowHeight(r, columns), 0)
+    const h = headH + chunk.reduce((a, r) => a + rowHeight(r, columns, total), 0)
     const c = chrome(title, ink, accent, headFamily)
     c.els.push(tableEl(rows, columns, !!head, c.top, Math.min(h, BODY_H), ink, accent))
     out.push(newSlide(deck, c.els))

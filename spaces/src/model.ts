@@ -1076,7 +1076,12 @@ export function loadsRemotely(src: string, doc: SpacesDoc): boolean {
 export const TABLE_MAX_COLS = 32
 export const TABLE_MAX_ROWS = 400
 
+/** The most blank cells one reading of a table makes up to square it. */
+const TABLE_MAX_BLANKS = 200_000
+
 export interface TableShape {
+  /** as wide as the table, except in one whose blanks would outweigh it many
+   *  times over (evenRows): read a cell with `?? ''`, write it with setCell */
   rows: string[][]
   cols: number[]
   colAlign: string[]
@@ -1084,6 +1089,25 @@ export interface TableShape {
   /** columns and rows, after normalisation */
   w: number
   h: number
+}
+
+/** Fill every row out to `w` cells, in place, unless that is mostly blanks
+ *  nobody wrote: one row of 33,000 cells over 33,000 empty ones is a 200 KB
+ *  file and a billion cells squared, which no tab survives. Those stay as they
+ *  are. */
+export function evenRows(rows: string[][], w: number): string[][] {
+  const blanks = rows.reduce((n, r) => n + w - r.length, 0)
+  if (blanks <= TABLE_MAX_BLANKS) for (const r of rows) while (r.length < w) r.push('')
+  return rows
+}
+/** (a reduce, not a spread: a spread of 200,000 rows overflows the stack) */
+export const widest = (rows: string[][]): number => rows.reduce((n, r) => Math.max(n, r.length), 1)
+
+/** Write one cell, whether or not its row reaches that far yet. */
+export function setCell(t: Pick<TableShape, 'rows'>, r: number, c: number, html: string): void {
+  const row = t.rows[r]
+  while (row.length < c) row.push('')
+  row[c] = html
 }
 
 /**
@@ -1109,9 +1133,8 @@ export function tableOf(b: Block): TableShape {
   const asRow = (r: unknown): string[] =>
     (Array.isArray(r) ? r : []).map((c) => (typeof c === 'string' ? c : ''))
   let rows = raw.map(asRow)
-  // a reduce, not a spread: a spread of 200,000 rows overflows the stack
-  const w = rows.reduce((n, r) => Math.max(n, r.length), 1)
-  rows = rows.map((r) => (r.length === w ? r : [...r, ...Array(w - r.length).fill('')]))
+  const w = widest(rows)
+  evenRows(rows, w)
   if (!rows.length) rows = [Array(w).fill('')]
   const num = (v: unknown): number => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? v : 1)
   const src = Array.isArray(b.cols) ? (b.cols as unknown[]) : []

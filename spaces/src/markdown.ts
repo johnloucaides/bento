@@ -16,7 +16,7 @@
 
 // `.ts` extensions ON PURPOSE: this module is imported directly by
 // `scripts/test-spaces-model.ts`, which node resolves without a bundler.
-import { type Block, type Page, uid, writeTable, linkCard, linkCardHtml } from './model.ts'
+import { type Block, type Page, uid, writeTable, evenRows, widest, linkCard, linkCardHtml } from './model.ts'
 import { esc, externalHref } from './sanitize.ts'
 import { takeDefinitions, mergeNotes, renameRefs } from './footnotes.ts'
 import { parseEmbedLine, linkEmbeds } from './embed.ts'
@@ -741,10 +741,10 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
       i = j - 1
       tables++
       // THE HEADER ROW IS THE COLUMN COUNT, which is GFM's own rule: a body row
-      // with more cells is cut and one with fewer is padded (tableOf pads at
-      // read time, so only the overflow is handled here). A ragged table is
-      // completely ordinary in hand-written markdown. (A pasted one is widened.)
-      const w = (opts.fragment ? raw : [head]).reduce((n, r) => Math.max(n, r.length), 1)
+      // with more cells is cut and one with fewer is padded (evenRows).
+      // A ragged table is completely ordinary in hand-written markdown. (A
+      // pasted one is widened.)
+      const w = widest(opts.fragment ? raw : [head])
       const table = mk('table')
       // An EMPTY header row is how a headerless table is written in GFM — there
       // is no other way to say it — and it is what this app's own exporter
@@ -754,7 +754,7 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
       const headed = head.some((c) => c.trim() !== '')
       const rows = headed ? raw : raw.slice(1)
       writeTable(table, {
-        rows: (rows.length ? rows : [[]]).map((r) => Array.from({ length: w }, (_, k) => inline(r[k] ?? ''))),
+        rows: evenRows((rows.length ? rows : [[]]).map((r) => r.slice(0, w).map((c) => inline(c))), w),
         cols: Array<number>(w).fill(1),
         colAlign: Array.from({ length: w }, (_, k) => align[k] ?? ''),
         header: headed,

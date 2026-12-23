@@ -14,7 +14,9 @@
 //      from the replacement text, and reported table cells it never changed;
 //   4. html made of nested forms held the page for a minute (36 KB of it);
 //   5. taking away a table's last column, with the caret in it, left an empty
-//      cell behind in that row, and so an empty column in the whole table.
+//      cell behind in that row, and so an empty column in the whole table;
+//   6. a table with one very wide row and many short ones was squared: a 200 KB
+//      file, or 20 KB of pasted `colspan`s, was a billion cells and a dead tab.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -183,6 +185,25 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(5, 3), html: 'x' }), 't
   same(errors.splice(0), [], '…with no error on the page')
 })
 
+// 30,000 cells over 30,000 rows of none: 210 KB, and 900 million cells if every
+// row is filled out to the width of the first.
+await scene(onePage({ id: 't', type: 'table', rows: [['wide', ...Array(29998).fill(''), 'far'], ...Array.from({ length: 30000 }, () => [])], html: 'x' }), 'one very wide row over many empty ones', async (page) => {
+  const table = async () => blocksOf(await saved(page))[0].rows
+  const said = await page.locator('.sp-tb-more').innerText()
+  ok(/of 30001\./.test(said) && /of 30000 columns/.test(said), 'one wide row over many empty ones: the file opens and says its true size', said)
+  await page.locator(cell(7, 3)).click()
+  await page.keyboard.type('typed')
+  await leave(page)
+  let rows = await table()
+  same([rows.length, rows[0].length, rows[0][29999], rows[7]?.[3]], [30001, 30000, 'far', 'typed'], '…a cell its row had not stored takes what is typed in it, and the rest is as it was')
+  await page.locator(cell(0, 0)).click()
+  await page.locator('.sp-b-table').hover()
+  await page.locator('.sp-tb-tools button').nth(2).dispatchEvent('mousedown')
+  await page.waitForTimeout(300)
+  rows = await table()
+  same([rows.length, Math.max(...rows.map((r) => r.length)), rows[6]?.[3]], [30000, 30000, 'typed'], '…and with the wide row removed the table keeps its columns')
+})
+
 console.log('paste')
 const THREE = 'Alpha one\nBeta two\nGamma three'
 for (const [name, block, clip, want] of [
@@ -194,6 +215,12 @@ for (const [name, block, clip, want] of [
   ['a web table', { type: 'p', html: '' },
     { 'text/html': '<table><tr><th>A1</th><th>B1</th></tr><tr><td>A2</td><td>B <i>2</i></td></tr></table>', 'text/plain': 'A1\tB1' },
     ['table:[["A1","B1"],["A2","B <em>2</em>"]]']],
+  ['a web table with merged cells', { type: 'p', html: '' },
+    { 'text/html': '<table><tr><td colspan=2>AB</td><td>C</td></tr><tr><td colspan=1000>rule</td></tr><tr><td rowspan=2>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr></table>', 'text/plain': 'x' },
+    ['table:[["AB","","C"],["rule","",""],["a","b","c"],["","d","e"]]']],
+  ['a web list with to-dos', { type: 'p', html: '' },
+    { 'text/html': '<ul><li><label><input type=checkbox checked> done</label></li><li><input type=checkbox> open<ul><li>plain<ul><li><p><input type=checkbox checked>deep</p></li></ul></li></ul></li></ul>', 'text/plain': 'x' },
+    ['todo:done', 'todo:open', 'bullet:plain', 'todo:deep']],
   ['spreadsheet cells as text', { type: 'p', html: '' }, { 'text/plain': 'a\tb\n1\t2 & 3' }, ['table:[["a","b"],["1","2 &amp; 3"]]']],
   ['markdown', { type: 'p', html: '' }, { 'text/plain': '# Title\n\n- one\n- [x] two\n\n| A | B |\n| - | --- |\n| 1 | List<String> |\n' },
     ['h1:Title', 'bullet:one', 'todo:two', 'table:[["A","B"],["1","List&lt;String&gt;"]]']],
@@ -253,6 +280,20 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(2, 2), html: 'x' }), 'p
   await leave(page)
   ok((await saved(page)).pages[0].title === 'PageAlpha one Beta two Gamma three', 'lines in a page title become one line, words apart', (await saved(page)).pages[0].title)
 })
+// A page chooses how many columns and rows its cells span, and copying is all it
+// takes. 20 KB each: half a million columns by 900 rows, and 900 by 1,100.
+for (const [name, span] of [['colspan', 1000], ['rowspan', 65534]]) await scene(onePage({ id: 'a', type: 'p', html: 'start' }), `a paste of many ${name}s`, async (page) => {
+  await page.locator('[data-edit="z"]').click()
+  await page.keyboard.type('unsaved ')
+  await paste(page, { 'text/html': `<table><tr>${`<td ${name}=${span}>x`.repeat(500)}${'<tr><td>y'.repeat(900)}</table>`, 'text/plain': 'x' })
+  const [cells, xs, ys, z] = await page.evaluate(() => {
+    const b = window.bento.doc.pages[0].blocks
+    const all = (b.find((x) => x.type === 'table')?.rows ?? []).flat()
+    return [all.length, all.filter((c) => c === 'x').length, all.filter((c) => c === 'y').length, b.at(-1).html]
+  })
+  ok(cells < 250000, `many cells with ${name}=${span}: the blanks between them are kept few`, cells)
+  same([xs, ys, /unsaved/.test(z)], [500, 900, true], '…every word of it is there, and so is what was typed before')
+})
 // a picture's file beside html: the cells win only when there are cells
 for (const [name, html, want] of [
   ['a mail picture laid out in a table', '<table><tr><td><img src="cid:x"></td><td>&nbsp;</td></tr></table>', ['p:start', 'image:']],
@@ -299,6 +340,7 @@ for (const [name, n, unit, tail] of [
   ['nested forms', 75, '<form><div></form>', ''],
   ['forms round many marks', 25, '<form><div></form>', '<i></i>'],
   ['empty paragraphs between empty marks', 2500, '<i></i><p></p>', ''],
+  ['tags', 2500, '#a ', ''],
 ]) await scene(onePage({ id: 'a', type: 'p', html: '' }), name, async (page) => {
   const time = (n) => page.evaluate(({ unit, tail, n }) => {
     const html = unit.repeat(n) + tail.repeat(n) + 'hi'
@@ -307,7 +349,8 @@ for (const [name, n, unit, tail] of [
   }, { unit, tail, n })
   const [small, big] = [await time(n), await time(n * 8)]
   ok(big < small * 20 + 300, `${name}: eight times the html does not take many times as long`, `${small} ms, then ${big} ms`)
-  ok((await page.locator('[data-edit="a"]').innerText()).trim() === 'hi', '…and its words are shown')
+  const words = (await page.locator('[data-edit="a"]').textContent()).trim()
+  ok(words === (/</.test(unit) ? '' : unit.repeat(n * 8)) + 'hi', '…and its words are shown', words)
 })
 // markup that gets in another way (a script, an older build's file)
 await scene(onePage(

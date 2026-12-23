@@ -25,7 +25,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   printing draws everything, and every edit and export works on the whole table.
   An older version still cuts such a table if you edit it there.
   Removing the last column with the caret in it, or undoing one just added, no
-  longer leaves an empty column behind.
+  longer leaves an empty column behind. A file whose table has one enormous row
+  and thousands of short ones opens, rather than taking the tab down.
 
   *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
   kinds, in one undo step. Before, they ran together into one paragraph when you
@@ -34,7 +35,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   other text only the start of a line counts, and every character is kept. Cells
   copied from a spreadsheet become a table, or fill the table you paste them in.
   Pasting a single line works as it did.
-  Badly made html, in a paste or in a file, no longer holds the page up.
+  Badly made html, in a paste or in a file, no longer holds the page up, nor
+  does a copied table whose merged cells claim a thousand columns each.
 
   *Undo.* The last change can always be undone. In a space whose text and
   embedded apps passed 24 MB, Undo was greyed out for good. An embedded app's
