@@ -42,12 +42,14 @@ export function totalOf(t: TableSheet, colId: string, vec: Vec | undefined): Cel
   // grid it reads blank rather than a guess.
   if (typeof spec !== 'string') return null
   const ns = vec.map(num).filter((n): n is number => n !== null)
+  // Min and max by reduce, never by spread: one argument per ROW overflows the
+  // stack past ~125k of them (condfmt.ts:52), and this runs during boot.
   switch (spec) {
     case 'sum': return ns.reduce((a, b) => a + b, 0)
     case 'count': return ns.length
     case 'avg': return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : null
-    case 'min': return ns.length ? Math.min(...ns) : null
-    case 'max': return ns.length ? Math.max(...ns) : null
+    case 'min': return ns.length ? ns.reduce((a, b) => (b < a ? b : a)) : null
+    case 'max': return ns.length ? ns.reduce((a, b) => (b > a ? b : a)) : null
   }
   return null
 }

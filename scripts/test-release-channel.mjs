@@ -418,9 +418,12 @@ serve({ [MANIFEST_URL]: forkManifest })
 // jlbento's key (kernel/src/channel.ts), and none sets a relay of its own.
 // Read from source so the assertion is about what ships.
 {
-  const apps = ['slides', 'spaces', 'dash', 'draw']
+  const apps = ['slides', 'spaces', 'dash', 'draw', 'type']
   const block = (a) => readFileSync(join(root, a, 'src/main.ts'), 'utf8').match(/configureApp\(\{[\s\S]*?\}\)/)?.[0] ?? ''
-  const missing = apps.filter((a) => !/publicKeyJwk: RELEASE_KEY_JWK/.test(block(a)) || !new RegExp(`manifestUrl: releaseManifestUrl\\('${a}'\\)`).test(block(a)))
+  // spaces names its channel by a constant: the workspace build has its own
+  const spacesChannel = /export const CHANNEL\b[^=]*= WORKSPACE \? 'workspace' : 'spaces'/.test(readFileSync(join(root, 'spaces/src/workspace.ts'), 'utf8'))
+  const channelOf = (a) => (a === 'spaces' && spacesChannel ? 'CHANNEL' : `'${a}'`)
+  const missing = apps.filter((a) => !/publicKeyJwk: RELEASE_KEY_JWK/.test(block(a)) || !block(a).includes(`manifestUrl: releaseManifestUrl(${channelOf(a)})`))
   ok(missing.length === 0, `every app checks jlbento's own channel with jlbento's key${missing.length ? ` — ${missing.join(', ')} does not` : ''}`)
   const relays = apps.filter((a) => /\bsyncHost\b/.test(block(a)))
   ok(relays.length === 0, `no in-repo app sets syncHost${relays.length ? ` — ${relays.join(', ')} does` : ''}`)

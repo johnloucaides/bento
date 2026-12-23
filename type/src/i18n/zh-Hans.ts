@@ -478,4 +478,6 @@ export const zhHans: Catalog = {
   "History kept on the signer’s copy": "历史记录保存在签名者的副本中",
   "The history has changed since you signed — a Snapshot or a trim does this": "签名后历史记录已更改——快照或裁剪历史会导致这种情况",
   "The history you signed is missing from this document": "您签名的历史记录不在此文档中",
+  "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
+  "This is a preview. The file format may still change, so keep important writing elsewhere too.": "这是预览版。文件格式仍可能变化，请将重要文稿同时保存在其他地方。",
 }

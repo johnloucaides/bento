@@ -1,6 +1,6 @@
 # jlbento releases and "Check for updates"
 
-A downloaded jlbento file (bento/slides, dash, spaces, draw, or the jlbento
+A downloaded jlbento file (bento/slides, dash, spaces, draw, type, or the jlbento
 workspace) checks for
 updates on that app's own Render site, not on upstream's bento.page. It
 accepts only releases signed with the jlbento key: ECDSA P-384, signing with
@@ -14,6 +14,7 @@ from the key's curve, so both work.)
 | bento/dash | https://jlbento-dash.onrender.com | `/releases/dash/manifest.json` |
 | bento/spaces | https://jlbento-spaces.onrender.com | `/releases/spaces/manifest.json` |
 | bento/draw | https://jlbento-draw.onrender.com | `/releases/draw/manifest.json` |
+| bento/type (preview, no release yet) | https://jlbento-type.onrender.com | `/releases/type/manifest.json` |
 | jlbento workspace | https://jlbento-workspace.onrender.com | `/releases/workspace/manifest.json` |
 
 The workspace (docs/jlbento-workspace.md) is released on its own:

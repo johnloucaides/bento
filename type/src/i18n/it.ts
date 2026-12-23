@@ -478,4 +478,6 @@ export const it: Catalog = {
   "History kept on the signer’s copy": "La cronologia è conservata nella copia del firmatario",
   "The history has changed since you signed — a Snapshot or a trim does this": "La cronologia è cambiata dopo la tua firma: un’istantanea o una riduzione lo causano",
   "The history you signed is missing from this document": "La cronologia che hai firmato manca da questo documento",
+  "This is jlbento. Updates come from {site}.": "Questo è jlbento. Gli aggiornamenti arrivano da {site}.",
+  "This is a preview. The file format may still change, so keep important writing elsewhere too.": "Questa è un'anteprima. Il formato del file può ancora cambiare: conserva i testi importanti anche altrove.",
 }

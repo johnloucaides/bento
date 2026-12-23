@@ -478,4 +478,6 @@ export const ja: Catalog = {
   "History kept on the signer’s copy": "履歴は署名者のコピーに保持されています",
   "The history has changed since you signed — a Snapshot or a trim does this": "署名後に履歴が変更されています — スナップショットや履歴の整理でこうなります",
   "The history you signed is missing from this document": "署名した履歴がこの文書にありません",
+  "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
+  "This is a preview. The file format may still change, so keep important writing elsewhere too.": "これはプレビュー版です。ファイル形式は今後変わる可能性があるため、大切な文書は別の場所にも保管してください。",
 }

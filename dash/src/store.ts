@@ -51,7 +51,8 @@ const RUN_IDLE_MS = 600
 /**
  * Undo is bounded by BYTES, not entries — spaces' correction to slides'
  * MAX_UNDO = 100, and the right one. What differs is what the bytes measure:
- * here it is the size of the patches themselves, not of document copies.
+ * here it is the size of the patches themselves, not of document copies. The
+ * newest step is kept whatever it weighs — see `push`.
  */
 const UNDO_BYTES = 24 * 1024 * 1024
 
@@ -1251,11 +1252,20 @@ export class Store {
   private push(e: Entry): void {
     this.undoStack.push(e)
     this.redoStack.length = 0
-    // Walk backwards dropping the OLDEST entries once the budget is exceeded —
-    // spaces' splice, unchanged (store.ts:144-152).
+    // Walk backwards dropping the OLDEST entries once the budget is exceeded.
+    //
+    // ONE STEP LARGER THAN THE WHOLE BUDGET IS KEPT AND NOT COUNTED — the most
+    // recent such step. Counting it dropped the step itself: deleting a wide
+    // column of a 100,000-row sheet emptied the history, Undo went grey, and
+    // the automatic save then wrote the file without the column. Not counting
+    // it also means the next keystroke cannot push it out. History is bounded
+    // by the budget plus that one step.
     let bytes = 0
+    let spare = true
     for (let i = this.undoStack.length - 1; i >= 0; i--) {
-      bytes += this.undoStack[i].bytes
+      const b = this.undoStack[i].bytes
+      if (spare && b > UNDO_BYTES) { spare = false; continue }
+      bytes += b
       if (bytes > UNDO_BYTES) { this.undoStack.splice(0, i + 1); break }
     }
   }
