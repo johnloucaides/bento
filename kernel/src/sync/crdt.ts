@@ -609,6 +609,8 @@ export interface SyncStateJSON {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
   /** live nodes whose winning parent is dead/absent (invisible but kept) */
   limbo: Record<string, SlideElement>
+  /** see SyncEngine.untracked */
+  untracked?: boolean
 }
 
 export interface ApplyResult {
@@ -643,6 +645,13 @@ export class SyncEngine {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>> = {}
   /** live nodes whose winning parent is dead/absent — data parked here */
   limbo: Record<string, SlideElement> = {}
+  /**
+   * The document holds changes that no register here knows about: it was saved
+   * without its history. A copy that lacks them cannot get them by merging, and
+   * neither side can tell. Kept in the file, because it stays true after the
+   * next save.
+   */
+  untracked = false
   // Both are keyed by REMOTE strings (node ids, actor ids) and never serialized,
   // so they are null-prototype: `??=` on a key like "constructor" must find
   // nothing, not Object.prototype.constructor. Defence in depth behind the
@@ -787,6 +796,7 @@ export class SyncEngine {
       ...(opts.text === false ? {} : { txt: this.txt }),
       stash: this.stash,
       limbo: this.limbo,
+      ...(this.untracked ? { untracked: true } : {}),
     }
   }
 
@@ -820,6 +830,7 @@ export class SyncEngine {
     s.txt = j.txt ?? {}
     s.stash = j.stash ?? {}
     s.limbo = j.limbo ?? {}
+    s.untracked = j.untracked === true
     return s
   }
 

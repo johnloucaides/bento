@@ -37,7 +37,6 @@ import {
 // every consumer meets them through the session.
 export type { BlobRef, CollabCreds, SyncDoc }
 import { putBlob, getBlob, hasBlob, blobKey, dataUriToBytes, bytesToDataUri, encodedSize, MAX_BLOB, type PutResult } from './blobs.ts'
-import { serverOf } from './server.ts'
 import { mintCollab, cachedMemberPub, cachedMemberIdentity, importSignKey } from './online.ts'
 import { KeyProofs, signProof, roomIdOf, type KeyProof } from './keyproof.ts'
 import { IdProofs, proofHash, idNonce, idProveText, ID_PROOF_REFRESH_MS, type IdKeyProof } from './idproof.ts'
@@ -529,6 +528,8 @@ export class SyncSession {
       // scheme collapsed same-id-on-many-slides, so it is discarded and the
       // file joins as a never-synced adopt (deterministic keys from the doc)
       this.state = new this.host.engine(this.actor)
+      // a copy that cannot write sends nothing, so nothing of it is missed
+      this.state.untracked = this.bornWithCollab && this.mayWrite(doc)
     }
     this.state.adopt(doc)
     this.captureShadow(doc)
@@ -1719,18 +1720,20 @@ export class SyncSession {
     return fork
   }
 
+  private mayWrite(doc: SyncDoc): boolean {
+    return doc.collab?.role !== 'reader' && doc.collab?.role !== 'audience'
+  }
+
   /**
    * Stamp the CRDT state into doc.collab.sync so the SAVED file can rejoin
-   * as a true fork later. Called by the save/serialize paths; only shared
-   * documents carry it (never-shared files stay clean).
+   * as a true fork later. Called by the save/serialize paths.
+   *
+   * Also while sharing is off, with or without a server: the file may be sent
+   * now and go live later, and an edit saved without a state can never be
+   * merged. The copies then stay different and the older text can win.
    */
   stampInto(doc: SyncDoc) {
-    // switched off means the person stopped sharing; with no server nobody has
-    // yet, and copies sent before one is chosen must still merge later. A state
-    // that is already in the file is kept up to date even so: attach() restores
-    // it, and an old one does not know the edits made since, so going live
-    // again would put the others' older text back over them.
-    if (!doc.collab || (doc.collab.on === false && serverOf(doc.collab.room) && !doc.collab.sync)) return
+    if (!doc.collab || (doc.collab.on === false && !doc.collab.sync && !this.mayWrite(doc))) return
     this.flush()
     doc.collab.sync = copy(this.state.toJSON())
   }

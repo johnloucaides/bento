@@ -11,27 +11,31 @@
 // The field starts EMPTY. The address in use is shown beside it, and nothing
 // is offered from storage or from the page's URL: on file:// any other local
 // file could have put it there. The one address offered back is the one this
-// document was moved from, kept in memory until the page closes.
+// document was moved from, kept in memory until the page closes. Storage only
+// learns THAT a document was moved, never where to (`moved`).
 //
 // The strings are written once, here; every app with a Live panel carries them
 // in its catalogues, and each app's i18n sweep names this file.
 
 import { createDialog } from './dialog.ts'
 import { t } from '../i18n.ts'
-import { cancelMove, isThisComputer, parseServer } from '../sync/server.ts'
+import { getNote, putNote } from '../autosave.ts'
+import { cancelMove, isThisComputer, parseServer, withServer } from '../sync/server.ts'
 
 export interface ServerUiHost {
   docId(): string
   /** the address this document holds, '' for none (serverOf) */
   server(): string
+  /** the room address this document holds, server included */
+  room(): string | undefined
   /** this copy can remove people and reset access */
   owner(): boolean
   /** this document has been live, or came out of a file: there may be copies of
    *  it (the session's shareEligible) */
   known(): boolean
-  /** why the same address is not enough for copies made earlier, when it is not:
-   *  said in place of the ordinary advice. Undefined = it is enough. */
-  copies?(): string | undefined
+  /** changes were saved without a history, so copies made earlier cannot get them
+   *  by merging (the session's state.untracked) */
+  untracked(): boolean
   /** audience copies were handed out: they open into the show and have no panel */
   audience?(): boolean
   move(server: string): Promise<'ok' | 'no-answer' | 'cancelled'>
@@ -119,7 +123,9 @@ export function openServerDialog(host: ServerUiHost): void {
   if (was || keyless || host.known()) {
     p(keyless
       ? t('This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.')
-      : host.copies?.() ?? t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
+      : host.untracked()
+        ? t('Some changes in this document were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.')
+        : t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
     // a second window keeps the old address, and its save would write it back
     p(t('If this document is also open in another window, close that window first. Saving there would undo this change.'))
     if (host.owner()) p(t('Someone you removed could join again on a new server. Use “Reset access…” first to keep them out.'))
@@ -143,6 +149,7 @@ export function openServerDialog(host: ServerUiHost): void {
     others.push(button(t('Use no server'), false, () => {
       left.set(docId, was)
       host.drop()
+      void moved(host)
       dlg.close()
       host.changed()
       host.toast(t('Not live — no sync server is set'))
@@ -182,6 +189,7 @@ export function openServerDialog(host: ServerUiHost): void {
     host.changed()
     if (!dlg.isOpen) return // given up, and nothing was changed
     if (got === 'ok') {
+      void moved(host)
       if (was && was !== server) left.set(docId, was)
       dlg.close()
       host.toast(t('Live. Save the file so that it remembers this server.'))
@@ -198,6 +206,53 @@ export function openServerDialog(host: ServerUiHost): void {
 
   dlg.open()
   input.focus()
+}
+
+const digest = async (text: string): Promise<string> =>
+  btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))))
+/** Where `moved` notes a room. Its id is in the digests, and nobody without the
+ *  document knows that id: neither it nor the address can be read back. */
+const noteKey = async (room: string): Promise<string> => `bento-moved-${await digest(withServer(room, ''))}`
+
+/** This document was given another server (or none), and the file may never hear
+ *  of it. Only THAT is noted in this browser, for sayMoveNotSaved. */
+async function moved(host: ServerUiHost): Promise<void> {
+  const room = host.room()
+  try { if (room) await putNote(await noteKey(room), await digest(room)) } catch { /* no digest here: nothing is said later */ }
+}
+
+/**
+ * After crash recovery: the restored changes may have been made after this
+ * document was moved to another server, and before it was saved. The FILE's
+ * address stands, and the other one is not known here (`moved` keeps none). So
+ * this says what was lost and leaves the choice to the person: nothing is
+ * dialled, and the dialog's field stays empty.
+ */
+export async function sayMoveNotSaved(host: ServerUiHost): Promise<void> {
+  const room = host.room()
+  if (host.fixed || !room) return
+  try {
+    const then = await getNote(await noteKey(room))
+    if (!then || then === await digest(room)) return
+  } catch { return }
+  void moved(host) // said once
+  const now = host.server()
+  const body = el('div', 'bks-dlg')
+  body.append(
+    el('p', '', t('The sync server of this document was changed on this computer, but the change was not saved in the file.') + ' ' +
+      (now ? t('This document still uses {server}.', { server: now }) : t('This document still has no server.'))),
+    el('p', '', t('If others changed theirs too, enter the same address again to join them.')))
+  const button = (text: string, primary: boolean, run: () => void) => {
+    const b = el('button', host.buttons[primary ? 1 : 0], text)
+    b.type = 'button'
+    b.addEventListener('click', () => { dlg.close(); run() })
+    return b
+  }
+  const dlg = createDialog({
+    title: t('Sync server'), content: body, dismissOnBackdrop: false,
+    actions: [button(t('Close'), false, () => {}), button(now ? t('Change…') : t('Set server…'), true, () => openServerDialog(host))],
+  })
+  dlg.open()
 }
 
 /** Before saving a live copy to send: an address that means "this computer"

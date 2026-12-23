@@ -4,7 +4,7 @@
 //
 // THE ADDRESS LIVES IN ONE PLACE: `doc.collab.room`, which has always been
 // `<server>/d/<room id>`. There is no second field, no list of known servers
-// and nothing in localStorage. A page opened from disk shares its storage with
+// and no address in localStorage. A page opened from disk shares its storage with
 // every other local file, so an address remembered there could be planted by
 // any of them; an address comes from the document or from a person's keyboard.
 //

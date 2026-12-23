@@ -809,3 +809,11 @@ export async function pruneOld(): Promise<void> {
     } catch { /* best effort */ }
   }
 }
+
+/** One short line kept beside the recovery snapshots, and pruned with them. It is
+ *  read on the same terms: any local file can read or write it. Used by
+ *  ui/server.ts, which keeps digests only. */
+export const putNote = (id: string, text: string): Promise<unknown> =>
+  tx(RECOVERY, 'readwrite', (s) => s.put({ docId: id, at: Date.now(), title: '', json: text } satisfies Snapshot))
+export const getNote = async (id: string): Promise<string | null> =>
+  (await tx<Snapshot>(RECOVERY, 'readonly', (s) => s.get(id)))?.json ?? null

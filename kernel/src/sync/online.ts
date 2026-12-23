@@ -1397,5 +1397,6 @@ export async function rotateKeys(session: SyncSession, store: Store) {
     // the old block (kernel/src/docfields.ts COLLAB_ROTATE_KEEP). Not a commit —
     // a key reset is connection state, not an undoable edit (#605).
     store.doc.collab = carryThroughRotation(fresh, store.doc.collab)
+    session.state.untracked = false // copies made before this are cut off anyway
   })
 }
