@@ -61,7 +61,9 @@ The version that came out of watching somebody use 0.2.0.
   write their results, and corrected cells write the correction.
 - **A paste larger than the sheet adds the rows it needs,** in the same undo
   step. Rows a filter prevents it from adding, and columns that do not fit, are
-  counted in a message. Before, they were dropped without a word.
+  counted in a message. Before, they were dropped without a word. A paste of
+  100,000 rows or more takes seconds; it used to freeze the tab, and could
+  paste nothing.
 - **Excel files keep text such as `_x000D_`.** It used to come back as a line
   break after an export and an import.
 - **A placed table with a min or max total opens with any number of rows.**
