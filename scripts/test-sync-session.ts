@@ -730,6 +730,99 @@ H('blob offload: one PUT per asset while edits keep flushing; failures back off;
   }
 }
 
+// A `blobs` reference says the bytes were uploaded once. A room that expired, a
+// relay whose data was deleted, or another relay has the reference (it is in the
+// document) and no picture; the copies that hold the bytes saw the reference and
+// never sent them again, so everyone else had an empty element for good.
+H('pictures the relay lost are put back by a copy that has them, and fetched by one that has not');
+{
+  const { blobKey, bytesToDataUri, encodeBlob } = await import('../kernel/src/sync/blobs.ts');
+  const rawKey = new Uint8Array(32).fill(11);
+  const pic = (n: number) => { const b = new Uint8Array(90 * 1024).map((_, i) => (i * n) & 0xff); return { b, uri: bytesToDataUri(b, 'image/png') }; };
+  // Every session here shares one picture cache, as two tabs would, so a copy that
+  // has to FETCH gets pictures no other session has touched.
+  const set = async (...n: number[]) => { const p = n.map(pic); return { p, keys: await Promise.all(p.map((x) => blobKey(rawKey, x.b))) }; };
+  const { p: pics, keys } = await set(3, 5, 7);
+  const relay = { stored: new Map<string, Uint8Array>(), heads: 0, puts: 0, gets: 0, deny: false };
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL, init: RequestInit = {}) => {
+    const key = new URL(String(input)).pathname.split('/').pop()!;
+    if (init.method === 'HEAD') { relay.heads++; return new Response(null, { status: relay.deny ? 403 : relay.stored.has(key) ? 200 : 404 }); }
+    if (init.method === 'PUT') { relay.puts++; relay.stored.set(key, new Uint8Array(init.body as Uint8Array)); return new Response('{}'); }
+    relay.gets++;
+    const b = relay.stored.get(key);
+    return b ? new Response(b as unknown as BodyInit) : new Response(null, { status: 404 });
+  }) as typeof fetch;
+  type Doc = { assets?: Record<string, string>; blobs?: Record<string, unknown>; collab?: unknown };
+  /** a copy saved with all three references, holding the bytes of `has` */
+  const open = (has: number[], { role, of = { p: pics, keys } }: { role?: string; of?: { p: typeof pics; keys: string[] } } = {}) => {
+    const doc = newDoc();
+    doc.docId = `restore-${Math.random().toString(36).slice(2, 10)}`;
+    const d = doc as unknown as Doc;
+    d.blobs = Object.fromEntries(of.keys.map((key, i) => [`p${i}`, { key, mime: 'image/png', size: of.p[i].b.length }]));
+    d.assets = Object.fromEntries(has.map((i) => [`p${i}`, of.p[i].uri]));
+    if (role) d.collab = { room: 'ws://relay.test/d/r', key: 'k', on: false, role };
+    const store = new Store(doc);
+    const sess = new SyncSession(store);
+    sess.addTransport(() => ({ kind: 'fake', send() {}, close() {}, writeReady: () => Promise.resolve(),
+      blobCreds: () => ({ base: 'http://relay.test', room: 'r', tok: 'tok_0123456789', rawKey }) } as never));
+    return { store, sess, d: () => store.doc as unknown as Doc };
+  };
+  const count = () => { const c = [relay.heads, relay.puts]; relay.heads = relay.puts = relay.gets = 0; return c.join(' HEAD ') + ' PUT'; };
+
+  const a = open([0, 1, 2]);
+  const content = () => { const { collab: _c, ...rest } = a.d(); return JSON.stringify(rest); };
+  const before = content();
+  a.sess.onRelayReady(new Set());
+  await settle(300);
+  ok(keys.every((k) => relay.stored.has(k)), `a new room gets all three pictures (${count()})`);
+  ok(content() === before, 'and the document is not changed by it');
+
+  const theirs = await set(13, 17);
+  for (const [i, k] of theirs.keys.entries()) relay.stored.set(k, await encodeBlob(rawKey, theirs.p[i].b));
+  const b = open([], { of: theirs });
+  b.sess.onRelayReady(new Set());
+  await settle(300);
+  ok(relay.gets === 2 && theirs.p.every((p, i) => b.d().assets?.[`p${i}`] === p.uri), `a copy with the references and no bytes fetches them when it joins (${relay.gets} GET)`);
+  count();
+
+  a.sess.onRelayReady(new Set());
+  await settle(200);
+  ok(relay.heads === 1 && relay.puts === 0, `a reconnect to a room that has them asks once (${count()})`);
+  relay.stored.clear();
+  a.sess.onRelayReady(new Set());
+  await settle(300);
+  ok(keys.every((k) => relay.stored.has(k)), `a reconnect to a room that lost them sends them all (${count()})`);
+
+  // a different picture stands under the name: the reference's own is not ours to give
+  relay.stored.clear();
+  const c = open([0]);
+  c.d().assets!.p0 = pics[1].uri;
+  c.sess.onRelayReady(new Set());
+  await settle(200);
+  ok(relay.puts === 0, `bytes that are not the ones a reference names are not sent (${count()})`);
+  const r = open([0, 1, 2], { role: 'reader' });
+  r.sess.onRelayReady(new Set());
+  await settle(200);
+  ok(relay.heads === 0 && relay.puts === 0, `a read-only copy sends nothing (${count()})`);
+
+  // a refusal (a ticket from before the room was made anew) is tried again, and so is
+  // a picture nobody had put back yet: by the heartbeat, with no edit from anyone
+  const late = await set(19, 23);
+  const has = open([0, 1], { of: late }), lacks = open([], { of: late });
+  relay.deny = true;
+  has.sess.onRelayReady(new Set());
+  lacks.sess.onRelayReady(new Set());
+  await settle(200);
+  ok(relay.puts === 0 && relay.gets === 2 && !lacks.d().assets?.p0, `positive control: refused, so not sent, and the other copy asked and has nothing (${count()})`);
+  relay.deny = false;
+  const got = () => late.p.every((p, i) => lacks.d().assets?.[`p${i}`] === p.uri);
+  for (let i = 0; i < 300 && !got(); i++) await settle(200);
+  ok(got(), 'both try again by themselves, and the pictures arrive');
+  for (const s of [a, b, c, r, has, lacks]) s.sess.stop?.();
+  globalThis.fetch = prev;
+}
+
 // The shared doc-fields lists (kernel/src/docfields.ts) that every app imports:
 // identity kept live on restore, and the capability/secret projections — proven
 // here so the one module the apps depend on has the behaviour pinned centrally.
