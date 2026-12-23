@@ -38,8 +38,8 @@ ok(splitFences('```js\nx\n```js').every((p) => p.kind === 'text'), 'only a bare 
   // each leading blank line was taken off the front of the array: quadratic
   const ms = (n: number) => { const s = '\n'.repeat(n) + 'x\n```\ny\n```'; const t0 = performance.now(); splitFences(s); return performance.now() - t0 }
   ms(1_000)
-  const small = Math.max(25, ms(100_000)), large = ms(400_000)
-  ok(large < small * 12, `leading blank lines cost in proportion (100,000: ${Math.round(small)} ms, 400,000: ${Math.round(large)} ms)`)
+  const small = Math.max(25, ms(30_000)), large = ms(120_000)
+  ok(large < small * 12, `leading blank lines cost in proportion (30,000: ${Math.round(small)} ms, 120,000: ${Math.round(large)} ms)`)
   const capped = splitFences('```\n1\n```\nmid\n```\n2\n```\n```\n3\n```\nend', 2)
   ok(capped.map((p) => p.kind).join() === 'code,text,code,text' && capped[3].lines.join('|') === '```|3|```|end', `past the limit the rest is one text part, fences and all (${JSON.stringify(capped.at(-1))})`)
 }

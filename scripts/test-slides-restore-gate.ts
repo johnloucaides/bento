@@ -281,7 +281,7 @@ console.log('\nno size costs the author content\n')
   const d = { ...clone(live), meta: Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['m' + i, [[1]]])) }
   d.slides[0].elements = Array.from({ length: 30_000 }, () => ({ type: 'none' })) as never
   const g = gateRestored(JSON.stringify(d), live)
-  ok(!!g && g.dropped.length <= 10_002 && g.lost.length <= 10_002 && g.lost.at(-1)?.field === '…', `60,000 refused parts are listed up to a bound, and the list says it goes on (${g?.lost.length})`)
+  ok(!!g && g.dropped.length <= 10_002 && g.lost?.length <= 10_002 && g.lost.at(-1)?.field === '…', `60,000 refused parts are listed up to a bound, and the list says it goes on (${g?.lost?.length})`)
   {
   }
 }
