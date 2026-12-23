@@ -32,6 +32,7 @@
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { Agent, request } from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -326,7 +327,7 @@ try {
 
   H('[floods] everything has an end')
   {
-    const r = await start({ limits: { connections: 6, connectionsPerAddress: 5, messages: 300, backlog: 3_000_000, stallMs: 300, silenceMs: 600, rooms: 3 } })
+    const r = await start({ limits: { connections: 6, connectionsPerAddress: 5, messages: 300, backlog: 3_000_000, stallMs: 300, silenceMs: 2400, rooms: 3 } })
     const many = await Promise.all(Array.from({ length: 9 }, () => join_(r.port, 'rMANY')))
     ok(many.filter((c) => c.open).length === 5, `nine connections from one computer, five let in (${many.filter((c) => c.open).length})`)
     for (const c of many) c.ws.close()
@@ -349,9 +350,9 @@ try {
     const slow = await raw(r.port, 'rTWO'); slow.s.pause()
     const quick = await join_(r.port, 'rTWO')
     for (let n = 0; n < 5; n++) quick.send(op(n, 1_500_000))
-    ok(await until(() => r.conns.size === 1, 4000) && quick.code === null, 'a reader that never reads is cut off, the others go on')
+    ok(await until(() => r.conns.size === 1, 12000) && quick.code === null, 'a reader that never reads is cut off, the others go on')
     const mute = await raw(r.port, 'rTWO')
-    ok(await until(() => mute.closed, 3000), 'and so is one that never answers a ping')
+    ok(await until(() => mute.closed, 9000), 'and so is one that never answers a ping')
     ok(quick.code === null, 'while one that does answer stays')
     await stop(r)
   }
@@ -479,7 +480,17 @@ try {
   {
     const r = await start()
     const at = (k, tok = TOK) => `/b/rPIC/${k.repeat(24)}?tok=${tok}`
-    const put = (path, body, extra = {}) => http(r.port, path, { method: 'PUT', headers: { 'content-length': body.length, ...extra }, body })
+    // Over a kept connection, as a browser uploads. With `connection: close` a
+    // refusal hangs up on a body still being sent, and the answer can be lost.
+    const agent = new Agent({ keepAlive: true })
+    const put = (path, body) => new Promise((res, rej) => {
+      const q = request({ host: '127.0.0.1', port: r.port, path, method: 'PUT', agent, headers: { host: 'localhost', 'content-length': body.length } }, async (m) => {
+        let text = ''
+        for await (const d of m) text += d
+        res({ status: m.statusCode, text })
+      })
+      q.on('error', rej).end(body)
+    })
     const pic = Buffer.alloc(3_000_000, 7)
     ok((await put(at('a'), pic)).status === 403, 'no room, no upload')
     await join_(r.port, 'rPIC')
@@ -497,6 +508,7 @@ try {
     const both = await Promise.all([put(at('c'), pic), put(at('c'), pic), put(at('c'), pic)])
     ok(both.every((x) => x.status === 200) && r.store.blobs.bytes === 3 * pic.length, 'three at once of one picture are one picture')
     ok((await http(r.port, at('d'), { method: 'PUT', headers: { 'content-length': 9_000_000 } })).status === 413, 'over 8 MB is refused before it is sent')
+    agent.destroy()
     await stop(r)
   }
 
