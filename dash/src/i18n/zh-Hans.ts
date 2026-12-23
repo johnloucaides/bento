@@ -977,4 +977,10 @@ export const zhHans: Catalog = {
   "This column": "此列",
   "Time": "时间",
   "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "此工作簿太大，无法一次性实时共享。你的更改已保存在你的副本中，但现在加入的协作者可能收不到完整的工作簿。",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "该更改过大，无法实时共享（上限约 1 MB）。它已保存在你的副本中，但协作者不会看到它，也不会看到你在本次会话中之后的更改。请重新打开工作簿以继续共享。",
+  "That change was not made: a collaborator has just deleted the row or column.": "该更改未生效：协作者刚刚删除了此行或此列。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此实时会话空间已满，你的最新更改尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "实时会话无法保存你的最新更改，因此尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
+  "Too many changes at once — live sync is catching up.": "更改过多 — 实时同步正在追赶。",
 }

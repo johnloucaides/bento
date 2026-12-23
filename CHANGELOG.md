@@ -19,7 +19,8 @@ pre-1.0.
 - **A document that was open while its live session was made anew keeps up.** When
   the session had expired, or the sync server's data was deleted, a copy that lost its
   connection for a moment could miss what others wrote meanwhile, without a sign of
-  it, until it was opened again. It now notices and fetches everything.
+  it, until it was opened again. It now notices, fetches everything, and puts back
+  what the new session lacks and only this copy still has.
 - **Changes made offline reach the server when you open the saved copy.** If nobody
   had edited since the deck was last opened, or the server had no space just then,
   they reached only the people who had it open at that moment, and someone who

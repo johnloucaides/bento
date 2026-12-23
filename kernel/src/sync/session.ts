@@ -461,8 +461,8 @@ export class SyncSession {
   private forkPending = false
 
   /**
-   * The relay may still lack what this copy brought along (doc values and
-   * registers, no ops: see onRelayReady), so each connection stores
+   * The relay may still lack what this copy has only as doc values and
+   * registers, with no ops (see onRelayReady), so each connection stores
    * them there (online.ts storeFork) until that is acknowledged. A server that is
    * full refuses, and nothing else would ever send them. A number, 0 for nothing
    * owed: an ack settles only what was owed when the state was taken.
@@ -470,10 +470,16 @@ export class SyncSession {
   private forkOwed = 0
   private forkCount = 0
 
-  /** For the state as it is now: what to call when it is stored. */
-  snapshotCovers(): () => void {
+  /** The state did not fit in a frame: it would not the next time either. */
+  private forkTooLarge = false
+
+  /** For the state as it is now: what to call when it is stored, or is too large to be. */
+  snapshotCovers(): (tooLarge?: boolean) => void {
     const owed = this.forkOwed
-    return () => { if (this.forkOwed === owed) this.forkOwed = 0 }
+    return (tooLarge = false) => {
+      if (tooLarge) this.forkTooLarge = true
+      if (this.forkOwed === owed) this.forkOwed = 0
+    }
   }
 
   /**
@@ -536,6 +542,7 @@ export class SyncSession {
       this.state = new this.host.engine(this.actor)
       this.forkOwed = 0
     }
+    this.forkTooLarge = false
     this.state.adopt(doc)
     this.captureShadow(doc)
     this.assetInfo.clear()
@@ -1764,14 +1771,23 @@ export class SyncSession {
   }
 
   /**
-   * Relay replay finished. The room has the (actor,seq) pairs in `seen`. What it
-   * lacks of our log is sent for persistence, which covers ops minted before the
-   * transport connected. Returns whether the room may also lack what this copy
-   * brought along (forkOwed).
+   * Relay replay finished. The room has the (actor,seq) pairs in `seen`, and all of
+   * an actor's up to `upTo`. What it lacks of our log is sent for persistence, which
+   * covers ops minted before the transport connected. Returns whether it also lacks
+   * what is NOT in our log: what a saved copy brought along (forkOwed), or edits this
+   * copy only has as part of a state, from a snapshot or a file, and that a room made
+   * anew, or restored from an older backup, has lost. Then the whole state is stored.
    */
-  onRelayReady(seen: Set<string>): boolean {
-    const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
+  onRelayReady(seen: Set<string>, upTo: Record<string, number> = {}): boolean {
+    const lacks = (a: string, s: number) => s > (upTo[a] ?? 0) && !seen.has(`${a}:${s}`)
+    const missing = this.log.filter((o) => lacks(o.a, o.s))
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
+    if (!this.forkOwed && !this.forkTooLarge) {
+      const sent = new Set(missing.map((o) => `${o.a}:${o.s}`))
+      const gone = (a: string, s: number) => lacks(a, s) && !sent.has(`${a}:${s}`)
+      const some = ([a, n]: [string, number]) => { for (let s = (upTo[a] ?? 0) + 1; s <= n; s++) if (gone(a, s)) return true; return false }
+      if (Object.entries(this.state.vv).some(some) || this.state.waiting().some((o) => gone(o.a, o.s))) this.forkOwed = ++this.forkCount
+    }
     this.forkPending = false
     this.restoreDue = this.restoreProbe = true
     this.restoreHold.clear()

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 The Bento authors
 // No acknowledged edit is ever lost, whatever people and their connections do.
 //
-//   node scripts/test-sync-acked.ts            SEEDS=12 rooms of each kind
+//   node scripts/test-sync-acked.ts            SEEDS=6 rooms of each kind
 //   SEED=7 node scripts/test-sync-acked.ts     one seed again
 //
 // A relay deletes every edit up to the number a snapshot is stored under. So a
@@ -14,7 +14,8 @@
 // The REAL clients (slides on the kernel transport, dash on its own; store,
 // session and transport) and the REAL relay (server/sync-worker), in one process,
 // with a connection between them that is slow, is cut at any point in either
-// direction, and a relay that refuses edits and snapshots for a while. Decryption
+// direction, and a relay that refuses edits and snapshots for a while, and in every
+// other room also frames of more than a few edits as too large. Decryption
 // takes a random time. People open old copies and saved ones, edit, save, open
 // again, and leave. Each edit has a place of its own, so whether it is there is
 // never a matter of who wrote last. In signed rooms (`w`) and older ones (`r`).
@@ -22,6 +23,9 @@
 //   at every snapshot   it holds each edit stored up to its number
 //   at the end          a fresh copy of the first file shows every edit that was
 //                       acknowledged, and those are all that the people still there made
+//   [made anew]         the same, where the relay also loses its data, all of it or back
+//                       to an earlier copy: a fresh copy of the first file shows every
+//                       edit that anyone still there has, whoever made it
 //
 // The seed fixes what people do and every delay. The machine's own timing is not
 // fixed, so a seed that failed may need a few runs to fail again.
@@ -63,6 +67,8 @@ class Relay {
   links = new Set<Link>();
   /** the relay's own refusal for a frame it could not store */
   full = 0;
+  /** a frame of more edits than this is refused as too large */
+  most = Infinity;
   key!: CryptoKey;
   /** `actor:seq` → the first number it was stored under */
   stored = new Map<string, number>();
@@ -82,6 +88,10 @@ class Relay {
     if (text === 'ping') return;
     const f = JSON.parse(text);
     if ((f.p === 1 || f.snap === 1) && this.rnd() < this.full) return server.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: f.d.length, k: f.k }));
+    if (f.p === 1 && this.most < Infinity) {
+      const frame = await this.open(f);
+      if (frame.t === 'ops' && frame.ops.length > this.most) return server.send(JSON.stringify({ ctl: 'refused', code: 'too-large', max: 1, got: text.length, k: f.k }));
+    }
     const before = this.state.store.get('snap');
     const seq = this.state.store.get('seq') ?? 0;
     await this.room.onMessage(server, text);
@@ -100,6 +110,17 @@ class Relay {
       for (const e of this.edits) if (e.ops.length && !e.ops.some((o) => wait.has(o)) && e.ops.every((o) => (this.stored.get(o) ?? Infinity) <= snap.q) && this.read(doc, e.slot) !== e.v) this.bad.push(`edit ${e.v}, stored as ${this.stored.get(e.ops[0])}, is not in the snapshot for ${snap.q}`);
     }
   }
+}
+/** The relay loses its data and has what `copy` of it holds: nothing, or an older state. */
+async function anew(relay: Relay, copy?: { store: [string, unknown][]; stored: [string, number][] }) {
+  await relay.run(async () => {
+    relay.state = mkState();
+    for (const [k, v] of copy?.store ?? []) relay.state.store.set(k, v);
+    relay.room = new Room(relay.state as Any, {} as Any);
+    relay.stored = new Map(copy?.stored);
+    relay.kept.clear();
+  });
+  for (const l of [...relay.links]) l.cut();
 }
 type Edit = { slot: number; v: string; ops: string[] };
 
@@ -191,10 +212,12 @@ function leave(app: string, p: Person) { if (!p.session.forkOwed) for (const e o
 const saved = (p: Person) => { const d = JSON.parse(JSON.stringify(p.store.doc)); p.session.stampInto(d); return d; };
 
 // --- one room's story ---------------------------------------------------------------
-async function story(app: string, kind: 'w' | 'r', seed: number) {
+async function story(app: string, kind: 'w' | 'r', seed: number, loses: boolean) {
   const A = APPS[app], rnd = mulberry(seed), pick = <T>(a: T[]): T => a[Math.floor(rnd() * a.length)];
   const relay = net = new Relay(mulberry(seed ^ 0x5bd1e995), A.read);
   const delay = mulberry(seed ^ 0x1b873593);
+  if (seed % 2) relay.most = 3;
+  let backup: Parameters<typeof anew>[1];
   slow = () => delay() < 0.4 ? 0 : delay() * 12;
   const mint = await import('../kernel/src/sync/online.ts');
   let collab: Any = await mint.mintCollab();
@@ -223,18 +246,26 @@ async function story(app: string, kind: 'w' | 'r', seed: number) {
     else if (r < 0.80) { const f = saved(p); leave(app, p); here[here.indexOf(p)] = await join(app, f); }
     else if (r < 0.88 && here.length > 1) { leave(app, p); here.splice(here.indexOf(p), 1); } // without saving
     else if (r < 0.94) { relay.full = relay.full ? 0 : 0.5; if (!relay.full) for (const q of here) cut(q); } // space again: the server hangs up
+    if (loses && rnd() < 0.05) backup = await relay.run(async () => ({ store: [...relay.state.store].map(([k, v]) => [k, structuredClone(v)] as [string, unknown]), stored: [...relay.stored] }));
+    if (loses && rnd() < 0.05) {
+      await anew(relay, rnd() < 0.5 ? backup : undefined);
+      for (const q of here) q.tr.backoff = 3 + rnd() * 30;
+      if (rnd() < 0.5) here.push(await join(app, copy())); // with an old copy, and there first
+    }
     if (rnd() < 0.6) await sleep(rnd() * 25);
   }
   relay.full = 0;
   for (const p of here) cut(p);
-  // all that these people have to say is stored
-  const said = (p: Person) => !p.session.forkOwed && p.edits.every((e) => e.ops.every((o) => relay.stored.has(o)));
+  await sleep(2); // they know that they are cut off
+  // all that these people have to say is stored, and what they have from others
+  const said = (p: Person) => !p.session.forkOwed && p.session.log.every((o: Any) => relay.stored.has(`${o.a}:${o.s}`)) && p.edits.every((e) => e.ops.every((o) => relay.stored.has(o)));
   const told = await until(() => here.every((p) => p.tr.status === 'open' && !p.tr.inReplay && said(p)));
   // An edit whose author had an earlier one refused, and left, waits for that one.
   const whole = (e: Edit) => e.ops.length > 0 && e.ops.every((o) => { const [a, s] = o.split(':'); for (let n = 1; n <= +s; n++) if (!relay.stored.has(`${a}:${n}`)) return false; return true; });
+  const held = new Set(here.flatMap((p) => relay.edits.filter((e) => A.read(p.store.doc, e.slot) === e.v)));
   for (const p of here) leave(app, p);
   await relay.queue;
-  const acked = relay.edits.filter((e) => whole(e) || relay.kept.has(e));
+  const acked = relay.edits.filter((e) => loses ? held.has(e) : whole(e) || relay.kept.has(e));
   const fresh = await join(app, copy());
   const missing = () => acked.filter((e) => A.read(fresh.store.doc, e.slot) !== e.v);
   await until(() => !missing().length, 1500);
@@ -244,18 +275,19 @@ async function story(app: string, kind: 'w' | 'r', seed: number) {
   return { told, lost, bad: relay.bad, snaps: relay.snaps, acked: acked.length, edits: relay.edits.length };
 }
 
-const from = process.env.SEED ? +process.env.SEED : 1, seeds = process.env.SEED ? 1 : +(process.env.SEEDS ?? 12);
-for (const app of ['slides', 'dash']) for (const kind of ['w', 'r'] as const) {
+const from = process.env.SEED ? +process.env.SEED : 1, seeds = +(process.env.SEEDS ?? (process.env.SEED ? 1 : 6));
+for (const app of ['slides', 'dash']) for (const [kind, loses] of [['w', false], ['r', false], ['w', true], ['r', true]] as const) {
+  const name = `${app}, ${kind} rooms${loses ? ' made anew' : ''}`;
   const sum = { snaps: 0, acked: 0, edits: 0 }, wrong: string[] = [];
   for (let seed = from; seed < from + seeds; seed++) {
-    const r = await story(app, kind, seed);
+    const r = await story(app, kind, seed, loses);
     sum.snaps += r.snaps; sum.acked += r.acked; sum.edits += r.edits;
     if (r.bad.length) wrong.push(`seed ${seed}: ${r.bad.length} left out of a snapshot, first: ${r.bad[0]}`);
     if (!r.told) wrong.push(`seed ${seed}: someone who stayed still has an edit the relay lacks`);
     if (r.lost.length) wrong.push(`seed ${seed}: a fresh copy lacks ${r.lost.slice(0, 6).join(', ')}${r.lost.length > 6 ? `, … (${r.lost.length})` : ''}`);
   }
-  ok(!wrong.length, `${app}, ${kind} rooms:\n      ${wrong.slice(0, 8).join('\n      ')}`);
-  console.log(`  ${wrong.length ? 'FAIL' : 'ok  '}  ${app}, ${kind} rooms: ${sum.edits} edits, ${sum.acked} acknowledged, ${sum.snaps} snapshots, over ${seeds} seeds`);
-  ok(sum.acked > seeds * 10 && sum.snaps > seeds * 2, `${app}, ${kind} rooms: too little happened to mean anything`);
+  ok(!wrong.length, `${name}:\n      ${wrong.slice(0, 8).join('\n      ')}`);
+  console.log(`  ${wrong.length ? 'FAIL' : 'ok  '}  ${name}: ${sum.edits} edits, ${sum.acked} ${loses ? 'still held' : 'acknowledged'}, ${sum.snaps} snapshots, over ${seeds} seeds`);
+  ok(sum.acked > seeds * 10 && sum.snaps > seeds * 2, `${name}: too little happened to mean anything`);
 }
 finish('sync-acked');

@@ -248,7 +248,10 @@ export type OnlineStatus = 'connecting' | 'open' | 'closed'
 /** A frame written to (or parked for) the relay. `ops` is set for persisted op
  *  batches — the only frames the relay acks, and the only ones whose refusal
  *  has to reach the session (an unsendable op must leave the resend log). */
-type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean; /** its iv */ i?: string; /** storeFork's: to be called when it is stored */ stored?: () => void }
+type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean; /** its iv */ i?: string; /** storeFork's: to be called when it is stored, or never can be */ stored?: (tooLarge?: boolean) => void }
+
+/** The largest frame a relay takes (server/sync-worker MAX_FRAME). */
+const RELAY_FRAME = 1_900_000
 
 let frameSeq = 0
 /** Short opaque per-frame id. Emitted FIRST in the envelope so the relay can
@@ -338,9 +341,11 @@ export class OnlineTransport implements Transport {
    * the room's snapshot (or 0); reconnects of THIS session resume from here.
    */
   private bookmark = new Bookmark()
-  /** The edits (`actor:seq`) that this room is known to have: it sent or acknowledged
-   *  them. Only the rest of the session's log has to be sent on a reconnect. */
+  /** What this room is known to hold, because it sent or acknowledged it: edits
+   *  (`actor:seq`), and of each actor all up to a number. A reconnect sends only
+   *  the rest (session.onRelayReady). */
   private roomHas = new Set<string>()
+  private roomVV: Record<string, number> = {}
   /** Frames are handled strictly one after another. Decryption is asynchronous, and
    *  a `ready` or an ack must not overtake the edits that came before it. */
   private inbox: Promise<void> = Promise.resolve()
@@ -354,11 +359,11 @@ export class OnlineTransport implements Transport {
       onSnap: (doc: SyncDoc, state: SyncStateJSON) => void
       getSnapshot: () => { doc: SyncDoc; state: SyncStateJSON }
       onOpen: () => void
-      /** replay done: the room holds these (actor,seq) pairs;
-       *  return true if this copy brought along what the room may lack (storeFork) */
-      onReady: (seen: Set<string>, seq: number) => boolean
-      /** what to call once the state as it is now is stored (storeFork) */
-      onSnapshot?: () => () => void
+      /** replay done: the room holds these (actor,seq) pairs, and each actor's up to
+       *  `upTo`; return true if it lacks something the log cannot give it (storeFork) */
+      onReady: (seen: Set<string>, seq: number, upTo: Record<string, number>) => boolean
+      /** what to call once the state as it is now is stored, or is too large to be (storeFork) */
+      onSnapshot?: () => (tooLarge?: boolean) => void
       /** the relay refused a frame; `ops` are the ones it will never accept
        *  (null when the refusal couldn't be pinned to a frame we sent). `opts.snapshot`
        *  = the refused frame was a whole-deck snapshot (no op of ours matched it). */
@@ -668,7 +673,7 @@ export class OnlineTransport implements Transport {
       // What a saved copy brought. The next connection sends it again, except when it
       // is too large, which it would be each time. A snapshot can still make a full
       // room smaller.
-      if (env.code === 'too-large') culprit.stored()
+      if (env.code === 'too-large') culprit.stored(true)
       else void this.uploadSnapshot()
     }
     console.warn(`[bento-sync] relay refused a frame (${env.code})`, env)
@@ -910,7 +915,6 @@ export class OnlineTransport implements Transport {
           this.ws?.close()
           return
         }
-        if (env.q === 0) this.forgetRoom() // new and empty
         if (env.ctl === 'ready') this.inReplay = false
         if (acked?.stored) void this.uploadSnapshot() // instead of the whole state twice
         else this.maybeSnapshot(env.q)
@@ -938,7 +942,7 @@ export class OnlineTransport implements Transport {
           this.resolveWriteReady()
           this.settleProof()
         }
-        const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0)
+        const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0, this.roomVV)
         // fresh rooms and just-merged forks get a snapshot immediately so
         // late joiners converge without needing the full op log
         if (owesFork) void this.storeFork()
@@ -988,12 +992,10 @@ export class OnlineTransport implements Transport {
       if (s && s.doc && s.state) {
         if (s.state.v > SYNC_V) return // see below
         this.hooks.onSnap(s.doc, s.state)
-        // It stands in for the edits before it. One it lacks is not in the room.
-        const vv = (s.state.v === SYNC_V && s.state.vv) || {}
-        for (const o of this.roomHas) {
-          const at = o.lastIndexOf(':')
-          if (Number(o.slice(at + 1)) > (vv[o.slice(0, at)] ?? 0)) this.roomHas.delete(o)
-        }
+        // It stands in for all edits before it, and those after it follow. So the
+        // room holds nothing else, whatever it held when we last saw it.
+        this.forgetRoom()
+        this.roomHolds(s.state)
       }
       have()
       return
@@ -1011,10 +1013,18 @@ export class OnlineTransport implements Transport {
       for (const op of frame.ops) if (isOp(op)) this.roomHas.add(`${op.a}:${op.s}`)
     }
     this.onFrame(frame) // may throw, and then the frame is not counted
+    if (typeof env.q === 'number' && frame.t === 'snap') this.roomHolds(frame.state)
     have()
   }
 
-  private forgetRoom() { this.roomHas = new Set() }
+  private forgetRoom() { this.roomHas = new Set(); this.roomVV = {} }
+
+  /** The room has a whole state: a snapshot, or what a copy stored (storeFork). */
+  private roomHolds(s: SyncStateJSON) {
+    if (s?.v !== SYNC_V) return
+    for (const [a, n] of Object.entries(s.vv ?? {})) if (n > (this.roomVV[a] ?? 0)) this.roomVV[a] = n
+    for (const o of Array.isArray(s.wait) ? s.wait : []) this.roomHas.add(`${o?.a}:${o?.s}`)
+  }
 
   private inReplay = true
 
@@ -1075,16 +1085,18 @@ export class OnlineTransport implements Transport {
   private snapInFlight = false
 
   /**
-   * Store what a saved copy brings along. It is values and registers, not edits, so
-   * the session's log does not have it. It goes into the room's log like an edit
-   * does, as one frame that holds the whole state: so it has a number and an ack,
-   * whoever is here gets it, and no snapshot that lacks it can take its place.
+   * Store what this copy holds and the room lacks, when it is not in the session's
+   * log as edits: what a saved copy brings along, and what a room that was made anew
+   * has lost. It goes into the room's log like an edit does, as one frame that holds
+   * the whole state: so it has a number and an ack, whoever is here gets it, and no
+   * snapshot that lacks it can take its place.
    */
   private async storeFork() {
     const ws = this.ws
+    const covered = this.hooks.onSnapshot?.() ?? (() => {})
+    if (this.signedRoom && !this.signKey) { covered(); return } // it cannot write, so it owes nothing
     const snap = this.hooks.getSnapshot()
-    const stored = this.hooks.onSnapshot?.() ?? (() => {})
-    if (this.signedRoom && !this.signKey) { stored(); return } // it cannot write, so it owes nothing
+    const stored = (tooLarge = false) => { if (!tooLarge) this.roomHolds(snap.state); covered(tooLarge) }
     const enc = await this.encrypt(JSON.stringify({ t: 'snap', a: 'fork', pv: SYNC_V, ...snap }))
     if (!enc) return
     const id = nextFrameId()
@@ -1092,6 +1104,11 @@ export class OnlineTransport implements Transport {
     if (this.signKey) env.g = await signFrame(this.signKey, enc.i, enc.d)
     if (this.ws !== ws) return // still owed: the next connection sends it
     const out: Outbound = { id, text: JSON.stringify(env), ops: [], bytes: enc.i.length + enc.d.length, tries: 0, i: enc.i, stored }
+    if (out.text.length > RELAY_FRAME) { // not sent at all: the relay may hang up over it, each time
+      stored(true)
+      this.hooks.onRefused?.('too-large', null, { snapshot: true })
+      return
+    }
     this.fork = out
     this.pump()
   }
@@ -1352,7 +1369,7 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
       onSnap: (doc, state) => session.applySnapshot(doc, state),
       getSnapshot: () => session.snapshot(),
       onOpen: () => session.hello(),
-      onReady: (seen) => session.onRelayReady(seen),
+      onReady: (seen, _q, upTo) => session.onRelayReady(seen, upTo),
       onSnapshot: () => session.snapshotCovers(),
       onRefused: (code, ops, opts) => {
         // show-full is a broadcast refusal: it means "checkpoint now", handled

@@ -24,7 +24,8 @@
 //              message in tiny pieces takes no more than it is counted for
 //   [disk]     past the limit edits and pictures are refused by name, what is
 //              there stays, and a snapshot makes space again; small edits are no
-//              exception; who was refused is called back when there is space
+//              exception; who was refused is called back when there is space;
+//              one computer on the network cannot use it up for the others
 //   [stored]   an ack means stored: kill -9 straight after it, and the edit is
 //              there; a full disk is never acknowledged, and recovers
 //   [expiry]   30 idle days end a room and its pictures; time the server was
@@ -68,8 +69,8 @@ const stop = async (r) => { opened.delete(r); await r.stop() }
 
 const TOK = 'tok0123456789abcd'
 /** Node's own WebSocket client, an implementation we did not write. */
-async function join_(port, room, { tok = TOK, query = '', headers, wait = true } = {}) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/d/${room}?tok=${tok}${query}`, headers ? { headers } : undefined)
+async function join_(port, room, { tok = TOK, query = '', headers, wait = true, host = '127.0.0.1' } = {}) {
+  const ws = new WebSocket(`ws://${host}:${port}/d/${room}?tok=${tok}${query}`, headers ? { headers } : undefined)
   const c = { ws, got: [], code: null, open: false }
   ws.onmessage = (e) => c.got.push(e.data === 'pong' ? { pong: 1 } : JSON.parse(e.data))
   ws.onopen = () => { c.open = true }
@@ -121,7 +122,7 @@ async function raw(port, room = 'rRAW', { headers = '', tok = TOK, from } = {}) 
 
 const http = (port, path, init) => new Promise((res, rej) => {
   // not fetch: it tidies the path and refuses to send some headers
-  const s = net.connect(port, '127.0.0.1')
+  const s = net.connect(port, init?.host ?? '127.0.0.1')
   let b = Buffer.alloc(0)
   s.on('data', (d) => { b = Buffer.concat([b, d]) })
   s.on('error', rej)
@@ -526,6 +527,24 @@ try {
       ok(c.code === null, 'and its sender stays connected while there is no space')
       r.store.limit = Infinity
       ok(await until(() => c.code === 1013, 3000), 'and is called back when there is: a snapshot may be all that carries what they wrote')
+      await stop(r)
+    }
+    if (lan) {
+      // one computer on the network, with rooms of its own, and the person who runs the server
+      const r = await start({ lan: true, limits: { disk: 20_000_000, storedPerAddress: 2_000_000, silenceMs: 1200 } })
+      const mine = await join_(r.port, 'rMINE')
+      const theirs = await Promise.all(Array.from({ length: 4 }, (_, n) => join_(r.port, `rTHEIRS${n}`, { host: lan })))
+      for (const c of theirs) for (let n = 0; n < 3; n++) c.send(op(n, 400_000))
+      const said = (ctl) => theirs.reduce((sum, c) => sum + c.got.filter((f) => f.ctl === ctl).length, 0)
+      await until(() => said('ack') + said('refused') === 12)
+      ok(said('ack') === 4 && said('refused') === 8, `one computer adds 5 MB in four documents, and may add 2 MB a day: ${said('ack')} edits of 400 KB are stored, ${said('refused')} refused`)
+      const pic = (host, room) => http(r.port, `/b/${room}/${'z'.repeat(24)}?tok=${TOK}`, { host, method: 'PUT', headers: { 'content-length': 600_000 }, body: Buffer.alloc(600_000) })
+      ok((await pic(lan, 'rTHEIRS0')).status === 503 && r.store.blobs.bytes === 0, 'its pictures count too')
+      for (let n = 0; n < 6; n++) mine.send(op(n, 400_000))
+      await until(() => mine.got.filter((f) => f.ctl === 'ack').length === 6)
+      ok(mine.got.filter((f) => f.ctl === 'ack').length === 6 && (await pic('127.0.0.1', 'rMINE')).status === 200, 'the person at the server still stores edits and pictures, and more than that')
+      await sleep(800)
+      ok(theirs.every((c) => c.code === null), 'and nobody is sent away over and over')
       await stop(r)
     }
     const full = await start({ limits: { disk: 1000 } })

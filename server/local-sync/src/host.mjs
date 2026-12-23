@@ -73,6 +73,9 @@ export const LIMITS = {
   rooms: 20_000,
   /** Edits and pictures stop being stored here as well (store.mjs, `put`). */
   disk: 20 * 1024 * MB,
+  /** Edits and pictures one address may add in 24 hours, so that one computer cannot
+   *  use up `disk` in minutes. This computer itself has no such limit. */
+  storedPerAddress: 2 * 1024 * MB,
   /** A room whose 30 days ran out while the server was off gets this long for
    *  someone to come back to it. */
   overdueMs: 60 * 60_000,
@@ -148,11 +151,12 @@ class LiveRoom {
     this.object = new Room(state, relay.env)
   }
 
-  /** Run one event on the relay's Room, then store, then speak, then answer. */
-  run(fn, refused) {
+  /** Run one event on the relay's Room, then store, then speak, then answer.
+   *  `share`: how much its sender may still add (LocalRelay.shareOf). */
+  run(fn, refused, share) {
     this.busy++
     const work = this.queue.then(async () => {
-      this.storage.begin()
+      this.storage.begin(share)
       let result
       let error = null
       try { result = await fn(this.object) } catch (e) { error = e }
@@ -226,6 +230,7 @@ export class LocalRelay {
     this.log = o.log ?? (() => {})
     this.store = new Store(o.dir)
     this.store.limit = this.limits.disk
+    this.store.blobs.shareOf = (req) => this.shareOf(plainIp(req.socket?.remoteAddress))
     this.rooms = new Map()
     this.alarms = new Map(this.store.alarms())
     this.conns = new Map() // WsConn → address
@@ -405,6 +410,13 @@ export class LocalRelay {
     return r.n += more
   }
 
+  /** What `ip` may still add to the disk. Null: this computer, as much as fits. */
+  shareOf(ip) {
+    if (loopback(ip)) return null
+    const day = 24 * 3600_000
+    return { fits: (n) => this.count('stored', ip, 0, day) + n <= this.limits.storedPerAddress, took: (n) => { this.count('stored', ip, n, day) } }
+  }
+
   tooFast(req) {
     const ip = plainIp(req.socket.remoteAddress)
     if (!pathOf(req).startsWith('/b/')) return this.count('request', ip) > this.limits.requestsPerAddress
@@ -490,6 +502,7 @@ export class LocalRelay {
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`)
     if (head.length) socket.unshift(head)
 
+    const share = this.shareOf(ip)
     let waiting = 0
     let waitingBytes = 0
     let since = Date.now()
@@ -508,7 +521,7 @@ export class LocalRelay {
           waitingBytes += size
           conn.queue(size)
           if (waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
-          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }).catch((e) => {
+          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }, share).catch((e) => {
             // what the relay says itself when an edit cannot be stored
             if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
           }).then(() => {
@@ -537,7 +550,7 @@ export class LocalRelay {
     for (const [ip, r] of this.recent) if (now > r.until) this.recent.delete(ip)
     // An edit or a snapshot was refused for want of space, and now there is space for it. A
     // document sends what is missing here when it connects, and only then.
-    for (const c of this.conns.keys()) if (c.wants && this.store.fits(c.wants)) { c.wants = 0; c.close(1013, 'there is space again') }
+    for (const [c, ip] of this.conns) if (c.wants && this.store.fits(c.wants, this.shareOf(ip))) { c.wants = 0; c.close(1013, 'there is space again') }
   }
 
   // --- what people are told -------------------------------------------------------

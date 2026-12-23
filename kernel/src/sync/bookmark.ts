@@ -51,8 +51,7 @@ export class Bookmark {
   /** The replay is over and the room stands at `q`. False: it is a new room and
    *  part of it was skipped, so connect again. */
   ready(q: number): boolean {
-    if (q === 0) { this.q = 0; this.iv = null; this.otherRoom = false } // new and empty: nothing was skipped
-    else if (q < this.q) this.otherRoom = true
+    if (q < this.q) this.otherRoom = true
     return !this.otherRoom
   }
 }

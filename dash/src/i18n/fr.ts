@@ -977,4 +977,10 @@ export const fr: Catalog = {
   "This column": "Cette colonne",
   "Time": "Heure",
   "This is jlbento. Updates come from {site}.": "Ceci est jlbento. Les mises à jour viennent de {site}.",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "Ce classeur est trop volumineux pour être partagé en direct d’un seul tenant. Vos modifications sont enregistrées dans votre copie, mais un collaborateur qui rejoint maintenant peut ne pas le recevoir en entier.",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "Cette modification est trop volumineuse pour le partage en direct (environ 1 Mo max). Elle est enregistrée dans votre copie, mais les collaborateurs ne la verront pas, ni vos modifications suivantes pendant cette session. Rouvrez le classeur pour continuer à partager.",
+  "That change was not made: a collaborator has just deleted the row or column.": "Cette modification n’a pas été faite : un collaborateur vient de supprimer la ligne ou la colonne.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Cette session en direct est pleine : votre dernière modification n’a pas encore atteint les collaborateurs. Elle est conservée dans votre copie et sera renvoyée lorsque la session se reconnectera.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "La session en direct n’a pas pu enregistrer votre dernière modification : elle n’a pas encore atteint les collaborateurs. Elle est conservée dans votre copie et sera renvoyée lorsque la session se reconnectera.",
+  "Too many changes at once — live sync is catching up.": "Trop de modifications à la fois — la synchronisation en direct rattrape son retard.",
 }

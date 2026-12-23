@@ -990,4 +990,10 @@ export const pt: Catalog = {
   "This column": "Esta coluna",
   "Time": "Hora",
   "This is jlbento. Updates come from {site}.": "Este é o jlbento. As atualizações vêm de {site}.",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "Esta pasta de trabalho é grande demais para ser compartilhada ao vivo de uma só vez. Suas alterações estão salvas na sua cópia, mas quem entrar agora pode não recebê-la inteira.",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "Essa alteração é grande demais para compartilhar ao vivo (máx. cerca de 1 MB). Ela fica salva na sua cópia, mas os colaboradores não a verão, nem suas alterações seguintes nesta sessão. Reabra a pasta de trabalho para continuar compartilhando.",
+  "That change was not made: a collaborator has just deleted the row or column.": "Essa alteração não foi feita: um colaborador acabou de excluir a linha ou a coluna.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Esta sessão ao vivo está cheia, então sua última alteração ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "A sessão ao vivo não conseguiu armazenar sua última alteração, então ela ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
+  "Too many changes at once — live sync is catching up.": "Alterações demais de uma vez — a sincronização ao vivo está se atualizando.",
 }

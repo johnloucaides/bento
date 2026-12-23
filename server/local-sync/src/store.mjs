@@ -85,7 +85,7 @@ export class Store {
     this.limit = Infinity
     this.unsaved = 0 // bytes accepted and not yet in the file
     this.measure()
-    this.blobs = new Pictures(join(dir, 'pictures'), (n) => this.fits(n))
+    this.blobs = new Pictures(join(dir, 'pictures'), (n, share) => this.fits(n, share))
   }
 
   /** What the rooms take up. Pages SQLite has free do not count: it fills those
@@ -95,8 +95,8 @@ export class Store {
     this.roomBytes = (n('page_count') - n('freelist_count')) * n('page_size')
   }
 
-  /** Is there space for `n` more bytes under the limit? */
-  fits(n) { return this.roomBytes + this.unsaved + this.blobs.bytes + this.blobs.coming + n <= this.limit }
+  /** Is there space for `n` more bytes under the limit, and in the sender's share of it? */
+  fits(n, share = null) { return (!share || share.fits(n)) && this.roomBytes + this.unsaved + this.blobs.bytes + this.blobs.coming + n <= this.limit }
 
   room(name) { return new RoomStorage(this, name) }
   has(name) { return this.q.room.get(name) !== undefined }
@@ -182,7 +182,7 @@ class RoomStorage {
 
   // --- around one message (host.mjs) ------------------------------------------
 
-  begin() { this.current = layer(); this.startedAt = this.failures; this.full = false; this.refused = 0 }
+  begin(share = null) { this.current = layer(); this.share = share; this.startedAt = this.failures; this.full = false; this.refused = 0 }
 
   /** Keep what this message wrote. False: a disk write failed under it, or it threw. */
   end(keep = true) {
@@ -219,7 +219,7 @@ class RoomStorage {
   }
 
   /**
-   * Past the disk limit nothing people send is stored, however small. The relay expects that a
+   * Past the disk limit, or the sender's share of it, nothing people send is stored, however small. The relay expects that a
    * put of an edit or a snapshot can fail and tells the sender by name
    * ('storage-failed'), after which the document keeps the edit and sends it
    * again when it reconnects. It expects no such thing of its other puts, so
@@ -230,12 +230,13 @@ class RoomStorage {
    */
   async put(key, value) {
     const text = JSON.stringify(value)
-    if ((text.length > SMALL || CONTENT.test(key)) && !this.store.fits(text.length) && !(key === 'snap' && await this.frees(value, text.length))) {
+    if ((text.length > SMALL || CONTENT.test(key)) && !this.store.fits(text.length, this.share) && !(key === 'snap' && await this.frees(value, text.length))) {
       // the size, for host.mjs to call the sender back when there is space for it
       if (key === 'snap' || key.startsWith('op:')) this.refused = text.length
       else this.full = true
       throw Object.assign(new Error('this server is full'), { code: 'FULL' })
     }
+    if (CONTENT.test(key)) this.share?.took(text.length)
     this.current.map.set(key, text)
   }
 
@@ -280,10 +281,11 @@ class RoomStorage {
  * addresses that differ only in case stay two files on macOS and Windows.
  */
 export class Pictures {
-  /** `fits(n)`: may `n` more bytes be stored? */
+  /** `fits(n, share)`: may `n` more bytes be stored? */
   constructor(dir, fits = () => true) {
     this.dir = dir
     this.fits = fits
+    this.shareOf = () => null // of a request (host.mjs)
     this.bytes = 0
     this.coming = 0 // announced by uploads that are under way
     this.turn = Promise.resolve()
@@ -319,7 +321,9 @@ export class Pictures {
    *  relay has checked its content-length, and Node holds the sender to it. */
   async put(key, body) {
     const size = Number(body.headers?.['content-length']) || 0
-    if (!this.fits(size)) throw new Error('picture storage is full')
+    const share = this.shareOf(body)
+    if (!this.fits(size, share)) throw new Error('picture storage is full')
+    share?.took(size)
     this.coming += size
     try { await this.store(key, body) } finally { this.coming -= size }
   }

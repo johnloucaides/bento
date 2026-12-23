@@ -33,7 +33,15 @@ milestones.
 - **A workbook that was open while its live session was made anew keeps up.**
   After the session expired, or the sync server's data was deleted, a copy that
   lost its connection for a moment could miss what others wrote meanwhile until
-  it was opened again. It now notices and fetches everything.
+  it was opened again. It now notices, fetches everything, and puts back what the
+  new session lacks and only this copy still has.
+- **Many changes at once reach everyone.** Changes made while the connection was
+  away, more than about 2 MB of them together, could be lost for everyone else when
+  it came back, and so could the last of about 200 quick changes, such as holding
+  undo. They now go out in parts, each one confirmed before the next.
+- **You are told when live sharing could not send something:** a change or a workbook
+  that is too large, a full session, or an edit to a row someone else just deleted.
+  Before, dash said nothing.
 - **Changes from others no longer go missing after a reconnect that was cut short.**
   When a connection broke in the middle of catching up, everything one person had
   written after that point could stay hidden in your copy until it was opened again

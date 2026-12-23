@@ -18720,8 +18720,17 @@ and its mutant rig.
   the bookkeeping to guess whether it was stored (an empty edit frame first, then an edit sent after it) is gone.
 - **A reconnect sends only edits the room is not known to hold.** The relay replays only the end of its log, and all
   else in the session's log was sent again each time, so a nearly full room filled itself. What it sent or
-  acknowledged on earlier connections counts too, until the room is made anew. In dash, the same catch-up is not
+  acknowledged on earlier connections counts too, until the room is made anew. If the room lacks an edit this copy
+  holds and the log does not have (it came in a snapshot or a file), the whole state is stored, as for a saved copy.
+  That is a comparison of what both hold, not a guess at what happened, so it covers a room that expired, was wiped or
+  was restored from an older backup. A state over the relay's frame limit cannot be stored; the person is told. In dash, the same catch-up is not
   repeated within 10 s (the kernel had this): two copies answered each other without end over an edit missing for good.
+- **Dash sends edits as the kernel does:** one frame at a time, the next after the ack, and what is waiting shares
+  it, up to a size. One frame for a whole backlog was refused as too large, and all its edits were dropped with it;
+  one frame per edit ran into the relay's 200 frames in 10 s, which it drops without an answer.
+- **Disk space has a share per computer** (2 GB in 24 hours, none for loopback), because limits on requests
+  alone let one computer fill the disk in minutes. Refused like a full disk. Rejected: a reserve for rooms known
+  before, since whoever wants to fill the disk can make rooms first.
 - **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
   at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
   allowance: a deck with 250 of them used up the one for opening documents.

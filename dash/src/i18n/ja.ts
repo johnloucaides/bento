@@ -977,4 +977,10 @@ export const ja: Catalog = {
   "This column": "この列",
   "Time": "時刻",
   "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "このブックは大きすぎて一度にライブ共有できません。変更はあなたのコピーに保存されていますが、いま参加した人はブック全体を受け取れない可能性があります。",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "この変更はライブ共有には大きすぎます（上限は約 1 MB）。自分のコピーには保存されますが、共同編集者にはこの変更も、このセッションでの以降の変更も表示されません。共有を続けるには、ブックを開き直してください。",
+  "That change was not made: a collaborator has just deleted the row or column.": "この変更は行われませんでした。共同編集者が行または列を削除したところです。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "Too many changes at once — live sync is catching up.": "変更が多すぎます — ライブ同期が追いついています。",
 }

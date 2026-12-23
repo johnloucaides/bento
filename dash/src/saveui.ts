@@ -99,7 +99,7 @@ export function toast(message: string): void {
   el.textContent = message
   document.body.appendChild(el)
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => el.remove(), 3600)
+  toastTimer = window.setTimeout(() => el.remove(), Math.max(3600, message.length * 50)) // long enough to read
 }
 
 /**

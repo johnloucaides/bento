@@ -154,8 +154,8 @@ export const ENTRIES = [
   { rig: 'test-tray-releases.mjs', tier: 'full', why: '20 to 29 s in the quick check on the runner (5 s alone)' },
   // measured in #1007's quick check on the runner (2026-11-28)
   { rig: 'test-identity.ts', tier: 'full', why: '7.3 s in a kernel change\'s quick check on the runner (4 s alone): the identity agent contract over every host shape' },
-  { rig: 'test-sync-acked.ts', tier: 'full', why: 'about 50 s: 48 seeded rooms of real clients on slow, cut connections against the real relay; test-local-sync-clients.ts replays the sequences that once lost edits' },
-  { rig: 'test-local-sync-clients.ts', tier: 'full', why: 'about 90 s: real clients reconnect at their own pace after the server is killed or emptied, several times; test-local-sync.mjs holds the server itself in the quick check' },
+  { rig: 'test-sync-acked.ts', tier: 'full', why: 'about 50 s: 48 seeded rooms of real clients on slow, cut connections against the real relay, half of which lose their data; test-local-sync-clients.ts replays the sequences that once lost edits' },
+  { rig: 'test-local-sync-clients.ts', tier: 'full', why: 'about 2 min: real clients reconnect at their own pace after the server is killed or emptied, several times; test-local-sync.mjs holds the server itself in the quick check' },
   { rig: 'test-sync-vouch.ts', tier: 'full', alone: true, why: '36 s (the full-room re-send rows wait for silence, the edit-pacing rows add 5 s and the notice, hello and held-frame rows 7 s more; it was 5 s before them), and its row "a q-stamped op batch is applied" failed once under parallel load (7 of 7 alone): full, and alone in the release check' },
   // A released-surface invariant the quick check could not keep (2026-11-28): its hidden-tab
   // timing row ("the splash is gone within 50 ms of the mount") measured 5 to 12 ms in every

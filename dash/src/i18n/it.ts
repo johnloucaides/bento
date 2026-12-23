@@ -977,4 +977,10 @@ export const it: Catalog = {
   "This column": "Questa colonna",
   "Time": "Ora",
   "This is jlbento. Updates come from {site}.": "Questo è jlbento. Gli aggiornamenti arrivano da {site}.",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "Questa cartella di lavoro è troppo grande per essere condivisa dal vivo in un solo pezzo. Le tue modifiche sono salvate nella tua copia, ma chi si unisce ora potrebbe non riceverla tutta.",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "Questa modifica è troppo grande per la condivisione dal vivo (circa 1 MB max). È salvata nella tua copia, ma i collaboratori non la vedranno, né vedranno le tue modifiche successive in questa sessione. Riapri la cartella di lavoro per continuare a condividere.",
+  "That change was not made: a collaborator has just deleted the row or column.": "Questa modifica non è stata fatta: un collaboratore ha appena eliminato la riga o la colonna.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Questa sessione dal vivo è piena, quindi la tua ultima modifica non ha ancora raggiunto i collaboratori. Resta nella tua copia e verrà inviata di nuovo quando la sessione si riconnette.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "La sessione dal vivo non è riuscita a salvare la tua ultima modifica, quindi non ha ancora raggiunto i collaboratori. Resta nella tua copia e verrà inviata di nuovo quando la sessione si riconnette.",
+  "Too many changes at once — live sync is catching up.": "Troppe modifiche insieme — la sincronizzazione dal vivo sta recuperando.",
 }

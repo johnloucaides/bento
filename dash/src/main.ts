@@ -39,6 +39,7 @@ import { mountPanels, KIT, type Panels } from './panels.ts'
 import { installStory, closeStoryEditor } from './story.ts'
 import { Dashboard } from './dashboard.ts'
 import { SyncSession } from './sync/session.ts'
+import { syncNoticeText } from './syncnotice.ts'
 import { ShareUi } from './shareui.ts'
 import { readingCopy, inviteCopy, readerCopy, type ShareKind } from './share.ts'
 import { installTopbar, shutMenus } from './topbar.ts'
@@ -1695,6 +1696,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   const sync = new SyncSession(store)
   setRidBlock(ridBase(ridBlockFor(sync.actor)))
   ;(window as unknown as Record<string, unknown>).__sync = sync
+  sync.onNotice((n) => toast(syncNoticeText(n)))
 
   store.on('doc', markDirty)
   // sharing switched on/off or keys rotated: no data edit, but the file is behind

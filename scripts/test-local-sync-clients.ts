@@ -30,6 +30,11 @@
 //                      saved copy, while the others' edits are only on the server:
 //                      what they then store there never replaces those edits. And
 //                      coming back does not store the same edits again
+//   [away]             edits made while away that are too much for one frame, and more
+//                      quick edits than the server takes in 10 s, all arrive
+//   [anew]             the server's data was deleted, and someone with an older copy is
+//                      there first: a document that is still open puts back what only
+//                      it has
 //   [show]             a broadcast: the audience sees the slides and the
 //                      presenter's moves, never the notes, before and after a
 //                      restart, and it ends when the presenter ends it
@@ -468,6 +473,77 @@ try {
     }
     await relay.stop()
   }
+
+  console.log('\n[away]')
+  await Promise.all(Object.entries(APPS).map(async ([app, how]) => {
+    const relay = await new LocalRelay({ dir: join(tmp, `away-${app}`), port: 0 }).start()
+    const link = await wifi(relay.port)
+    const maker = await peer(app)
+    const base = clone(how.base)
+    if (app === 'slides') base.slides[0].elements.push(...Array.from({ length: 38 }, (_, i) => ({ id: `e${i + 3}`, type: 'text', x: 0, y: 0, w: 6, h: 1, html: '-' })))
+    const old = { ...base, docId: `${base.docId}-away`, collab: await maker.mint() }
+    await maker.end()
+    const at = (n: number | string) => ({ ...clone(old), collab: { ...old.collab, room: old.collab.room.replace(/^wss?:\/\/[^/]+/, `ws://localhost:${n}`) } })
+    const a = await peer(app, at(link.at.split(':').pop()!)), b = await peer(app, at(relay.port))
+    await isOpen(a); await isOpen(b)
+    const want: string[] = Array(40).fill('')
+    const put = async (slot: number, v: string) => { want[slot - 1] = v; await how.edit(a, slot, v) }
+    const wrong = async (p: Peer) => { const d = await p.doc(); return want.filter((v, i) => v && how.read(d, i + 1) !== v).length }
+    await put(8, 'earlier'); await until(async () => !(await wrong(b)))
+    link.off()
+    await until(async () => (await a.status()) !== 'open')
+    // slides sends text a character at a time, five times its size
+    for (let i = 1; i <= 7; i++) await put(i, pad(app === 'slides' ? 60_000 : 300_000))
+    link.on()
+    await isOpen(a)
+    await put(9, 'typed when it was back')
+    ok(!!(await until(async () => !(await wrong(b)), 25000)), `${app}: seven edits made while away, over 2 MB together, and the one after them reach the other person`)
+    ok(!(await a.notices()).length, `${app}: and none was refused`)
+
+    for (let i = 0; i < 230; i++) { await put(10 + (i % 30), `quick ${i}`); await sleep(10) }
+    ok(!!(await until(async () => !(await wrong(b)), 8000)), `${app}: 230 edits within a few seconds, and then none: the other person has the last of each (${await wrong(b)} wrong)`)
+    await a.end(); await b.end()
+    const later = await peer(app, at(relay.port))
+    ok(!!(await until(async () => !(await wrong(later)), 5000)), `${app}: and so has someone who comes later`)
+    await later.end(); link.end(); await relay.stop()
+  }))
+
+  console.log('\n[anew]')
+  await Promise.all(Object.entries(APPS).flatMap(([app, how]) => ['w', 'r'].map(async (kind) => {
+    let relay = await new LocalRelay({ dir: join(tmp, `anew-${app}-${kind}`), port: 0 }).start()
+    const link = await wifi(relay.port)
+    const maker = await peer(app)
+    let collab = await maker.mint()
+    if (kind === 'r') collab = { room: collab.room.replace('/d/w', '/d/r'), key: collab.key, on: true }
+    await maker.end()
+    const base = clone(how.base)
+    if (app === 'slides') base.slides[0].elements.push(...[3, 4].map((n) => ({ id: `e${n}`, type: 'text', x: 0, y: 0, w: 6, h: 1, html: '-' })))
+    const old = { ...base, docId: `${base.docId}-anew-${kind}`, collab: { ...collab, room: collab.room.replace(/^wss?:\/\/[^/]+/, `ws://localhost:${relay.port}`) } }
+    const shows = async (p: Peer, want: string[]) => { const d = await p.doc(); return want.every((v, i) => how.read(d, i + 1) === v) }
+    // two edits, folded into the room's snapshot by a copy that was saved and opened again
+    let p = await peer(app, clone(old))
+    await isOpen(p); await how.edit(p, 1, 'X1'); await how.edit(p, 2, 'X2'); await sleep(500)
+    const file = await p.saved(); await p.end()
+    p = await peer(app, clone(file)); await isOpen(p); await sleep(700); await p.end()
+
+    const a = await peer(app, toHere(clone(old), link.at)) // has them from the snapshot only
+    ok(!!(await until(() => shows(a, ['X1', 'X2']))), `${app}, /d/${kind}: two edits from before are in an open document`)
+    link.off()
+    const { port } = relay
+    await relay.stop()
+    relay = await new LocalRelay({ dir: join(tmp, `anew-${app}-${kind}-2`), port }).start()
+    const b = await peer(app, clone(old))
+    await isOpen(b); await how.edit(b, 3, 'B3'); await sleep(400)
+    link.on()
+    await until(() => shows(a, ['X1', 'X2', 'B3']), 30000)
+    await how.edit(a, 4, 'A4')
+    const all = ['X1', 'X2', 'B3', 'A4']
+    ok(!!(await until(() => shows(b, all), 8000)), `${app}, /d/${kind}: the data was deleted, an older copy was there first: it gets them from the open one`)
+    await sleep(300); await a.end(); await b.end()
+    const later = await peer(app, clone(old))
+    ok(!!(await until(() => shows(later, all), 5000)), `${app}, /d/${kind}: and so does who comes after both have left`)
+    await later.end(); link.end(); await relay.stop()
+  })))
 
   console.log('\n[show]')
   {

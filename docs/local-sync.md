@@ -101,7 +101,10 @@ change servers** above). The same goes for text.
 After deleting the folder, save and reload every document that was open meanwhile, on
 every computer. One saved by bento/slides 1.3.3, bento/dash 0.3.1 or older does not
 notice that the server started afresh, and could miss what others change until it is
-reloaded. Newer ones notice by themselves.
+reloaded. Newer ones notice by themselves when they reconnect: they fetch what is there,
+and put back what they have and the server lacks. A document over about 1 MB, large
+pictures not counted, is too big to be put back in one piece; the app then says so, and
+you give the others a saved copy.
 
 A document that nobody opens for 30 days is forgotten by the server, as on the
 public one, and its pictures with it. Opening a copy brings back what that copy
@@ -116,7 +119,11 @@ holds.
 - With `--lan`, anyone on the network can connect and take up space, but cannot
   open a document they have no copy of. There are limits on connections, speed,
   memory and disk use, most of them for each computer, so that one cannot quickly
-  lock out the others. One computer can add 300 new documents an hour. The server
+  lock out the others. One computer can add 300 new documents an hour, and 2 GB of
+  edits and pictures in 24 hours; past that its edits are refused, and nobody else's.
+  The computer the server runs on has no such share when its documents use the
+  `localhost` address. The limit slows someone down who means harm, and does not stop
+  them: many computers, or one that keeps at it for days, can still fill the disk. The server
   remembers 20,000 in all; past that it takes no new ones, the ones it knows go on
   working, and its page says so. At 20 GB the server stores no more edits or pictures, large or small,
   and its page says that too; documents keep their changes and send them again when there

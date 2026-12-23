@@ -977,4 +977,10 @@ export const de: Catalog = {
   "This column": "Diese Spalte",
   "Time": "Uhrzeit",
   "This is jlbento. Updates come from {site}.": "Das ist jlbento. Updates kommen von {site}.",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "Diese Arbeitsmappe ist zu groß, um sie am Stück live zu teilen. Ihre Änderungen sind in Ihrer Kopie gespeichert, aber wer jetzt beitritt, erhält womöglich nicht die ganze Arbeitsmappe.",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "Diese Änderung ist zu groß für die Live-Freigabe (max. etwa 1 MB). Sie ist in Ihrer Kopie gespeichert, aber Mitarbeitende sehen weder sie noch Ihre späteren Änderungen in dieser Sitzung. Öffnen Sie die Arbeitsmappe erneut, um weiter zu teilen.",
+  "That change was not made: a collaborator has just deleted the row or column.": "Diese Änderung wurde nicht übernommen: Jemand hat die Zeile oder Spalte gerade gelöscht.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Diese Live-Sitzung ist voll, daher hat Ihre letzte Änderung die Mitarbeitenden noch nicht erreicht. Sie bleibt in Ihrer Kopie und wird erneut gesendet, sobald die Sitzung wieder verbunden ist.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Die Live-Sitzung konnte Ihre letzte Änderung nicht speichern, daher hat sie die Mitarbeitenden noch nicht erreicht. Sie bleibt in Ihrer Kopie und wird erneut gesendet, sobald die Sitzung wieder verbunden ist.",
+  "Too many changes at once — live sync is catching up.": "Zu viele Änderungen auf einmal — die Live-Synchronisierung holt auf.",
 }
