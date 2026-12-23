@@ -30,6 +30,12 @@ export const MAX_SOURCE = 8000;
 export const MAX_NODES = 6000;
 /** `\frac{\frac{\frac{…` — deeper than this is unreadable anyway. */
 export const MAX_DEPTH = 32;
+/**
+ * The same with no braces to count: `\frac\frac\frac…` nests through its
+ * arguments. A thousand of those is a page Chrome crashes drawing, so past
+ * this the formula is shown as its source.
+ */
+export const MAX_NEST = 64;
 
 export type Variant = 'italic' | 'up' | 'bold' | 'bolditalic' | 'sans' | 'mono';
 export type StyleName = 'D' | 'T' | 'S' | 'SS';
@@ -128,6 +134,9 @@ class Parser {
   private toks: Tok[];
   private i = 0;
   private depth = 0;
+  private nest = 0;
+  /** it nests past MAX_NEST: nothing drawn from it would be safe to show */
+  tooDeep = false;
   private made = 0;
   readonly errors: string[] = [];
 
@@ -271,6 +280,18 @@ class Parser {
   }
 
   private atom(): MathNode | null {
+    if (this.nest >= MAX_NEST || this.tooDeep) {
+      this.tooDeep = true;
+      this.i = this.toks.length - 1;                 // to the end: every reader stops there
+      return null;
+    }
+    this.nest++;
+    const node = this.oneAtom();
+    this.nest--;
+    return node;
+  }
+
+  private oneAtom(): MathNode | null {
     const t = this.next();
     switch (t.t) {
       case 'open': {
@@ -469,6 +490,10 @@ export function parseMath(src: string): ParseOut {
     // if a future edit makes something throw, a formula must still not be able
     // to take a page down.
     root = { k: 'err', s: src.slice(0, 80), msg: (e as Error).message || 'could not read this formula' };
+  }
+  if (p.tooDeep) {
+    const s = src.slice(0, MAX_SOURCE), msg = 'nested too deeply';
+    return { root: { k: 'err', s, msg }, errors: [msg] };
   }
   return { root, errors: p.errors };
 }

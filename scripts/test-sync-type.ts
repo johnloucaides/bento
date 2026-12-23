@@ -26,6 +26,12 @@
 //     asserted — with STRICT=1 to turn it into a gate the day the decision is
 //     taken.
 //
+//     The offsets half of that has been taken: the shape names the lists that
+//     are offsets (kernel DocShape.offsets), and the engine reads the winning
+//     list against the merged text. No offset may be out of range, and the
+//     section "two people type beside formulas" checks they are on the RIGHT
+//     characters.
+//
 // The engine is the kernel's, bound to ('body', null, 'text'). Nothing here is
 // type app code beyond the binding and the model's own helpers.
 
@@ -244,13 +250,15 @@ for (const k of Object.keys(worst) as Array<keyof Violations>) {
   console.log(`    ${k.padEnd(16)} seeds: ${String(seedsWith[k]).padStart(4)}   worst in one document: ${worst[k]}`);
 }
 
+ok(worst.markOutOfRange + worst.markInverted + worst.noteOutOfRange === 0,
+  'no mark and no footnote is outside the text it is an offset into');
 if (STRICT) {
   ok(seedsWithViolations === 0,
     `STRICT: no merged document violates the format (${seedsWithViolations} seed(s) did)`);
 } else {
-  console.log('\n  Reported, not asserted: whether an offset that no longer describes its');
-  console.log('  text is a defect to fix in the model or a cost to accept is a FORMAT');
-  console.log('  decision nobody has taken. STRICT=1 turns this into a gate the day it is.');
+  console.log('\n  The rest is reported, not asserted: a footnote whose text somebody deleted, and');
+  console.log('  a document everybody emptied, are FORMAT decisions nobody has taken. STRICT=1');
+  console.log('  turns them into a gate the day they are.');
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +270,8 @@ console.log('\n=== what that looks like on one paragraph ===');
   // BOTH authors insert text BEFORE the bold and both correctly shift their own
   // marks with the app's own spliceText. The merged TEXT contains both
   // insertions, so the correct offset is shifted by both — a number neither
-  // replica ever held. Whichever mark set wins, it is wrong.
+  // replica ever held. Whichever list wins, the engine has to move it by the
+  // letters its author had not seen.
   //
   // (An earlier version of this example had one author type at the start and
   // the other only re-bold. It converged on the RIGHT answer and demonstrated
@@ -300,8 +309,97 @@ console.log('\n=== what that looks like on one paragraph ===');
   console.log(`      bold covers: ${JSON.stringify(covered(A.doc))}   (it should cover ${JSON.stringify(TERM)})`);
   ok(merged.includes('Under clause 4') && merged.includes('Notwithstanding the above'),
      'both insertions survive — the TEXT merged correctly, token by token');
-  console.log(`      The text merged; the offsets describing it did not. Neither replica ever`);
-  console.log(`      held the correct offset, so no register winner could have been right.`);
+  ok(covered(A.doc) === TERM, 'and the bold is on the words it was put on');
+}
+
+// ---------------------------------------------------------------------------
+// two people type beside formulas, footnotes, fields, citations and references
+//
+// Typing in front of a formula at the same moment as somebody else moved its
+// mark by one person's letters and not by the other's: a formula became
+// `Q\\frac{a}{b`, and its last brace became text. The rounds go by ops, or by a
+// snapshot, or by a state saved and opened again, and a third copy joins late.
+// ---------------------------------------------------------------------------
+console.log('\n=== two people type beside formulas ===');
+{
+  const F = '\\frac{a & b}{c < d > e}', N = parseInt(process.env.PAIRS ?? '1500', 10);
+  // each anchored thing and the characters it must stay beside, read before and after
+  const mk = (): Doc => ({ format: 'bento/type', version: 1, docId: 'd', title: 'T', footnotes: { 1: 'n' }, revisions: [], signatures: {},
+    body: [{ id: 'a', kind: 'para', text: `Let ${F} be x^2y_1 or so.`,
+      marks: [{ t: 'math', from: 4, to: 4 + F.length }, { t: 'math', from: 8 + F.length, to: 11 + F.length }, { t: 'math', from: 11 + F.length, to: 14 + F.length },
+        { t: 'b', from: 15 + F.length, to: 17 + F.length }],
+      notes: [{ id: '1', at: 4 + F.length }], fields: [{ at: 17 + F.length, name: 'f' }], cites: [{ at: 3, keys: ['k'] }], refs: [{ at: 20 + F.length, to: 'b', style: 'label' }] },
+    { id: 'b', kind: 'para', text: 'two' }] } as unknown as Doc);
+  const formulas = (d: Doc) => (d.body[0].marks ?? []).filter(m => m.t === 'math').map(m => d.body[0].text.slice(m.from, m.to));
+  /** What each point is behind, letters typed here (Q) left out. */
+  const points = (d: Doc) => {
+    const b = d.body[0] as unknown as Record<string, Array<{ at: number }>> & { text: string };
+    return ['notes', 'fields', 'cites', 'refs'].map(k => (b[k] ?? []).map(x => b.text.slice(0, x.at).replace(/Q/g, '').length));
+  };
+  let apart = 0, moved = 0, points_ = 0, drew = '', late = 0;
+  for (let i = 0; i < N; i++) {
+    const r = mulberry32(i * 31 + 5), pk = (n: number) => Math.floor(r() * n);
+    let A = new Replica('alice', mk()), B = new Replica('bob', mk());
+    const want = formulas(A.doc), at = JSON.stringify(points(A.doc)), wants = new Set(want);
+    const log: unknown[][] = [];
+    let cut = false;
+    const edit = (x: Replica) => x.mutate(() => {
+      for (let k = 0; k < 1 + pk(3); k++) {
+        const b = x.doc.body[0], m = (b.marks ?? []).filter(q => q.t === 'math');
+        let p = pk(b.text.length + 1);
+        if (r() < 0.5 && m.length) { const q = m[pk(m.length)]; p = r() < 0.5 ? q.from : q.to; }
+        const inside = m.find(q => p > q.from && p < q.to);
+        if (inside) p = inside.from;
+        const here = m.find(q => q.from === p);
+        if (i % 2 && r() < 0.3) {                      // every other document: deletions too
+          cut = true;
+          x.doc.body[0] = here ? spliceText(b, p, here.to - here.from, '') : p < b.text.length ? spliceText(b, p, 1, '') : b;
+        } else x.doc.body[0] = spliceText(b, p, 0, 'Q');
+      }
+    });
+    for (let round = 0; round < 3; round++) {
+      const a = edit(A), b = edit(B);
+      log.push(a, b);
+      if (r() < 0.25) {
+        const da = clone(A.doc), sa = clone(A.state.toJSON()), db = clone(B.doc), sb = clone(B.state.toJSON());
+        A.state.mergeSnapshot(A.doc as never, db as never, sb); B.state.mergeSnapshot(B.doc as never, da as never, sa);
+        A.shadow = JSON.stringify(A.doc); B.shadow = JSON.stringify(B.doc);
+      } else { A.receive(b); B.receive(a); }
+      if (r() < 0.25) {                                // saved and opened again
+        const C = new Replica('alice', clone(A.doc));
+        C.state = TypeSync.fromJSON('alice', clone(A.state.toJSON())) as TypeSync; A = C;
+      }
+      if (!same(A.doc, B.doc)) apart++;
+    }
+    // somebody who joins at the end and gets only the edits
+    const C = new Replica('carol', mk());
+    for (const ops of log) C.receive(ops);
+    if (!same(C.doc, A.doc)) late++;
+    const got = formulas(A.doc);
+    if (cut ? got.some(f => !wants.has(f)) : JSON.stringify(got) !== JSON.stringify(want)) { moved++; drew ||= JSON.stringify(got); }
+    if (!cut && JSON.stringify(points(A.doc)) !== at) points_++;
+  }
+  ok(apart === 0, `both copies agree after every round (${apart} did not, of ${N} documents)`);
+  ok(late === 0, `and so does one that joins late (${late} did not)`);
+  ok(moved === 0, `every formula keeps its source, all of it and nothing else (${moved} did not) ${drew}`);
+  // two changes one or two characters apart are sent as one, and what the other
+  // person anchored between them is then beside it: rare, and never lost
+  ok(points_ * 200 <= N, `every footnote, field, citation and reference stays behind its character (${points_} did not)`);
+
+  // a character at the edge of a mark replaced by another: the offsets are the
+  // same numbers, so no list changed, but its old anchor is gone
+  const A = new Replica('alice', mk()), B = new Replica('bob', mk());
+  B.receive(A.mutate(() => { A.doc.body[0] = spliceText(A.doc.body[0], 0, 0, 'Q'); }));
+  B.receive(A.mutate(() => { const b = A.doc.body[0], m = b.marks!.find(x => x.t === 'b')!; A.doc.body[0] = { ...b, text: b.text.slice(0, m.from) + '#' + b.text.slice(m.from + 1) }; }));
+  ok(same(A.doc, B.doc), 'a character replaced at the start of a mark leaves both copies alike');
+
+  // the other fields of an op are not to be trusted
+  for (const at of [7, {}, { sd: [0, ''], t: 'x' }, { sd: [0, ''], t: [1] }, { sd: [0, 'h'], t: ['a:b', null, ':', '^'] }]) {
+    const D = new Replica('dave', mk());
+    D.receive([{ a: 'eve', s: 1, l: 5, op: 'set', sl: 'a', k: 'marks', v: [{ t: 'b', from: 0, to: 3 }], at }, { a: 'eve', s: 2, l: 6, op: 'set', sl: 'b', k: 'align', v: 'right' }]);
+    ok(JSON.stringify(D.doc.body[0].marks) === '[{"t":"b","from":0,"to":3}]' && (D.doc.body[1] as unknown as { align: string }).align === 'right',
+      `malformed anchors ${JSON.stringify(at)}: the list as it was sent, and sync goes on`);
+  }
 }
 
 

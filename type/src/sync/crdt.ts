@@ -37,13 +37,14 @@ import type { DocShape } from '../../../kernel/src/sync/crdt.ts';
  * their text on a child under the key `html`; type's is on the block itself
  * and is plain text, so it has to say so.
  *
- * WHAT IS NOT SOLVED BY THE SHAPE, and is documented rather than hidden:
- * `marks` and `notes` are offsets INTO that text, and they merge as ordinary
- * whole-value registers while the text merges token by token. Those are two
- * independent merge domains describing one paragraph, so concurrent edits can
- * converge on offsets that no longer describe the text they index — the same
- * class of problem `parent`-vs-position is for bento/spaces.
- * scripts/test-sync-type.ts measures it rather than assuming either way.
+ * WHY `OFFSETS`. `marks`, `notes`, `refs`, `cites` and `fields` are offsets INTO
+ * that text, and they merge as whole-value registers while the text merges token
+ * by token. Two people typing in one paragraph, both in front of a formula, left
+ * its mark off by the other's letters: part of the source became plain text. The
+ * shape names them, so the engine moves the winning list by the letters its
+ * author had not seen (kernel DocShape.offsets). Still true: of two lists changed
+ * at the same moment one wins whole, so a formula ONE of them added can lose its
+ * mark. A copy from before this uses the offsets as sent.
  *
  * WHY `footnotes` IS DECLARED A MAP. A footnote's BODY lives in a doc-level
  * map keyed by note id, so it can outlive a re-flow of the paragraph that
@@ -74,8 +75,11 @@ import type { DocShape } from '../../../kernel/src/sync/crdt.ts';
  */
 const SYNC_HISTORY = ['comments'] as const;
 
+/** What on a block is offsets into its text (DocShape.offsets). */
+const OFFSETS: DocShape['offsets'] = { marks: ['from', 'to'], notes: ['at'], refs: ['at'], cites: ['at'], fields: ['at'] };
+
 export const TYPE_SHAPE: DocShape = shape('body', null, 'text', ['footnotes', 'signatures'],
-  TYPE_FIELDS, historySyncKeys(TYPE_FIELDS, SYNC_HISTORY));
+  TYPE_FIELDS, historySyncKeys(TYPE_FIELDS, SYNC_HISTORY), OFFSETS);
 
 /** The engine bound to bento/type. */
 export class SyncState extends SyncEngine {

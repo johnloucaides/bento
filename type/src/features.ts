@@ -171,6 +171,13 @@ export type SelectionFn = (ctx: FeatureContext) => void;
 const SELECTION: SelectionFn[] = [];
 export const registerSelection = (f: SelectionFn): void => { SELECTION.push(f); };
 export const selectionFns = (): SelectionFn[] => SELECTION;
+/**
+ * The document is about to be saved. For a feature that lets a moment pass
+ * before it writes what was typed: write it now.
+ */
+const SETTLE: Array<() => void> = [];
+export const registerSettle = (f: () => void): void => { SETTLE.push(f); };
+export const settleFns = (): Array<() => void> => SETTLE;
 export const registerPaginated = (f: PaginatedFn): void => { PAGINATED.push(f); };
 export const readyFns = (): ReadyFn[] => READY;
 export const paginatedFns = (): PaginatedFn[] => PAGINATED;

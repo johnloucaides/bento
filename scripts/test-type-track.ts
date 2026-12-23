@@ -107,6 +107,30 @@ console.log('\n— existing formatting survives —');
       m.t === 'b' && m.from === 0 && m.to === 7), 'the bold run is still bold');
 }
 
+console.log('\n— a deletion put back is what it was —');
+{
+  const math = { t: 'math', from: 2, to: 5 }, bold = { t: 'b', from: 0, to: 1 };
+  const b = trackEdit(blk('a x^2 b', [bold, math]), blk('a  b', [bold]), WHO, WHEN, 2);
+  eq([b.text, (b.marks ?? []).map((m: { t: string; from: number; to: number }) => [m.t, m.from, m.to])],
+    ['a x^2 b', [['b', 0, 1], ['del', 2, 5], ['math', 2, 5]]], 'a formula struck out is still a formula');
+  const at = (n: number) => [{ id: '1', at: n }];
+  const noted = (text: string, n: number) => ({ ...(blk(text) as object), notes: at(n) }) as never;
+  eq(trackEdit(noted('abcd', 2), noted('abd', 2), WHO, WHEN, 2).notes, at(2), 'the letter behind a footnote struck out: the footnote stays in front of it');
+  eq(trackEdit(noted('abcd', 2), noted('acd', 1), WHO, WHEN, 1).notes, at(2), 'the letter in front of it struck out: the footnote stays behind it');
+  const same = trackEdit(noted('foox', 2), noted('fooox', 3), WHO, WHEN, 3);
+  eq((same.marks ?? []).map((m: { from: number; to: number }) => [m.from, m.to]), [[2, 3]], 'a letter like its neighbour is marked where it was typed');
+}
+
+console.log('\n— taking back your own words takes no one else\'s —');
+{
+  // 'old' struck out and XY typed behind it; then X deleted, then Y
+  const m = (t: string, from: number, to: number) => ({ t, from, to, by: WHO, at: WHEN });
+  let b = trackEdit(blk('oldXY.', [m('del', 0, 3), m('ins', 3, 5)]), blk('oldY.', [m('del', 0, 3), m('ins', 3, 4)]), WHO, WHEN, 3);
+  const at = b.text.indexOf('Y');
+  b = trackEdit(b, { ...b, text: b.text.replace('Y', ''), marks: [m('del', 0, 3 + at - 3), m('ins', 3, at)].filter(x => x.to > x.from) } as never, WHO, WHEN, at);
+  ok(b.text.startsWith('old') && b.text.endsWith('.'), `the words that were there are still there (${JSON.stringify(b.text)})`);
+}
+
 console.log('\n— two authors do not merge —');
 {
   // `next` must CARRY the marks so far — in the app it is the block read back
