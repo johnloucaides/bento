@@ -18692,7 +18692,8 @@ and its mutant rig.
   only the ceiling had hidden it. It is linear now, and `test-slides-restore-gate.ts` holds the patterns to that
   with adversarial values. A new check behind this gate must be linear too. Nesting keeps a ceiling (64), because
   that guards the stack. A report (`Dropped`) names a key by its first 80 characters and lists at most 10,000
-  parts: one long key repeated in every path was quadratic.
+  parts: one long key repeated in every path was quadratic. The list of losses never lists what a value holds
+  and never looks up a shortened name: many drops can share one, and a real key can equal it.
 - **Opening a deck does not run the gate.** The banner needs to know that the stored copy is a deck and differs
   from the open one, so `recoveryOffered` parses and compares, and no more. The gate runs when Restore is
   pressed. A copy it cannot compare, or that makes the gate throw, is still offered and still stored.
@@ -18703,7 +18704,10 @@ and its mutant rig.
   history from there. The same happens before the first auto-save while the banner is unanswered. So neither the
   complete copy nor the current work costs the other. Holding auto-save back instead was tried and lost the
   restored work in a crash. An older shell ignores the extra key.
-- **The dialog says only what was read back.** Version history: the last 20 versions, 30 days. Held: until a save
+- **The dialog says only what was read back.** Version history: the last 20 versions, 30 days. The answer is
+  checked again at every press of Restore and before every version added while the banner stands, and the copy
+  is added again once it is not among the newer ten: 20 saves pushed it out while the dialog still promised it.
+  A copy that came back whole, or that the author turned down, is held no longer. Held: until a save
   that reached a file. A download does not count, because a frame without `allow-downloads` drops one silently and
   the page cannot tell. If both do not fit the host's cap, new work is not backed up and the editor says so. If the
   copy can be kept nowhere, the dialog says that.

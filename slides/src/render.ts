@@ -721,8 +721,7 @@ export function renderElement(el: SlideElement, doc: BentoDoc, opts: RenderOpts 
       // mixed-language runs reorder. PER ELEMENT, not per document: one deck
       // can hold an Arabic heading and an English caption and both are right.
       // This is about the CONTENT the author typed; it says nothing about the
-      // editor's own language.
-      inner.dir = 'auto'
+      // editor's own language. (`dir` is set below, once the text is in.)
       inner.style.fontSize = `${el.fontSize}px`
       inner.style.fontFamily = el.fontFamily || doc.theme.fontFamily
       inner.style.fontWeight = String(el.fontWeight)
@@ -762,6 +761,9 @@ export function renderElement(el: SlideElement, doc: BentoDoc, opts: RenderOpts 
           inner.dataset.placeholder = '1'
         }
       }
+      // last: with dir="auto" set, the browser works the direction out again for
+      // every node inserted, and 8,000 lines of numbers took seconds
+      inner.dir = 'auto'
       node.appendChild(inner)
       break
     }

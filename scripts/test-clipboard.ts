@@ -390,6 +390,25 @@ console.log('\na copy past the old counts pastes, and a refused one is never tex
   ok(clipFits?.(text) === 'all' && clipLost?.(parseClip(text), clip) === false && clipLost?.(parseClip(text), newDoc()) === true, 'a video too large for a clip is missed in another deck, and not in the deck that holds it')
 }
 
+console.log('\na paste costs in proportion to the clip')
+{
+  // many unknown keys whose shortened name is one real key, holding a big array:
+  // each drop listed the whole array again, and 968 KB froze the tab
+  const K = 'k'.repeat(80)
+  const ms = (n: number) => {
+    const el = { ...defaultText({ id: 't' }), ...Object.fromEntries(Array.from({ length: n / 200 }, (_, i) => [K + i, 1])), [K + '…']: Array(n / 4).fill(0) }
+    const text = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [el] })
+    const t0 = performance.now()
+    parseClip(text)
+    return performance.now() - t0
+  }
+  ms(10_000)
+  const small = Math.max(25, ms(50_000)), large = ms(200_000)
+  const linear = large < small * 12
+  ok(linear, `many drops that name one big value (50 KB ${Math.round(small)} ms, 200 KB ${Math.round(large)} ms)`)
+  if (linear) ok(ms(2_000_000) < 20_000, 'and 2 MB of it passes too')
+}
+
 console.log('\ncolours are judged by the same rule in both layers')
 {
   const box = { x: 0, y: 0, w: 100, h: 100, rotation: 0, opacity: 1 }

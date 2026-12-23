@@ -282,8 +282,27 @@ console.log('\nno size costs the author content\n')
   d.slides[0].elements = Array.from({ length: 30_000 }, () => ({ type: 'none' })) as never
   const g = gateRestored(JSON.stringify(d), live)
   ok(!!g && g.dropped.length <= 10_002 && g.lost?.length <= 10_002 && g.lost.at(-1)?.field === '…', `60,000 refused parts are listed up to a bound, and the list says it goes on (${g?.lost?.length})`)
-  {
+}
+{
+  // Paths name a long key by its first 80 characters, so many drops can point at
+  // one real key. Each looked it up and listed what it holds: 989 KB took 74 s.
+  const K = 'k'.repeat(80)
+  const theme = (drops: number, zeros: number) => ({ ...live.theme, ...Object.fromEntries(Array.from({ length: drops }, (_, i) => [K + i, [[1]]])), [K + '…']: Array(zeros).fill(0) })
+  const ms = (n: number) => {
+    const json = JSON.stringify({ ...live, theme: theme(n / 200, n / 4) })
+    const t0 = performance.now()
+    gateRestored(json, live)
+    return performance.now() - t0
   }
+  ms(10_000)
+  const small = Math.max(25, ms(50_000)), large = ms(200_000)
+  const linear = large < small * 12
+  ok(linear, `many drops that name one big value cost in proportion (50 KB ${Math.round(small)} ms, 200 KB ${Math.round(large)} ms)`)
+  if (linear) ok(ms(2_000_000) < 20_000, 'and 2 MB of it passes too')
+  const g = gateRestored(JSON.stringify({ ...live, theme: { ...live.theme, [K + 'a']: [['work']], [K + '…']: [] } }), live)
+  ok(g?.lost?.length === 1, `a real key that equals a shortened one does not hide the loss (${JSON.stringify(g?.lost?.map((l) => l.field?.slice(-3)))})`)
+  const more = gateRestored(JSON.stringify({ ...live, 'slides/99/elements/0/x': 1 }), live)
+  ok(more?.lost?.length === 1, 'a key written to look like a path past the last slide is named, not thrown on')
 }
 {
   // a pattern repeated over megabytes ran out of stack, and the throw lost the offer

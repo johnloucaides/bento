@@ -45,7 +45,7 @@ import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
 import { addVersion, checkpointRecovery, clearRecovery, clearVersions, fromHeld, getRecovery, heldIn, holds, HELD_MAX, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecoveryHolding, recoveryLooksOlder, recoveryOffered, toHeld, type Held, type Snapshot } from '../autosave'
 import { clipFits, clipLost, clipTooLarge, fitText, freshGroups, insertElements, insertSlides, isClip, overClipCount, parseClip, serializeElements, serializeSlides } from './clipboard'
-import { estimatedFrames, fencedElements, FENCES_MAX, splitFences } from './codefence'
+import { estimatedFrames, fencedElements, FENCES_CHARS_MAX, FENCES_MAX, splitFences } from './codefence'
 import { keepSpaces } from './markdown'
 import { openSpeakerWindow, speakerIdleBody, speakerWindow } from '../screens'
 import { neutralWindowTitle, speakerWindowTitle, titleSealed } from '../wintitle'
@@ -3084,7 +3084,7 @@ export class Editor {
       const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       const total = text.trim().length
       let left = Math.max(0, total - PASTE_TEXT_MAX) // characters that found no room
-      const parts = splitFences(text.slice(0, PASTE_TEXT_MAX), FENCES_MAX)
+      const parts = splitFences(text.slice(0, PASTE_TEXT_MAX), FENCES_MAX, FENCES_CHARS_MAX)
       if (parts.some((p) => p.kind === 'code')) {
         for (const p of parts) {
           const all = p.lines.join('\n')
@@ -3288,33 +3288,50 @@ export class Editor {
   /**
    * Put the complete copy `snap` where auto-save does not write over it: Version
    * history, or else inside the recovery copy, next to the work that is open.
-   * Answers where it REALLY is (both are read back), or null for nowhere. Once
-   * per snapshot.
+   * Answers where it REALLY is (both are read back), or null for nowhere. An
+   * earlier answer goes stale, as newer versions push the copy out: `check` looks
+   * again, and puts it back if it is gone. Ask with it before any promise, and
+   * before a version is added.
    */
-  private keepWhole(snap: Snapshot): Promise<'versions' | 'held' | null> {
-    if (this.keeping?.snap !== snap) this.keeping = { snap, done: this.keepWholeNow(snap).catch((err) => { console.error(err); return null }) }
-    return this.keeping.done
+  private keepWhole(snap: Snapshot, check = false): Promise<'versions' | 'held' | null> {
+    if (check || this.keeping?.snap !== snap) {
+      const before = this.keeping?.done ?? Promise.resolve() // one at a time: two would add it twice
+      this.keeping = { snap, done: before.then(() => this.keepWholeNow(snap)).catch((err) => { console.error(err); return null }) }
+    }
+    return this.keeping!.done
   }
+  /** The version each copy was put in. */
+  private versionOf = new WeakMap<Snapshot, number>()
   private async keepWholeNow(snap: Snapshot): Promise<'versions' | 'held' | null> {
     const whole = isBodySealed() ? null : toHeld(snap)
     if (!whole) return null
-    if (await this.keepVersion(whole.doc as unknown as Store['doc'])) return 'versions'
+    const version = await this.keepVersion(whole.doc as unknown as Store['doc'], this.versionOf.get(snap))
+    if (version !== null) { this.versionOf.set(snap, version); return 'versions' }
     const json = JSON.stringify(whole.doc)
-    const held = this.held.find((h) => JSON.stringify(h.doc) === json) ?? whole
-    if (!this.held.includes(held)) {
-      if (this.held.length >= HELD_MAX) return null
-      if (await putRecoveryHolding(this.store.doc, [...this.held, held]) !== true) return null
-    }
-    if (isBodySealed() || !await holds(snap.docId, held)) return null
-    if (!this.held.includes(held)) this.held = [...this.held, held]
+    const known = this.held.find((h) => JSON.stringify(h.doc) === json)
+    if (known && await holds(snap.docId, known)) return isBodySealed() ? null : 'held'
+    const all = known ? this.held : [...this.held, whole]
+    if (all.length > HELD_MAX || await putRecoveryHolding(this.store.doc, all) !== true) return null
+    if (isBodySealed() || !await holds(snap.docId, known ?? whole)) return null
+    if (!known) this.held = [...this.held, whole]
     return 'held'
+  }
+
+  /** `snap` is answered and nothing in it is wanted any more (all of it came
+   *  back, or the author chose without it): stop holding it. Was it held? */
+  private async release(snap: Snapshot): Promise<boolean> {
+    await this.keeping?.done // one under way would hold it again
+    const json = JSON.stringify(toHeld(snap)?.doc)
+    const had = this.held.length
+    this.held = this.held.filter((h) => JSON.stringify(h.doc) !== json)
+    return this.held.length < had
   }
 
   /** Every recovery write goes through here: the copy it replaces may be the
    *  only complete one, so that one is kept first. */
   private async backUp(doc: Store['doc'], version: boolean): Promise<boolean> {
     await this.recoveryCheck
-    if (this.offered?.docId === doc.docId) await this.keepWhole(this.offered)
+    if (this.offered?.docId === doc.docId) await this.keepWhole(this.offered, version)
     if (isBodySealed()) return false
     if (!this.held.length || this.held[0].doc.docId !== doc.docId) return checkpointRecovery(doc, version)
     const stored = await putRecoveryHolding(doc, this.held)
@@ -3716,7 +3733,7 @@ export class Editor {
     const sealedAfter = password === undefined ? isBodySealed() : password !== null
     let kept = false
     if (!isBodySealed() && !sealedAfter) {
-      kept = await this.keepVersion(this.store.doc)
+      kept = await this.keepVersion(this.store.doc) !== null
     }
 
     if (password !== undefined) {
@@ -3876,8 +3893,7 @@ export class Editor {
         // complete one is put elsewhere first, and the dialog says where it
         // really is. A sealed deck keeps no plaintext anywhere.
         restore.disabled = true
-        let kept = await this.keepWhole(snap)
-        if (!kept) { this.keeping = null; kept = await this.keepWhole(snap) } // an earlier auto-save may have failed on something passing
+        const kept = await this.keepWhole(snap, true)
         const go = await this.confirmPartialRestore(gated.lost, kept)
         restore.disabled = false
         if (!go || !bar.isConnected) return
@@ -3887,13 +3903,18 @@ export class Editor {
       this.store.replaceDoc(gated.doc)
       this.canvas.render()
       answered()
+      if (!gated.lost.length) void this.release(snap)
       this.toast(t('Restored your unsaved changes'))
     })
     if (older) {
       const keep = document.createElement('button')
       keep.className = 'ed-btn ed-btn-primary'
       keep.textContent = t('Keep the file')
-      keep.addEventListener('click', answered)
+      keep.addEventListener('click', () => {
+        answered()
+        // a held copy would be offered at every open: write the recovery copy without it
+        void this.release(snap).then((was) => { if (was) void this.backUp(this.store.doc, false) })
+      })
       bar.append(msg, keep, restore)
       document.body.appendChild(bar)
       keep.focus() // keeping the file is the default
@@ -3904,31 +3925,37 @@ export class Editor {
     dismiss.textContent = t('Discard')
     dismiss.addEventListener('click', () => {
       answered()
-      const json = toHeld(snap)?.doc
-      this.held = this.held.filter((h) => !json || JSON.stringify(h.doc) !== JSON.stringify(json))
+      const { docId } = this.store.doc
       // the stored copy may hold more than what was discarded: edits made since,
       // and other complete copies
-      void clearRecovery(this.store.doc.docId).then(() => { if (this.store.dirty || this.held.length) this.scheduleAutosave() })
+      void this.release(snap).then(() => clearRecovery(docId)).then(() => { if (this.store.dirty || this.held.length) this.scheduleAutosave() })
     })
     bar.append(msg, restore, dismiss)
     document.body.appendChild(bar)
   }
 
-  /** Add `doc` to Version history and say whether it is really there: addVersion
-   *  reports nothing (no IndexedDB here is silent), so ask the timeline. */
-  private async keepVersion(doc: Store['doc']): Promise<boolean> {
-    const from = Date.now()
+  /** Add `doc` to Version history, unless version `id` is it, and say which
+   *  version it really is: addVersion reports nothing (no IndexedDB here is
+   *  silent), so ask the timeline. The timeline is capped by date, and any local
+   *  file can write to it: a new version may be dropped at once, so only its own
+   *  bytes say it was kept. And only among the newer half: further down, the
+   *  versions this very restore adds would soon push it out. */
+  private async keepVersion(doc: Store['doc'], id?: number): Promise<number | null> {
     try {
       const { collab: _collab, ...content } = doc
       const json = JSON.stringify(content)
-      await addVersion(doc)
-      // the timeline is capped by date, and any local file can write to it: a new
-      // version may be dropped at once, so only its own bytes say it was kept
-      for (const v of await listVersionSummaries(doc.docId)) {
-        if (v.at >= from && v.at <= Date.now() && (await readVersion(doc.docId, v.id))?.json === json) return true
+      const find = async (is: (v: { id: number; at: number }) => boolean) => {
+        for (const v of (await listVersionSummaries(doc.docId)).slice(0, 10)) {
+          if (is(v) && (await readVersion(doc.docId, v.id))?.json === json) return v.id
+        }
+        return null
       }
-      return false
-    } catch (err) { console.error(err); return false }
+      const had = id === undefined ? null : await find((v) => v.id === id)
+      if (had !== null) return had
+      const from = Date.now()
+      await addVersion(doc)
+      return await find((v) => v.at >= from && v.at <= Date.now())
+    } catch (err) { console.error(err); return null }
   }
 
   /** Browse and restore the locally-kept auto-save timeline for this deck. */
@@ -3971,7 +3998,9 @@ export class Editor {
             if (!gated) throw new Error('not a document')
             if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
             if (gated.lost.length) {
-              if (!await this.confirmPartialRestore(gated.lost, v.held ? 'held' : 'versions')) return
+              // the restore adds versions, and this one may be the next to go
+              if (!v.held) this.versionOf.set(snapshot, v.id)
+              if (!await this.confirmPartialRestore(gated.lost, await this.keepWhole(snapshot, true))) return
               if (!overlay.isConnected || this.store.doc !== doc || isBodySealed()) return
               gated = gateRestored(snapshot.json, this.store.doc)!
             }

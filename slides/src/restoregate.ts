@@ -34,7 +34,7 @@ import { MODEL_KEYS } from './modelkeys.generated'
 import { FORMAT, parseDoc, type BentoDoc, type Brand, type Slide, type TokenType, type TokenValue } from './model'
 import { HELD } from './held'
 import { BRAND_LOGO_MAX, BRAND_NAME_MAX, isBrandImage } from './brand'
-import { DROPS_MAX, DROPS_MORE, LIMITS, SLIDE_CHECKS, checkElementProp, over, sanitizeAssets, sanitizeFonts, sanitizeSlide, shortKey, withDropReport, withOwnSizes, withPathSegment, type Dropped } from './untrusted'
+import { DROPS_MAX, DROPS_MORE, LIMITS, SLIDE_CHECKS, checkElementProp, cutKey, over, sanitizeAssets, sanitizeFonts, sanitizeSlide, shortKey, withDropReport, withOwnSizes, withPathSegment, type Dropped } from './untrusted'
 import { TOKEN_TYPES, protoName, tokenName } from './tokens'
 import { FROM_LIVE } from '../../kernel/src/docfields.ts'
 
@@ -165,20 +165,32 @@ export interface Lost {
   field?: string
 }
 
+/** null, '', {} or [], told without listing the keys of a big value. */
+function isEmpty(v: unknown): boolean {
+  if (v === null || v === '') return true
+  if (typeof v !== 'object') return false
+  if (Array.isArray(v)) return !v.length
+  for (const _key in v) return false // parsed JSON: every key is its own
+  return true
+}
+
 /**
  * The drops that cost content, one entry per slide, element or field. A drop
  * names a path into `input` (the gate's report); one whose value there was
  * already empty (null, '', {}, []) is the gate tidying up and is not listed.
  * One pass over the drops, on short paths (shortKey): this runs on a copy some
- * other local file may have written. A path that does not resolve is listed.
+ * other local file may have written, so what a drop costs must not depend on the
+ * size of the value it names (many can name the same one). A path that does not
+ * resolve is listed, and so is one with a shortened key: it is never looked up,
+ * since a real key can equal it.
  */
 export function lostContent(dropped: Dropped[], input: Record<string, unknown>): Lost[] {
   const out = new Map<string, Lost>()
   for (const { path } of dropped) {
     const seg = path.slice(1).split('/')
-    let v: unknown = input
+    let v: unknown = seg.some(cutKey) ? undefined : input
     for (const s of seg) v = v && typeof v === 'object' && Object.hasOwn(v, s) ? (v as Record<string, unknown>)[s] : undefined
-    if (v === null || v === '' || (typeof v === 'object' && v !== null && !Object.keys(v).length)) continue
+    if (isEmpty(v)) continue
     const lost: Lost = {}
     let rest = seg
     if (seg[0] === 'slides' && /^\d+$/.test(seg[1] ?? '')) {
@@ -186,7 +198,7 @@ export function lostContent(dropped: Dropped[], input: Record<string, unknown>):
       rest = seg.slice(2)
     }
     if (rest[0] === 'elements' && /^\d+$/.test(rest[1] ?? '')) {
-      const list = lost.slide ? (input.slides as Array<{ elements: unknown[] }>)[lost.slide - 1].elements : input.elements as unknown[]
+      const list = lost.slide ? (input.slides as Array<{ elements?: unknown[] }>)[lost.slide - 1]?.elements : input.elements as unknown[]
       const el = list?.[Number(rest[1])]
       lost.type = isObj(el) && typeof el.type === 'string' ? el.type : 'element'
       rest = rest.slice(2)

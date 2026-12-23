@@ -73,6 +73,9 @@ export interface Dropped { path: string; reason: string }
 /** A key as a report names it. A report holds one path per drop, so a key of
  *  any length copied into each costs its length times their number. */
 export const shortKey = (key: string): string => (key.length > 80 ? key.slice(0, 80) + '…' : key)
+/** Does a report's path segment name no key for certain: cut by shortKey, or the
+ *  '…' of DROPS_MORE? A real key can look the same, so it is never looked up. */
+export const cutKey = (segment: string): boolean => segment.endsWith('…')
 /** Drops past this many are not listed one by one (one last entry says so). */
 export const DROPS_MAX = 10_000
 export const DROPS_MORE: Dropped = { path: '/…', reason: `more than ${DROPS_MAX} — the rest not listed` }

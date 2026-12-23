@@ -29,7 +29,9 @@
 //      other, also when the edit comes before the banner is answered. It ends
 //      with a save that reached a file, not with a download. Where it cannot be
 //      kept, Restore says so. In an ordinary browser an edit made before the
-//      answer puts the offered copy in Version history;
+//      answer puts the offered copy in Version history, and it is put back when
+//      newer versions push it out, at a save or at the press of Restore. Once the
+//      copy came back whole, or the author kept the file, it is held no longer;
 //   6. a planted copy that makes the gate throw does not cost the offer.
 // Mutation: cancel the timer at the start of save() again and 1 goes red.
 import { execFileSync } from 'node:child_process'
@@ -212,6 +214,20 @@ try {
     await p.waitForTimeout(3500)
     const early = await stores(p, 'MARK(1)')
     ok(early.includes('versions') && (await stores(p, 'typed first')).includes('recovery'), `an edit before the answer moves the offered copy to Version history (${early.join(', ') || 'nowhere'})`)
+    // what 20 newer versions do to it
+    const pushOut = () => p.evaluate(async () => {
+      const db = await new Promise((res) => { const r = indexedDB.open('bento-slides-autosave'); r.onsuccess = () => res(r.result) })
+      const t = db.transaction('versions', 'readwrite')
+      t.objectStore('versions').clear()
+      await new Promise((res) => { t.oncomplete = res })
+      db.close()
+    })
+    await pushOut()
+    await p.keyboard.press(SAVE)
+    await p.waitForTimeout(1500)
+    const again = await stores(p, 'MARK(1)')
+    ok(again.includes('versions'), `pushed out of it while the offer stands, a save puts it back (${again.join(', ') || 'nowhere'})`)
+    await pushOut()
     await retitle(p, 'part-lost')
     const restore = p.locator('.ed-recover button', { hasText: /^Restore/ })
     const dialog = p.locator('dialog.ed-restore-loss')
@@ -220,6 +236,8 @@ try {
     ok(await asked(), 'Restore asks first')
     const said = await dialog.innerText({ timeout: 100 }).catch(() => '')
     ok(/Slide 2: Shape/.test(said) && /Version history keeps .* last 20 versions/.test(said), `and names what would be left out (${JSON.stringify(said)})`)
+    const there = await stores(p, 'MARK(1)')
+    ok(there.includes('versions'), `and it is there while the dialog says so, though it had been pushed out (${there.join(', ') || 'nowhere'})`)
     ok(await p.evaluate(() => window.bento.doc.title) === 'part-lost', 'the open deck is untouched while it asks')
     if (said) {
       await p.keyboard.press('Escape')
@@ -274,16 +292,19 @@ try {
     const doc = deck('hosted', [{ elements: [text('t', 'first')] }])
     const kept = structuredClone(doc)
     kept.slides[0].elements.push(text('u', 'unsaved'), { ...text('n', 'ONLY COPY'), type: 'hologram' })
-    const page = (cap) => `<body style="margin:0"><script src="/host.js"></script><script>
+    const whole = structuredClone(kept) // nothing in this one is refused
+    whole.slides[0].elements.pop()
+    const page = (cap, copy) => `<body style="margin:0"><script src="/host.js"></script><script>
       const mem = H.memoryBackend(), key = H.entryKey('e', 'recovery')
-      const at = Date.now(), json = ${JSON.stringify(JSON.stringify(kept)).replace(/</g, '\\u003c')}
+      const at = Date.now(), json = ${JSON.stringify(JSON.stringify(copy)).replace(/</g, '\\u003c')}
       mem.put(key, { docId: 'hosted', bytes: new TextEncoder().encode(JSON.stringify({ docId: 'hosted', at, title: 'x', json })) })
       window.stored = async () => { const r = await mem.get(key); return r ? new TextDecoder().decode(r.bytes) : '' }
       addEventListener('message', (e) => { if (e.data === 'store') H.serveDocStore(e.ports[0], { entry: 'e', docId: 'hosted', backend: mem, limits: { maxBytes: { recovery: ${cap || 32 * 1024 * 1024} } } }) })
-    </script><iframe sandbox="allow-scripts allow-popups allow-modals" src="/deck" style="border:0;width:1280px;height:840px"></iframe>`
+    </script><iframe sandbox="allow-scripts allow-popups allow-modals" src="/deck${copy === whole ? '?newer' : ''}" style="border:0;width:1280px;height:840px"></iframe>`
     const srv = createServer((q, r) => {
       r.writeHead(200, { 'Content-Type': q.url === '/host.js' ? 'text/javascript' : 'text/html; charset=utf-8' })
-      r.end(q.url === '/host.js' ? readFileSync(out) : q.url === '/deck' ? withDoc(doc) : page(Number(q.url.slice(2))))
+      r.end(q.url === '/host.js' ? readFileSync(out) : q.url === '/deck' ? withDoc(doc)
+        : q.url === '/deck?newer' ? withDoc({ ...doc, modified: '2099-01-01T00:00:00.000Z' }) : q.url === '/?whole' ? page(0, whole) : page(Number(q.url.slice(2)), kept))
     })
     await new Promise((res) => srv.listen(0, '127.0.0.1', res))
     const hosted = async (canWrite, cap = 0) => {
@@ -361,6 +382,19 @@ try {
         await title('again')
         await p.waitForTimeout(3500)
         ok((await stored()).includes('ONLY COPY'), 'and the complete copy is still held')
+        ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+        await ctx.close()
+      }
+      for (const [answer, keeps] of [['Restore anyway', 'unsaved'], ['Keep the file', 'typed first']]) {
+        // held while the banner stood; answered, it only took room and was offered at every open
+        const { ctx, p, f, errors, title, stored } = await hosted(false, 'whole')
+        await title('typed first')
+        await p.waitForTimeout(3500)
+        const was = (await stored()).includes('heldCopies')
+        await f.locator('.ed-recover button', { hasText: answer }).click()
+        await p.waitForTimeout(3500)
+        const now = await stored()
+        ok(was && !now.includes('heldCopies') && now.includes(keeps), `"${answer}" ends the holding of a copy that lost nothing (held before: ${was}, after: ${now.includes('heldCopies')})`)
         ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
         await ctx.close()
       }

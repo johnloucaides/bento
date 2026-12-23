@@ -59,6 +59,9 @@ export function codeLanguage(info: string): string | undefined {
 /** Fenced blocks that become Code elements at once; past it they stay text. Each
  *  is an element, drawn and selected: 2,000 took seconds, 10,000 never ended. */
 export const FENCES_MAX = 500
+/** …and once this many characters are in Code elements, the blocks after them stay
+ *  text too: all of it is highlighted and drawn at once. */
+export const FENCES_CHARS_MAX = 200_000
 
 export type FencePart =
   | { kind: 'text'; lines: string[] }
@@ -69,10 +72,11 @@ export type FencePart =
  * counts: an opener with no closer stays text, so a half-typed fence is never
  * swallowed. Blank lines at the edges of a text part are dropped, and a part
  * that is all blank disappears (the line between a heading and its fence).
- * Past `maxCode` code parts the rest is one text part, fences and all: each
- * part becomes an element, and thousands of them freeze the editor.
+ * Past `maxCode` code parts, or once those hold `maxChars` characters, the rest
+ * is one text part, fences and all: each part becomes an element, and thousands
+ * of them, or a megabyte of code, freeze the editor.
  */
-export function splitFences(text: string, maxCode = Infinity): FencePart[] {
+export function splitFences(text: string, maxCode = Infinity, maxChars = Infinity): FencePart[] {
   const lines = text.replace(/​/g, '').replace(/\r\n?/g, '\n').split('\n')
   const parts: FencePart[] = []
   let buf: string[] = []
@@ -83,18 +87,20 @@ export function splitFences(text: string, maxCode = Infinity): FencePart[] {
     if (a < b) parts.push({ kind: 'text', lines: buf.slice(a, b) })
     buf = []
   }
-  let codes = 0
+  let codes = 0, chars = 0
   let closable = true // no closer below one opener means none below any later one
   for (let i = 0; i < lines.length; i++) {
     const m = fence(lines[i])
-    if (m && closable && codes < maxCode) {
+    if (m && closable && codes < maxCode && chars < maxChars) {
       let j = i + 1
       while (j < lines.length && !isClose(lines[j])) j++
       if (j < lines.length) {
         flush()
         codes++
         const lang = codeLanguage(m[1])
-        parts.push({ kind: 'code', lines: lines.slice(i + 1, j), ...(lang ? { lang } : {}) })
+        const code = lines.slice(i + 1, j)
+        for (const l of code) chars += l.length + 1
+        parts.push({ kind: 'code', lines: code, ...(lang ? { lang } : {}) })
         i = j
         continue
       }

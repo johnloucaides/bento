@@ -21,7 +21,10 @@ pre-1.0.
 - **Pasting long text keeps it.** Text pasted onto a slide was cut at 4,000
   characters without a word, and long fenced code lost its box. A text box now
   takes about 65,000, and past that the message says how much was pasted. Of
-  many small fenced blocks, the first 500 become code and the rest stays text.
+  many small fenced blocks, the first 500 become code (or about 200,000
+  characters of code) and the rest stays text.
+- **Text of many short lines is quick to draw.** A column of thousands of
+  numbers in one text box froze the editor for seconds, at every open too.
 - **Copying more than 500 slides works.** Pasting them put a box of raw data on
   the slide. Up to 2,000 slides now paste as copied. Past that, or past
   5,000 elements picked by hand, the copy says it is too much. Cut no longer

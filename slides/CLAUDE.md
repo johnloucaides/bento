@@ -89,7 +89,8 @@ anim, charts, i18n, sync), shared by every app.
   work must come back whole), and whatever is still refused is named and asked about
   first (`lost`, `confirmPartialRestore`). `keepWhole` puts the complete copy in Version
   history, or inside the recovery copy (`heldCopies`), before auto-save writes over it: every
-  recovery write goes through `backUp`, never `putRecovery` directly. A check behind this gate must
+  recovery write goes through `backUp`, never `putRecovery` directly. Its answer goes stale (versions are
+  pruned): ask `keepWhole(snap, true)` before promising anything, and `release` a copy once it is answered. A check behind this gate must
   be linear, its report included: it runs on a string of any length. Keyed by docId, so recovery
   needs a stable docId (saved files) — the fresh-each-load anonymous demo won't
   cross-reload-recover, by design.

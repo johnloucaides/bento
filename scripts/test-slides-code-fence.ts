@@ -42,6 +42,8 @@ ok(splitFences('```js\nx\n```js').every((p) => p.kind === 'text'), 'only a bare 
   ok(large < small * 12, `leading blank lines cost in proportion (30,000: ${Math.round(small)} ms, 120,000: ${Math.round(large)} ms)`)
   const capped = splitFences('```\n1\n```\nmid\n```\n2\n```\n```\n3\n```\nend', 2)
   ok(capped.map((p) => p.kind).join() === 'code,text,code,text' && capped[3].lines.join('|') === '```|3|```|end', `past the limit the rest is one text part, fences and all (${JSON.stringify(capped.at(-1))})`)
+  const heavy = splitFences('```\n12345\n```\n'.repeat(4), 500, 10)
+  ok(heavy.map((p) => p.kind).join() === 'code,code,text' && heavy[2].lines.join('|') === '```|12345|```|```|12345|```', `and so it is once the code parts hold enough characters (${heavy.map((p) => p.kind).join()})`)
 }
 
 console.log('\ncodeLanguage\n')

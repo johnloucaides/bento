@@ -18,7 +18,13 @@
 //      box is filled and the toast says how much was pasted;
 //   6. thousands of small fenced blocks become at most 500 Code elements and
 //      one text box: one element each froze the editor. No character is lost.
+//      A megabyte of code in 500 blocks becomes code up to about 200,000 characters;
+//   7. a column of 12,000 short lines pastes whole, in proportion to its length,
+//      with the box selected and no error from the panel; and the first-page
+//      preview in the saved file states its text direction, both ways (left to
+//      the browser, it was worked out again for every line as the file opened).
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+import { readFileSync } from 'node:fs'
 
 let failures = 0
 function ok(cond, msg) {
@@ -145,6 +151,44 @@ try {
   const made = await count() - had
   r = await last()
   ok(made <= 501 && r.text === Array.from({ length: 2_000 }, (_, i) => '```\n' + (i + 500) + '\n```').join('\n'), `2,500 fenced blocks make ${made} elements, and what is past 500 is in the last one (${r.type}, ${r.text.length} characters)`)
+
+  const block = '```js\n' + 'const a = foo(1, "x") // c\n'.repeat(74) + '```\n'
+  const before = await count()
+  await pasteOnCanvas(block.repeat(500))
+  const drawn = await p.evaluate((n) => window.bento.doc.slides[0].elements.slice(n).filter((e) => e.type === 'code').reduce((s, e) => s + e.content.length, 0), before)
+  ok(drawn > 150_000 && drawn < 270_000, `a megabyte of fenced code becomes Code elements up to a bound (${drawn} characters)`)
+
+  // 7. many short lines
+  await p.evaluate(() => { delete window.showSaveFilePicker })
+  const blank = async () => {
+    await p.evaluate(() => { const d = structuredClone(window.bento.doc); d.slides[0].elements = []; window.bento.loadDoc(JSON.stringify(d)) })
+    await p.waitForTimeout(400)
+  }
+  const column = async (n) => {
+    await blank()
+    const s = Array.from({ length: n }, (_, i) => String(i % 10)).join('\n')
+    const t = Date.now()
+    await pasteOnCanvas(s)
+    r = await last()
+    return { ms: Date.now() - t - 300, whole: r.text === s, toast: r.toast }
+  }
+  await column(100)
+  const few = await column(3_000), many = await column(12_000)
+  ok(many.whole && /Text pasted/.test(many.toast) && !errors.length, `12,000 short lines are all in the box, selected, and it says so (${many.whole}, "${many.toast}", ${errors.length} errors)`)
+  ok(many.ms < Math.max(150, few.ms) * 10, `at a cost in proportion (3,000 lines ${few.ms} ms, 12,000 lines ${many.ms} ms)`)
+  const firstPage = async () => {
+    const dl = p.waitForEvent('download', { timeout: 30_000 })
+    await p.keyboard.press('ControlOrMeta+s')
+    const file = readFileSync(await (await dl).path(), 'utf8')
+    return [...file.matchAll(/ dir="(\w+)"[^>]*>[^<]*<br>/g)].map((m) => m[1]).join()
+  }
+  await column(3_000)
+  let dir = await firstPage()
+  ok(dir === 'ltr', `the saved first page states its direction (${dir})`)
+  await blank()
+  await pasteOnCanvas('1\n' + 'שלום\n'.repeat(1_500))
+  dir = await firstPage()
+  ok(dir === 'rtl', `right to left for Hebrew (${dir})`)
 
   ok(errors.length === 0, `no page errors ${errors.join('; ')}`)
 } finally {
