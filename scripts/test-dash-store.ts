@@ -377,6 +377,46 @@ roundTrip('a multi-patch commit', [
   ok(s.canUndo, 'and the most recent entries survive the trim')
 }
 
+{
+  // A STEP LARGER THAN THE WHOLE CAP. Deleting one wide column of a big sheet
+  // used to drop its own undo entry with everything older: Undo went grey and
+  // the automatic save wrote the file without the column.
+  const s = new Store(fresh())
+  const note = 'n'.repeat(1300)
+  const sheet = s.doc.sheets[0] as any
+  sheet.rids = [[1, 20_000]]
+  sheet.columns.push({ id: 'note', name: 'Note', type: 'text' })
+  sheet.data.note = { enc: 'raw', v: Array.from({ length: 20_000 }, () => note) }
+  const amount = () => sheet.data.amount.v[0]
+  const type = (v: number) => s.commit({ op: 'setCells', sheet: 'sh1', col: 'amount', rids: [1], v: [v] })
+  type(11)
+  s.commit({ op: 'removeColumn', sheet: 'sh1', col: 'note' })
+  ok(s.historyBytes > _internals.UNDO_BYTES && !sheet.data.note,
+    `fixture: one delete outweighs the whole cap (${(s.historyBytes / 1024 / 1024).toFixed(1)} MB)`)
+  ok(s.canUndo, 'the delete can still be undone')
+  s.runEdit('amount:1', { op: 'setCells', sheet: 'sh1', col: 'amount', rids: [1], v: [12] })
+  s.runEdit('amount:1', { op: 'setCells', sheet: 'sh1', col: 'amount', rids: [1], v: [123] })
+  s.undo()
+  ok(amount() === 11 && !sheet.data.note, 'a typing run after it is its own step, undone first')
+  s.undo()
+  ok(sheet.data.note?.v?.[19_999] === note && amount() === 11, 'the next undo brings the column back, and nothing else')
+  s.undo()
+  ok(amount() === 10 && !s.canUndo, 'the small edit before it is undone last')
+  s.redo(); s.redo()
+  ok(amount() === 11 && !sheet.data.note && s.canUndo && s.canRedo, 'redo replays the small edit, then the delete')
+  s.undo()
+  ok(sheet.data.note?.v?.length === 20_000, 'and the redone delete can be undone again')
+  // two steps over the cap: the older one goes, with everything before it
+  s.redo()
+  s.commit({ op: 'addColumn', sheet: 'sh1', column: { id: 'n2', name: 'N2', type: 'text' } as never, data: { enc: 'raw', v: Array.from({ length: 20_000 }, () => note) } } as never)
+  s.commit({ op: 'removeColumn', sheet: 'sh1', col: 'n2' })
+  ok(s.historyBytes < 2 * _internals.UNDO_BYTES, 'only ONE step over the cap is held, so history stays bounded')
+  s.undo()
+  ok(!!sheet.data.n2 && !sheet.data.note, 'the newest of the two comes back')
+  s.undo()
+  ok(!sheet.data.n2 && !sheet.data.note && !s.canUndo, 'and undo stops where the history was cut, never at a step in between')
+}
+
 // ------------------------------------------------------- precise invalidation
 {
   const s = new Store(fresh())
