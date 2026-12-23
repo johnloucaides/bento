@@ -8,11 +8,38 @@ The format (`bento/dash`, version `1`) is additive and stable — every version
 below opens files from every earlier version, and unknown fields are preserved.
 There is no server, so a break here would be permanent.
 
-**dash has not been released.** No version below has been published on
-bento.page; the versions are tagged development milestones, and the README's
-status is the authority. The first published version will say so here.
+**0.3.1 is the first version of dash published by jlbento.** No version below has
+been published on bento.page; the versions before 0.3.1 are tagged development
+milestones.
 
-## [0.3.0] — unreleased
+## [Unreleased]
+
+- **A very large edit can be undone.** Deleting a wide column or a sheet of a
+  very large workbook used to clear the undo history, that edit included, and
+  the automatic save then wrote the file without the data. The latest step is
+  now always kept, whatever its size.
+- **CSV export writes what the sheet shows.** Formula columns were exported
+  blank, and a cell holding a formula exported the old value under it. Both now
+  write their results, and corrected cells write the correction.
+- **A paste larger than the sheet adds the rows it needs,** in the same undo
+  step. Rows a filter prevents it from adding, and columns that do not fit, are
+  counted in a message. Before, they were dropped without a word. A paste of
+  100,000 rows or more takes seconds; it used to freeze the tab, and could
+  paste nothing.
+- **Excel files keep text such as `_x000D_`.** It used to come back as a line
+  break after an export and an import.
+- **A placed table with a min or max total opens with any number of rows.**
+  Past about 125,000 rows the workbook could not start.
+
+## [0.3.1] — 2026-12-20
+
+The first jlbento release (docs/jlbento-releases.md). It holds everything under
+0.3.0 below, which was never released on its own.
+
+- **Updates come from jlbento.** A file checks jlbento's own site and accepts
+  only a release signed with jlbento's key.
+
+## [0.3.0] — not released on its own
 
 The version that came out of watching somebody use 0.2.0.
 
@@ -52,22 +79,6 @@ The version that came out of watching somebody use 0.2.0.
   show #VALUE!. Now the cell stays open, the problem is shown under it, and Esc
   cancels. The formula bar does the same.
 - **CSV export no longer lets a cell run as a formula.** Text starting with `=`, `+`, `-`, `@`, a tab or a return is written with a leading `'`, so opening the CSV in Excel or Sheets shows it as text.
-- **A very large edit can be undone.** Deleting a wide column or a sheet of a
-  very large workbook used to clear the undo history, that edit included, and
-  the automatic save then wrote the file without the data. The latest step is
-  now always kept, whatever its size.
-- **CSV export writes what the sheet shows.** Formula columns were exported
-  blank, and a cell holding a formula exported the old value under it. Both now
-  write their results, and corrected cells write the correction.
-- **A paste larger than the sheet adds the rows it needs,** in the same undo
-  step. Rows a filter prevents it from adding, and columns that do not fit, are
-  counted in a message. Before, they were dropped without a word. A paste of
-  100,000 rows or more takes seconds; it used to freeze the tab, and could
-  paste nothing.
-- **Excel files keep text such as `_x000D_`.** It used to come back as a line
-  break after an export and an import.
-- **A placed table with a min or max total opens with any number of rows.**
-  Past about 125,000 rows the workbook could not start.
 - **Neutral title while sealed, matching the saved file's title.**
 - **A sealed workbook deletes this browser's earlier plaintext recovery copy and version history of itself** on open; other workbooks' copies are untouched.
 

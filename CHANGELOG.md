@@ -11,6 +11,13 @@ pre-1.0.
 
 ## [Unreleased]
 
+## [1.3.3] — 2026-12-20
+
+The first jlbento release (docs/jlbento-releases.md).
+
+- **Updates come from jlbento.** A file checks jlbento's own site and accepts
+  only a release signed with jlbento's key.
+
 ## [1.3.2] — 2026-12-10
 
 - **Security: update this file. This release fixes issues in live editing
