@@ -301,8 +301,9 @@ console.log('\nno size costs the author content\n')
   if (linear) ok(ms(2_000_000) < 20_000, 'and 2 MB of it passes too')
   const g = gateRestored(JSON.stringify({ ...live, theme: { ...live.theme, [K + 'a']: [['work']], [K + '…']: [] } }), live)
   ok(g?.lost?.length === 1, `a real key that equals a shortened one does not hide the loss (${JSON.stringify(g?.lost?.map((l) => l.field?.slice(-3)))})`)
-  const more = gateRestored(JSON.stringify({ ...live, 'slides/99/elements/0/x': 1 }), live)
-  ok(more?.lost?.length === 1, 'a key written to look like a path past the last slide is named, not thrown on')
+  let more: unknown[] | undefined
+  try { more = gateRestored(JSON.stringify({ ...live, 'slides/99/elements/0/x': 1 }), live)?.lost } catch { /* judged below */ }
+  ok(more?.length === 1, 'a key written to look like a path past the last slide is named, not thrown on')
 }
 {
   // a pattern repeated over megabytes ran out of stack, and the throw lost the offer
