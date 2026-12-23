@@ -18703,11 +18703,21 @@ and its mutant rig.
   computer lock everyone else out with messages it never finished.
 - **The disk limit is where things are stored,** not where rooms are opened: past it an edit is answered with the
   relay's own `storage-failed`, which clients keep and send again. A snapshot no larger than what it replaces is
-  still taken, because that is how a room gets smaller.
+  still taken, because that is how a room gets smaller. Size makes no difference: only the relay's own small
+  bookkeeping is exempt, by its name. When space returns, whoever was refused is disconnected once, because a client
+  sends what is missing when it connects.
+- **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
+  at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
+  allowance: a deck with 250 of them used up the one for opening documents.
+- **A reconnect checks that the room is still the same one.** Numbers start over when a room is made anew, and
+  "everything after 20" then skipped what others wrote there. The clients (kernel and dash) ask for the last frame
+  they know as well; a lower count or another frame under its number means a new room, and they ask from the start.
+  Rejected: a room id from the relay, which the deployed relay and older ones do not send.
 - **A picture reference is not proof that the picture is there.** `blobs.<key>` said "uploaded once", so after a room
   expired, its data was deleted or the document moved, nobody uploaded again and a copy older than the picture never
   got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time, one in all on a
-  reconnect) and puts back what is missing; a copy that lacks one asks again, less and less often. This is in the
+  reconnect) and puts back what is missing, one at a time, with new pictures going first and one that fails not
+  holding up the rest; a copy that lacks one asks again, less and less often. This is in the
   kernel session, because the public relay's 30-day expiry has the same hole. Rejected: dropping the references in
   the copy tool, which would help one of the three cases and rewrite synced state.
 - **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while

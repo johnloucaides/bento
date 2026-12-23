@@ -15,7 +15,9 @@
 //                      it all; a read-only copy sees edits and cannot make them;
 //                      a removed member is cut off; the server is killed in the
 //                      middle, edits are made while it is away, and everyone
-//                      has everything after it is back; one large edit
+//                      has everything after it is back; one large edit; the
+//                      server's data is deleted, and who was offline while
+//                      someone else wrote and left still gets it
 //   [picture]          a picture too large for an edit goes by the picture
 //                      store, and is still there for someone joining later; a
 //                      second person whose copy is older than the picture gets it
@@ -71,6 +73,19 @@ async function kill() {
   const gone = new Promise((r) => p.once('exit', r))
   p.kill('SIGKILL')
   await gone
+}
+
+/** A way to the server that can be cut: one person's Wi-Fi. */
+async function wifi() {
+  const socks = new Set<net.Socket>()
+  let on = true
+  const s = net.createServer((c) => {
+    if (!on) { c.destroy(); return }
+    const u = net.connect(port, '127.0.0.1')
+    for (const [x, y] of [[c, u], [u, c]]) { socks.add(x); x.pipe(y); x.on('error', () => {}); x.on('close', () => { socks.delete(x); y.destroy() }) }
+  })
+  await new Promise<void>((r) => { s.listen(0, '127.0.0.1', r) })
+  return { at: `ws://localhost:${(s.address() as net.AddressInfo).port}`, off() { on = false; for (const x of socks) x.destroy() }, on() { on = true }, end() { this.off(); s.close() } }
 }
 
 // --- the people ------------------------------------------------------------------
@@ -188,6 +203,39 @@ try {
     const fresh = await peer(app, clone(doc))
     ok(await has(fresh, 1, 'owner, while it was away') && await has(fresh, 2, 'member, while it was away'), 'and the server has it too')
     await fresh.end()
+
+    // the server's data is deleted: its room starts over, with lower numbers
+    {
+      const d2 = toHere({ ...clone(how.base), docId: `${how.base.docId}-anew`, collab: await owner.mint() })
+      const link = await wifi()
+      const a = await peer(app, toHere(clone(d2), link.at))
+      let b = await peer(app, clone(d2))
+      await isOpen(a); await isOpen(b)
+      for (let i = 0; i < 5; i++) { await how.edit(a, 1, `first ${i}`); await has(b, 1, `first ${i}`) }
+      const wipe = async () => { await kill(); rmSync(data, { recursive: true }); await up() }
+      await wipe()
+      await isOpen(a); await isOpen(b)
+      link.off()
+      await how.edit(b, 2, 'while A was offline')
+      await sleep(1200)
+      const fileB = await b.saved(); await b.end(); link.on()
+      ok(await has(a, 2, 'while A was offline', 45000), 'the data was deleted, one was offline while the other wrote and left: the first gets it')
+      // and when the new room has grown past where the first one was
+      b = await peer(app, fileB)
+      await isOpen(b)
+      link.off()
+      await wipe()
+      await isOpen(b)
+      await how.edit(b, 2, 'early in the new room')
+      await sleep(400)
+      for (let i = 0; i < 15; i++) { await how.edit(b, 1, `later ${i}`); await sleep(130) }
+      await sleep(800)
+      await b.end(); link.on()
+      // it tries again less and less often, and this was a while
+      ok(await has(a, 1, 'later 14', 45000) && await has(a, 2, 'early in the new room', 5000), 'also when the new room has more in it than the old one had')
+      await a.end(); link.end()
+      await isOpen(owner); await isOpen(member)
+    }
 
     // slides sends text a character at a time, so this is 1.3 MB on the wire, not
     // far under the relay's 1.9 MB

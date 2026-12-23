@@ -522,8 +522,9 @@ export class SyncSession {
     this.captureShadow(doc)
     this.assetInfo.clear()
     this.restoreDue = false
-    this.restoreRoom = null
-    this.restoreHold = { at: 0, n: 0 }
+    this.restored = { room: null, keys: new Set() }
+    this.restoreHold.clear()
+    this.restoreWait = { at: 0, n: 0 }
     this.missingHold = { at: 0, n: 0 }
     this.log = []
     this.logChanges++
@@ -699,6 +700,7 @@ export class SyncSession {
         continue
       }
       this.offloadHold.delete(k)
+      if (creds.room === this.restored.room) this.restored.keys.add(res.key)
       this.store.commit(() => {
         const d = this.store.doc
         ;(d.blobs ??= {})[k] = { key: res.key, mime: parsed.mime, size: parsed.bytes.length }
@@ -739,15 +741,20 @@ export class SyncSession {
     try { return await ask(ac.signal) } finally { clearTimeout(timer) }
   }
 
-  private uploadBlob(creds: BlobCredsT, bytes: Uint8Array): Promise<PutResult> {
-    return this.bounded((signal) => putBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, bytes, signal))
+  private uploadBlob(creds: BlobCredsT, bytes: Uint8Array, absent = false): Promise<PutResult> {
+    return this.bounded((signal) => putBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, bytes, signal, absent))
   }
 
-  /** Set when the relay was (re)joined: does it still have our pictures? */
+  /** Set when the relay was (re)joined, until every picture is dealt with. */
   private restoreDue = false
-  /** the room where every one of them has been asked for */
-  private restoreRoom: string | null = null
-  private restoreHold = { at: 0, n: 0 }
+  /** ... and until the first answer: is what was there still there? */
+  private restoreProbe = false
+  /** the pictures known to be in `room` */
+  private restored = { room: null as string | null, keys: new Set<string>() }
+  /** one picture that could not be stored: not before `at` */
+  private restoreHold = new Map<string, { at: number; n: number }>()
+  /** all of them: the relay cannot be reached, or is busy, or refuses us */
+  private restoreWait = { at: 0, n: 0 }
 
   /**
    * Put back pictures the relay no longer has. A `blobs` reference says that the
@@ -757,51 +764,78 @@ export class SyncSession {
    * reference and never sent them again.
    *
    * One HEAD per picture at the first join of a room. Rooms lose their pictures
-   * all together, so a later rejoin asks for one, and for the rest only when
-   * that one is gone. It writes nothing to the document: the references stand.
+   * all together, so a later rejoin asks for one it had, and for the rest only
+   * when that one is gone. A pass that is interrupted goes on where it was. It
+   * writes nothing to the document: the references stand.
    */
   private async restorePass() {
-    if (!this.restoreDue || Date.now() < this.restoreHold.at) return
+    if (!this.restoreDue || Date.now() < this.restoreWait.at) return
     const doc = this.store.doc
     const role = doc.collab?.role
-    const ours = role === 'reader' || role === 'audience' ? []
+    const ours = new Map(role === 'reader' || role === 'audience' ? []
       : Object.entries(doc.blobs ?? {}).filter(([k, ref]) => typeof ref?.key === 'string' && typeof doc.assets?.[k] === 'string')
-    if (!ours.length) { this.restoreDue = false; return }
+        .map(([k, ref]) => [ref.key, k] as const))
+    if (!ours.size) { this.restoreDue = false; return }
     const docId = this.docId
     const creds = (await this.uploadCreds())?.creds
     if (!creds || this.docId !== docId) return // the heartbeat asks again
-    this.restoreDue = false
-    let known = this.restoreRoom === creds.room
-    const asked = new Set<string>()
-    for (const [k, ref] of ours) {
-      if (asked.has(ref.key)) continue
-      asked.add(ref.key)
-      const there = await this.bounded((signal) => hasBlob(creds, ref.key, signal))
+    if (this.restored.room !== creds.room) this.restored = { room: creds.room, keys: new Set() }
+    const have = this.restored.keys
+    if (this.restoreProbe) {
+      this.restoreProbe = false // not after the answer: the relay may be joined again meanwhile
+      // the last one: someone else who is putting them back begins with the first
+      const one = [...ours.keys()].filter((key) => have.has(key)).pop()
+      if (one) {
+        const there = await this.bounded((signal) => hasBlob(creds, one, signal))
+        if (this.docId !== docId) return
+        if (there === 'unknown') { this.restoreProbe = true; return this.restoreLater() }
+        if (there !== 'here') have.clear()
+      }
+    }
+    let waiting = false
+    // those that failed before come last: a failed upload can also break the
+    // connection the next request goes out on, and that ends the pass
+    const failed = (key: string) => this.restoreHold.has(key) ? 1 : 0
+    for (const [key, k] of [...ours].sort((a, b) => failed(a[0]) - failed(b[0]))) {
+      if (have.has(key)) continue
+      const hold = this.restoreHold.get(key)
+      if (hold && Date.now() < hold.at) { waiting ||= hold.at < Infinity; continue }
+      const there = await this.bounded((signal) => hasBlob(creds, key, signal))
       if (this.docId !== docId) return
-      if (there === 'unsupported') return
-      if (there === 'here') { if (known) return; continue }
-      let failed = there === 'unknown'
-      if (!failed) {
-        known = false
-        this.restoreRoom = null // if this stops half way, the next pass asks for all
+      if (there === 'unsupported') { this.restoreDue = false; return }
+      if (there === 'unknown') return this.restoreLater()
+      if (there === 'missing') {
         let bytes: Uint8Array | undefined
         try { bytes = dataUriToBytes(doc.assets?.[k] ?? '')?.bytes } catch { /* malformed data URI */ }
         // only the picture the reference names, never whatever stands there now
-        if (!bytes || await blobKey(creds.rawKey, bytes) !== ref.key) continue
-        const res = await this.uploadBlob(creds, bytes)
+        const res = bytes && await blobKey(creds.rawKey, bytes) === key ? await this.uploadBlob(creds, bytes, true) : null
         if (this.docId !== docId) return
-        failed = !res.ok && (res.reason === 'network' || res.reason === 'forbidden')
+        if (!res?.ok) {
+          // A write ticket from before the room was made anew, or a busy relay,
+          // says nothing about this picture. Anything else may be only about this
+          // one (too big for the space or the time there is): the others go on.
+          if (res?.reason === 'forbidden' || (res?.reason === 'network' && res.status === 429)) return this.restoreLater()
+          const n = (hold?.n ?? 0) + 1
+          const again = res?.reason === 'network'
+          this.restoreHold.set(key, { at: again ? Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS) : Infinity, n })
+          waiting ||= again
+          if (this.offloadAgain) return
+          continue
+        }
       }
-      if (failed) {
-        // not reachable, or a write ticket from before the room was made anew
-        const n = this.restoreHold.n + 1
-        this.restoreHold = { at: Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS), n }
-        this.restoreDue = true
-        return
-      }
+      if (this.restoreProbe) return // joined again meanwhile: ask first
+      have.add(key)
+      this.restoreHold.delete(key)
+      this.restoreWait = { at: 0, n: 0 }
+      if (this.offloadAgain) return // an edit, maybe a new picture: that one first, then on from here
     }
-    this.restoreRoom = creds.room
-    this.restoreHold = { at: 0, n: 0 }
+    if (!this.restoreProbe) this.restoreDue = waiting
+  }
+
+  /** Go on with the pictures later; soon, if the last try got anywhere. */
+  private restoreLater() {
+    const n = this.restoreWait.n + 1
+    this.restoreWait = { at: Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS), n }
   }
 
   private missingHold = { at: 0, n: 0 }
@@ -810,11 +844,13 @@ export class SyncSession {
   private retryMissing() {
     const doc = this.store.doc
     if (!Object.keys(doc.blobs ?? {}).some((k) => !doc.assets?.[k])) { this.missingHold = { at: 0, n: 0 }; return }
-    if (Date.now() < this.missingHold.at || !this.blobCreds()) return
+    if (this.retrying || Date.now() < this.missingHold.at || !this.blobCreds()) return
     const n = this.missingHold.n + 1
     this.missingHold = { at: Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS), n }
-    void this.resolveBlobs()
+    this.retrying = true
+    void this.resolveBlobs().finally(() => { this.retrying = false })
   }
+  private retrying = false
 
   /**
    * The other direction: a peer published a reference we have no bytes for.
@@ -849,6 +885,7 @@ export class SyncSession {
         // either way and the shadow needs no update.
         const d = this.store.doc
         ;(d.assets ??= {})[k] = bytesToDataUri(bytes, ref.mime)
+        this.missingHold = { at: Math.min(this.missingHold.at, Date.now() + OFFLOAD_HOLD_MS), n: 0 } // they are coming: soon again
         for (const ev of this.host.changeEvents) this.store.emit(ev)
       } finally {
         this.fetching.delete(ref.key)
@@ -1699,7 +1736,9 @@ export class SyncSession {
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
     const fork = this.forkPending
     this.forkPending = false
-    this.restoreDue = true
+    this.restoreDue = this.restoreProbe = true
+    this.restoreHold.clear()
+    this.restoreWait = { at: 0, n: 0 }
     void this.offloadAssets()
     this.missingHold = { at: 0, n: 0 }
     void this.resolveBlobs()

@@ -16,17 +16,20 @@
 //   [paths]    nothing in an address chooses a file
 //   [frames]   the WebSocket framing, against raw bytes and Node's own client
 //   [floods]   connections, messages and readers that never read are bounded,
-//              and a refused connection leaves no room behind
+//              and a refused connection leaves no room behind; one computer's
+//              silent connections do not keep another one out
 //   [memory]   who fills it with messages they never finish is dropped, not the
 //              person who types; from one address or from many
 //   [disk]     past the limit edits and pictures are refused by name, what is
-//              there stays, and a snapshot makes space again
+//              there stays, and a snapshot makes space again; small edits are no
+//              exception; who was refused is called back when there is space
 //   [stored]   an ack means stored: kill -9 straight after it, and the edit is
 //              there; a full disk is never acknowledged, and recovers
 //   [expiry]   30 idle days end a room and its pictures; time the server was
 //              switched off does not end it at the next start
 //   [show]     a show whose presenter was cut off by a restart ends
-//   [pictures] upload, fetch, dedupe, cut-off uploads, limits
+//   [pictures] upload, fetch, dedupe, cut-off uploads, limits; many of them do
+//              not use up what opening documents may
 //   [quiet]    nothing printed names a document or a token
 //   [relink]   the page's "use this server" changes the address and nothing else
 
@@ -356,6 +359,32 @@ try {
     ok(quick.code === null, 'while one that does answer stays')
     await stop(r)
   }
+  if (process.platform === 'linux') { // where every 127.x.x.x is this computer
+    const r = await start({ limits: { connections: 6, socketsPerAddress: 15, firstRequestMs: 700 } })
+    const silent = []
+    let reopen = true
+    const open = (n) => {
+      const s = net.connect({ port: r.port, host: '127.0.0.1', localAddress: '127.0.0.2' })
+      silent[n] = s
+      s.on('error', () => {})
+      s.on('close', () => { if (reopen) setTimeout(open, 100, n) })
+    }
+    for (let n = 0; n < 150; n++) open(n)
+    await sleep(500)
+    let answered = 0
+    for (let n = 0; n < 15; n++) { answered += await http(r.port, '/').then((p) => p.status === 200, () => 0); await sleep(100) }
+    ok(answered === 15, `another computer opens 150 connections, says nothing, and opens each again when it is closed: this one is answered ${answered} times of 15`)
+    ok((await join_(r.port, 'rHERE')).open, 'and opens a document')
+    reopen = false
+    ok(await until(() => silent.every((s) => s.destroyed)), 'silent connections are closed')
+    const drip = net.connect(r.port, '127.0.0.1')
+    drip.on('error', () => {})
+    drip.write('GET / HTTP/1.1\r\nx-a: ')
+    const t = setInterval(() => { if (drip.writable) drip.write('a') }, 50)
+    ok(await until(() => drip.destroyed, 3000), 'and so is one that never comes to the end of its question')
+    clearInterval(t)
+    await stop(r)
+  }
 
   H('[memory] who fills it is who goes')
   {
@@ -423,6 +452,24 @@ try {
     back.send(op(14, 500_000))
     ok((await back.find((f) => f.ctl === 'ack' || f.ctl === 'refused'))?.q === 7, 'and edits are stored again')
     await stop(r)
+    {
+      const r = await start({ limits: { disk: 1_000_000, silenceMs: 1200 } })
+      const all = await Promise.all(Array.from({ length: 5 }, (_, n) => join_(r.port, `rSMALL${n}`)))
+      for (const c of all) for (let n = 0; n < 100; n++) c.send(op(n, 3900))
+      const said = (ctl) => all.reduce((sum, c) => sum + c.got.filter((f) => f.ctl === ctl).length, 0)
+      await until(() => said('ack') + said('refused') === 500)
+      ok(r.store.roomBytes <= 1_050_000 && said('refused') > 200, `2 MB of small edits, a limit of 1 MB: ${said('ack')} are stored, ${said('refused')} refused, ${r.store.roomBytes} bytes are there`)
+      r.store.limit = r.store.roomBytes // not a byte left
+      all[0].send(op('tiny', 5))
+      ok((await all[0].find((f) => f.k === 'ftiny'))?.code === 'storage-failed', 'and with nothing left, the smallest one too')
+      const pic = await http(r.port, `/b/rSMALL0/${'z'.repeat(24)}?tok=${TOK}`, { method: 'PUT', headers: { 'content-length': 20_000 }, body: Buffer.alloc(20_000) })
+      ok(pic.status === 503 && await r.roomFor('rSMALL0').storage.get('b:' + 'z'.repeat(24)) === undefined, `a refused picture leaves no note of itself either (${pic.status})`)
+      await sleep(800)
+      ok(all.every((c) => c.code === null), 'while it is full nobody is sent away')
+      await r.roomFor('rSMALL4').run((o) => o.state.storage.deleteAll())
+      ok(await until(() => all.every((c) => c.code === 1013), 3000), 'when there is space again, those who were refused are, so that they connect and send what is missing')
+      await stop(r)
+    }
     const full = await start({ limits: { disk: 1000 } })
     ok(statusPage(full.status(true)).html.includes('This server is full') && !(await join_(full.port, 'rNEW')).open, 'a full server says so on its page, and takes no new document')
     await stop(full)
@@ -510,6 +557,14 @@ try {
     ok((await http(r.port, at('d'), { method: 'PUT', headers: { 'content-length': 9_000_000 } })).status === 413, 'over 8 MB is refused before it is sent')
     agent.destroy()
     await stop(r)
+    const q = await start({ limits: { requestsPerAddress: 20 } })
+    await join_(q.port, 'rPIC')
+    const ask = async (n, tok) => { const s = {}; for (let x = 0; x < n; x++) { const { status } = await http(q.port, at('e', tok), { method: 'HEAD' }); s[status] = (s[status] ?? 0) + 1 } return JSON.stringify(s) }
+    const many = await ask(100)
+    ok(many === '{"404":100}' && (await http(q.port, '/')).status === 200 && (await join_(q.port, 'rOTHER')).open, `a document asks for 100 pictures, five times what may be opened: all are answered (${many}), and so are the page and another document`)
+    const guess = await ask(30, 'wrongtoken0123')
+    ok(guess === '{"403":20,"429":10}', `without the document’s token only so many (${guess})`)
+    await stop(q)
   }
 
   H('[quiet] what it prints')

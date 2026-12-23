@@ -16,6 +16,10 @@ pre-1.0.
   deck moved to another server, someone whose copy was older than the picture saw
   an empty box. A copy that has the picture now sends it again when it is opened,
   and the others pick it up.
+- **A document that was open while its live session was made anew keeps up.** When
+  the session had expired, or the sync server's data was deleted, a copy that lost its
+  connection for a moment could miss what others wrote meanwhile, without a sign of
+  it, until it was opened again. It now notices and fetches everything.
 
 ## [1.3.3] — 2026-12-20
 

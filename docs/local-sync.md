@@ -98,6 +98,11 @@ after you last saved yours, you get it from the server, or, once the server has
 lost it, from the next person who opens a copy that has it (see **Pictures when you
 change servers** above). The same goes for text.
 
+After deleting the folder, save and reload every document that was open meanwhile, on
+every computer. One saved by bento/slides 1.3.3, bento/dash 0.3.1 or older does not
+notice that the server started afresh, and could miss what others change until it is
+reloaded. Newer ones notice by themselves.
+
 A document that nobody opens for 30 days is forgotten by the server, as on the
 public one, and its pictures with it. Opening a copy brings back what that copy
 holds.
@@ -110,10 +115,11 @@ holds.
 - Anyone who has a copy of a document can open it, as with the public server.
 - With `--lan`, anyone on the network can connect and take up space, but cannot
   open a document they have no copy of. There are limits on connections, speed,
-  memory and disk use. At 20 GB the server stores no more edits or pictures, and its
-  page says so; documents keep their changes and send them again later. Do not use
-  it on a network you do not trust, and do not open it to the internet: it has no
-  `https` of its own.
+  memory and disk use, most of them for each computer, so that one cannot lock out
+  the others. At 20 GB the server stores no more edits or pictures, large or small,
+  and its page says so; documents keep their changes and send them again when there
+  is space. Do not use it on a network you do not trust, and do not open it to the
+  internet: it has no `https` of its own.
 - Other websites cannot use it. There is one gap: a document opened as a file looks
   the same to the server as a page that hides where it comes from. Such a page could
   take up space. It could not read or change your documents.

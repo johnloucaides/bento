@@ -22,6 +22,7 @@ import { offlineEnabled } from '../update.ts'
 import { netWebSocket, SandboxedError, sharedStorageOrigin } from '../net.ts'
 import { appConfig } from '../app.ts'
 import { b64u } from './blobs.ts'
+import { Bookmark } from './bookmark.ts'
 
 /** the app's store, structurally — see session.ts HostStore */
 type Store = HostStore
@@ -247,7 +248,7 @@ export type OnlineStatus = 'connecting' | 'open' | 'closed'
 /** A frame written to (or parked for) the relay. `ops` is set for persisted op
  *  batches — the only frames the relay acks, and the only ones whose refusal
  *  has to reach the session (an unsendable op must leave the resend log). */
-type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean }
+type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean; /** its iv */ i?: string }
 
 let frameSeq = 0
 /** Short opaque per-frame id. Emitted FIRST in the envelope so the relay can
@@ -333,7 +334,7 @@ export class OnlineTransport implements Transport {
    * the in-memory CRDT state it was earned with. A fresh join replays from
    * the room's snapshot (or 0); reconnects of THIS session resume from here.
    */
-  private seq = 0
+  private bookmark = new Bookmark()
 
   constructor(
     room: string,
@@ -494,14 +495,6 @@ export class OnlineTransport implements Transport {
     this.connect()
   }
 
-  private lastSeq(): number {
-    return this.seq
-  }
-
-  private saveSeq(q: number) {
-    if (q > this.seq) this.seq = q
-  }
-
   private setStatus(s: OnlineStatus) {
     this.status = s
     this.onStatus?.(s)
@@ -512,7 +505,7 @@ export class OnlineTransport implements Transport {
     this.setStatus('connecting')
     let ws: WebSocket
     try {
-      ws = netWebSocket(`${this.url}&since=${this.lastSeq()}`, { relay: true })
+      ws = netWebSocket(`${this.url}&since=${this.bookmark.since()}`, { relay: true })
     } catch (e) {
       // A sandboxed embed (Teams/SharePoint preview) refuses every socket at
       // the net chokepoint, permanently and identically — retrying would only
@@ -789,7 +782,7 @@ export class OnlineTransport implements Transport {
       // sign the ciphertext so the relay verifies authorship while blind.
       if (this.signKey) env.g = await signFrame(this.signKey, enc.i, enc.d)
       const text = JSON.stringify(env)
-      if (text.length <= this.frameMax || n === 1) return { id, text, ops: part, bytes: enc.i.length + enc.d.length, tries: 0 }
+      if (text.length <= this.frameMax || n === 1) return { id, text, ops: part, bytes: enc.i.length + enc.d.length, tries: 0, i: enc.i }
     }
   }
 
@@ -866,14 +859,20 @@ export class OnlineTransport implements Transport {
     if (env.ctl === 'audcount') { if (typeof env.n === 'number') this.hooks.onShowCount?.(env.n); return }
     if (env.ctl === 'ack' || env.ctl === 'ready') {
       // one ack = the oldest un-acked persisted frame landed
+      const acked = env.ctl === 'ack' ? this.awaitingAck.shift() : undefined
       if (env.ctl === 'ack') {
-        this.awaitingAck.shift()
         this.stopAckWait()
         this.stalls = 0
         this.pump()
       }
       if (typeof env.q === 'number') {
-        this.saveSeq(env.q)
+        if (env.ctl === 'ack') this.bookmark.saw(env.q, acked?.i ?? null)
+        else if (!this.bookmark.ready(env.q)) {
+          // The room was made anew and this replay left some of it out. The next
+          // connection asks for all of it; until then nothing is sent (inReplay).
+          this.ws?.close()
+          return
+        }
         this.maybeSnapshot(env.q)
       }
       if (env.ctl === 'ready' && typeof env.q !== 'number') {
@@ -909,6 +908,8 @@ export class OnlineTransport implements Transport {
       return
     }
     if (!env.i || !env.d || !this.key) return
+    // by arrival, not when it is decrypted: `ready` must not overtake it
+    if (typeof env.q === 'number') this.bookmark.saw(env.q, env.i, env.snap !== 1)
     let payload: unknown
     try {
       const pt = await crypto.subtle.decrypt(
@@ -920,7 +921,6 @@ export class OnlineTransport implements Transport {
     } catch {
       return // wrong key / corrupted — ignore
     }
-    if (typeof env.q === 'number') this.saveSeq(env.q)
     // ——— broadcast reception (audience side). These arrive pre-routed by the
     // relay, which only fans them to audience sockets and verified every
     // signed one; the payload is under Ke, which only show participants hold.

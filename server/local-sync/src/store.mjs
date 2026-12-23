@@ -31,9 +31,12 @@ const GONE = Symbol('deleted')
 const layer = () => ({ wiped: false, map: new Map(), alarm: undefined })
 const empty = (l) => !l.wiped && l.map.size === 0 && l.alarm === undefined
 
-/** Values up to this size are bookkeeping (counts, alarms, a token): they are
- *  written even past the disk limit, or a full server could not free anything. */
+/** Bookkeeping (counts, alarms, a token) up to this size is written even past
+ *  the disk limit, or a full server could not free anything. */
 const SMALL = 4096
+/** What people send is not bookkeeping at any size: edits, snapshots, a show, and
+ *  the note that a picture is counted (there is one for each). */
+const CONTENT = /^(?:op:|snap$|show:(?:op:|snap$)|b:)/
 
 /** Opens (or makes) the data folder. Throws with .code 'IN_USE' when another server has it. */
 export class Store {
@@ -179,7 +182,7 @@ class RoomStorage {
 
   // --- around one message (host.mjs) ------------------------------------------
 
-  begin() { this.current = layer(); this.startedAt = this.failures; this.full = false }
+  begin() { this.current = layer(); this.startedAt = this.failures; this.full = false; this.refused = 0 }
 
   /** Keep what this message wrote. False: a disk write failed under it, or it threw. */
   end(keep = true) {
@@ -216,7 +219,7 @@ class RoomStorage {
   }
 
   /**
-   * Past the disk limit nothing of any size is stored. The relay expects that a
+   * Past the disk limit nothing people send is stored, however small. The relay expects that a
    * put of an edit or a snapshot can fail and tells the sender by name
    * ('storage-failed'), after which the document keeps the edit and sends it
    * again when it reconnects. It expects no such thing of its other puts, so
@@ -227,8 +230,9 @@ class RoomStorage {
    */
   async put(key, value) {
     const text = JSON.stringify(value)
-    if (text.length > SMALL && !this.store.fits(text.length) && !(key === 'snap' && await this.frees(value, text.length))) {
-      if (key !== 'snap' && !key.startsWith('op:')) this.full = true
+    if ((text.length > SMALL || CONTENT.test(key)) && !this.store.fits(text.length) && !(key === 'snap' && await this.frees(value, text.length))) {
+      if (key.startsWith('op:')) this.refused = text.length
+      else if (key !== 'snap') this.full = true
       throw Object.assign(new Error('this server is full'), { code: 'FULL' })
     }
     this.current.map.set(key, text)

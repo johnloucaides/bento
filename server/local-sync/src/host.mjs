@@ -50,8 +50,17 @@ export const LIMITS = {
   silenceMs: 70_000,
   connections: 500,
   connectionsPerAddress: 200,
-  /** New connections (or picture requests) from one address in 10 s. */
+  /** Connections of any kind from one address: those above, and what is not (yet)
+   *  one of them. Whoever opens more is refused, not everyone else. */
+  socketsPerAddress: 250,
+  /** A connection has to have asked for something this long after it opened. */
+  firstRequestMs: 10_000,
+  /** New documents opened, and looks at the page, from one address in 10 s. */
   requestsPerAddress: 600,
+  /** Picture requests from one address in 10 s, counted apart: a document with
+   *  hundreds of pictures asks for each of them, for everyone who opens it. Only
+   *  requestsPerAddress of them may be without the document's token. */
+  picturesPerAddress: 6000,
   /** Messages from one connection in 10 s; the relay itself ignores those over 200. */
   messages: 2000,
   /** Messages from one connection waiting for the relay. */
@@ -137,7 +146,7 @@ class LiveRoom {
   }
 
   /** Run one event on the relay's Room, then store, then speak, then answer. */
-  run(fn) {
+  run(fn, refused) {
     this.busy++
     const work = this.queue.then(async () => {
       this.storage.begin()
@@ -146,6 +155,7 @@ class LiveRoom {
       try { result = await fn(this.object) } catch (e) { error = e }
       // the relay swallows what a message throws; this one has to be known here
       if (this.storage.full) error ??= Object.assign(new Error('this server is full'), { code: 'FULL' })
+      if (this.storage.refused) refused?.(this.storage.refused)
       const out = this.outbox
       this.outbox = []
       // A connection the relay refused must not leave a room behind: one that
@@ -218,6 +228,7 @@ export class LocalRelay {
     this.conns = new Map() // WsConn → address
     this.perAddress = new Map() // address → what its connections hold
     this.recent = new Map()
+    this.sockets = new Map() // address → how many, of any kind
     this.budget = new Budget(this.limits.memory)
     this.trouble = null // the last disk problem, for the status page
     this.stopping = false
@@ -252,10 +263,13 @@ export class LocalRelay {
   }
 
   listen(host, port) {
-    const s = createServer({ requestTimeout: 300_000, headersTimeout: 10_000, keepAliveTimeout: 10_000, maxHeaderSize: 16_384 })
-    s.maxConnections = this.limits.connections + 100
-    s.on('request', (req, res) => { this.request(req, res).catch(() => { res.destroy() }) })
+    const s = createServer({ requestTimeout: 300_000, headersTimeout: 10_000, connectionsCheckingInterval: 5000, keepAliveTimeout: 10_000, maxHeaderSize: 16_384 })
+    // well over one address's share, so that one alone never gets here
+    s.maxConnections = this.limits.connections + 2 * this.limits.socketsPerAddress
+    s.on('connection', (socket) => this.arrived(socket))
+    s.on('request', (req, res) => { clearTimeout(req.socket.silence); this.request(req, res).catch(() => { res.destroy() }) })
     s.on('upgrade', (req, socket, head) => {
+      clearTimeout(socket.silence)
       socket.on('error', () => {})
       this.upgrade(req, socket, head).catch(() => socket.destroy())
     })
@@ -263,6 +277,23 @@ export class LocalRelay {
     return new Promise((resolve, reject) => {
       s.once('error', reject)
       s.listen({ host, port, exclusive: true }, () => { s.removeListener('error', reject); s.on('error', () => {}); this.servers.push(s); resolve(s) })
+    })
+  }
+
+  /** Before anything is asked: only so many from one address, and not for long.
+   *  Node's own limits here are checked now and then, and count from the first byte. */
+  arrived(socket) {
+    const ip = plainIp(socket.remoteAddress)
+    const n = (this.sockets.get(ip) ?? 0) + 1
+    if (n > this.limits.socketsPerAddress) return void socket.destroy()
+    this.sockets.set(ip, n)
+    socket.silence = setTimeout(() => socket.destroy(), this.limits.firstRequestMs)
+    socket.silence.unref()
+    socket.on('close', () => {
+      clearTimeout(socket.silence)
+      const left = this.sockets.get(ip) - 1
+      if (left) this.sockets.set(ip, left)
+      else this.sockets.delete(ip)
     })
   }
 
@@ -362,17 +393,25 @@ export class LocalRelay {
     } catch { return false }
   }
 
-  tooFast(ip) {
+  /** One more `what` from `ip`: how many in these 10 s? `more` 0 only asks. */
+  count(what, ip, more = 1) {
     const now = Date.now()
-    let r = this.recent.get(ip)
-    if (!r || now - r.since > 10_000) { r = { since: now, n: 0 }; this.recent.set(ip, r) }
-    return ++r.n > this.limits.requestsPerAddress
+    const key = `${what} ${ip}`
+    let r = this.recent.get(key)
+    if (!r || now - r.since > 10_000) { r = { since: now, n: 0 }; if (more) this.recent.set(key, r) }
+    return r.n += more
+  }
+
+  tooFast(req) {
+    const ip = plainIp(req.socket.remoteAddress)
+    if (!pathOf(req).startsWith('/b/')) return this.count('request', ip) > this.limits.requestsPerAddress
+    return this.count('picture', ip) > this.limits.picturesPerAddress || this.count('stranger', ip, 0) >= this.limits.requestsPerAddress
   }
 
   gate(req) {
     if (!this.goodHost(req)) return { status: 421, text: 'this server does not answer to that name' }
     if (!this.goodOrigin(req)) return { status: 403, text: 'pages from that website may not use this server' }
-    if (this.tooFast(plainIp(req.socket.remoteAddress))) return { status: 429, text: 'too many requests' }
+    if (this.tooFast(req)) return { status: 429, text: 'too many requests' }
     return null
   }
 
@@ -404,6 +443,7 @@ export class LocalRelay {
     if (!/^\/(?:d\/[A-Za-z0-9._-]{1,80}|b\/[A-Za-z0-9._-]{1,80}\/[A-Za-z0-9_-]{16,64})$/.test(path)) return say(404, 'not found')
     if (this.stopping) return say(503, 'stopping')
     const out = await worker.fetch(this.relayRequest(req), this.env)
+    if (out.status === 400 || out.status === 403) this.count('stranger', plainIp(req.socket.remoteAddress))
     // its 500 carries a stack trace, which names folders on this computer
     if (out.status === 500) return say(500, 'the room could not be opened')
     res.writeHead(out.status, { ...Object.fromEntries(out.headers), 'x-content-type-options': 'nosniff' })
@@ -465,7 +505,7 @@ export class LocalRelay {
           waitingBytes += size
           conn.queue(size)
           if (waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
-          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data)).catch((e) => {
+          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }).catch((e) => {
             // what the relay says itself when an edit cannot be stored
             if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
           }).then(() => {
@@ -483,7 +523,7 @@ export class LocalRelay {
     if (this.stopping) conn.close(1001, 'server stopping')
   }
 
-  /** Every few seconds: ping the quiet, drop the gone and the stuck. */
+  /** Every few seconds: ping the quiet, drop the gone and the stuck, call back who was refused. */
   sweep() {
     const now = Date.now()
     for (const c of this.conns.keys()) {
@@ -492,6 +532,9 @@ export class LocalRelay {
       else if (quiet > this.limits.silenceMs / 2) c.ping()
     }
     for (const [ip, r] of this.recent) if (now - r.since > 10_000) this.recent.delete(ip)
+    // An edit was refused for want of space, and now there is space for it. A
+    // document sends what is missing here when it connects, and only then.
+    for (const c of this.conns.keys()) if (c.wants && this.store.fits(c.wants)) { c.wants = 0; c.close(1013, 'there is space again') }
   }
 
   // --- what people are told -------------------------------------------------------

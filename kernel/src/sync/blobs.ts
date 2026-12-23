@@ -259,7 +259,7 @@ const url = (e: BlobEndpoint, key: string) =>
 
 export type PutResult =
   | { ok: true; key: string; deduped: boolean }
-  | { ok: false; reason: 'too-large' | 'unsupported' | 'network' | 'forbidden' | 'room-full' }
+  | { ok: false; reason: 'too-large' | 'unsupported' | 'network' | 'forbidden' | 'room-full'; /** what the relay answered, if it did */ status?: number }
 
 /**
  * Encrypt and upload. Returns the key to put in the op. Dedupe is a HEAD
@@ -270,20 +270,21 @@ export type PutResult =
  * caller should fall back to inlining, NOT treat it as an error.
  */
 /** `signal` aborts both requests; an aborted upload reads as 'network', so
- *  the caller's failure path (backoff) handles a relay that never answers. */
-export async function putBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, bytes: Uint8Array, signal?: AbortSignal): Promise<PutResult> {
+ *  the caller's failure path (backoff) handles a relay that never answers.
+ *  `absent`: the caller just asked, and it is not there. */
+export async function putBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, bytes: Uint8Array, signal?: AbortSignal, absent = false): Promise<PutResult> {
   if (encodedSize(bytes.length) > MAX_BLOB) return { ok: false, reason: 'too-large' }
   const key = await blobKey(rawRoomKey, bytes)
   try {
-    const head = await netFetch(url(e, key), { method: 'HEAD', signal }, RELAY)
-    if (head.status === 200) {
+    const head = absent ? null : await netFetch(url(e, key), { method: 'HEAD', signal }, RELAY)
+    if (head?.status === 200) {
       // The cache holds ciphertext only. Encrypting here costs one AES pass and
       // saves this tab a refetch; it runs off the return path.
       void encodeBlob(rawRoomKey, bytes).then((enc) => cachePut(key, enc), () => {})
       return { ok: true, key, deduped: true }
     }
-    if (head.status === 501) return { ok: false, reason: 'unsupported' }
-    if (head.status === 403) return { ok: false, reason: 'forbidden' }
+    if (head?.status === 501) return { ok: false, reason: 'unsupported' }
+    if (head?.status === 403) return { ok: false, reason: 'forbidden' }
     const body = await encodeBlob(rawRoomKey, bytes)
     const res = await netFetch(url(e, key), {
       method: 'PUT', body: body as BodyInit, signal,
@@ -295,7 +296,7 @@ export async function putBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, bytes: Ui
     // 507: the room's total blob quota is exhausted. Permanent for this room
     // until it expires — the caller must not retry in a loop.
     if (res.status === 507) return { ok: false, reason: 'room-full' }
-    if (!res.ok) return { ok: false, reason: 'network' }
+    if (!res.ok) return { ok: false, reason: 'network', status: res.status }
     void cachePut(key, body) // the encrypted bytes we just uploaded, never `bytes`
     return { ok: true, key, deduped: false }
   } catch {

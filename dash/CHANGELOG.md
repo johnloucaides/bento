@@ -30,6 +30,10 @@ milestones.
   break after an export and an import.
 - **A placed table with a min or max total opens with any number of rows.**
   Past about 125,000 rows the workbook could not start.
+- **A workbook that was open while its live session was made anew keeps up.**
+  After the session expired, or the sync server's data was deleted, a copy that
+  lost its connection for a moment could miss what others wrote meanwhile until
+  it was opened again. It now notices and fetches everything.
 
 ## [0.3.1] — 2026-12-20
 

@@ -30,6 +30,7 @@ import type { Frame, RefusalCode, SyncSession, Transport } from './session.ts'
 import { offlineEnabled } from '../../../kernel/src/update.ts'
 import { netWebSocket } from '../../../kernel/src/net.ts'
 import { lsGet, lsSet } from '../../../kernel/src/storage.ts'
+import { Bookmark } from '../../../kernel/src/sync/bookmark.ts'
 import { carryThroughRotation, collabForReader, collabForInvite } from '../../../kernel/src/docfields.ts'
 
 export const DEFAULT_SYNC_HOST = 'wss://sync.bento.page'
@@ -215,7 +216,7 @@ export type OnlineStatus = 'connecting' | 'open' | 'closed'
 /** A frame written to (or parked for) the relay. `ops` is set for persisted op
  *  batches — the only frames the relay acks, and the only ones whose refusal
  *  has to reach the session (an unsendable op must leave the resend log). */
-type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number }
+type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; /** its iv */ i?: string }
 
 let frameSeq = 0
 /** Short opaque per-frame id, emitted FIRST in the envelope so the relay can
@@ -266,7 +267,7 @@ export class OnlineTransport implements Transport {
    * the in-memory CRDT state it was earned with. A fresh join replays from the
    * room's snapshot (or 0); reconnects of THIS session resume from here.
    */
-  private seq = 0
+  private bookmark = new Bookmark()
   private docId = ''
   private inReplay = true
   private snapInFlight = false
@@ -383,7 +384,7 @@ export class OnlineTransport implements Transport {
     this.setStatus('connecting')
     let ws: WebSocket
     try {
-      ws = netWebSocket(`${this.url}&since=${this.seq}`)
+      ws = netWebSocket(`${this.url}&since=${this.bookmark.since()}`)
     } catch {
       // Offline is a decision, not an outage: retrying would spin until the
       // switch flips, and net.ts has closed anything already open anyway.
@@ -578,9 +579,15 @@ export class OnlineTransport implements Transport {
       return
     }
     if (env.ctl === 'ack' || env.ctl === 'ready') {
-      if (env.ctl === 'ack') this.awaitingAck.shift()
+      const acked = env.ctl === 'ack' ? this.awaitingAck.shift() : undefined
       if (typeof env.q === 'number') {
-        if (env.q > this.seq) this.seq = env.q
+        if (env.ctl === 'ack') this.bookmark.saw(env.q, acked?.i ?? null)
+        else if (!this.bookmark.ready(env.q)) {
+          // The room was made anew and this replay left some of it out. The next
+          // connection asks for all of it.
+          this.ws?.close()
+          return
+        }
         this.maybeSnapshot(env.q)
       }
       if (env.ctl === 'ready') {
@@ -602,6 +609,8 @@ export class OnlineTransport implements Transport {
       return
     }
     if (!env.i || !env.d || !this.key) return
+    // by arrival, not when it is decrypted: `ready` must not overtake it
+    if (typeof env.q === 'number') this.bookmark.saw(env.q, env.i, env.snap !== 1)
     let payload: unknown
     try {
       const pt = await crypto.subtle.decrypt(
@@ -613,7 +622,6 @@ export class OnlineTransport implements Transport {
     } catch {
       return // wrong key / corrupted — ignore
     }
-    if (typeof env.q === 'number' && env.q > this.seq) this.seq = env.q
     if (env.snap === 1) {
       if (!this.vouched(env)) return
       const s = payload as { doc: DashDoc; state: SyncStateJSON }
@@ -704,7 +712,7 @@ export class OnlineTransport implements Transport {
         // sign it so the relay can vouch for it (peers refuse an unstamped one)
         env = { ...enc, g: await signFrame(this.signKey, enc.i, enc.d) }
       }
-      this.write({ id, text: JSON.stringify(env), ops, bytes: enc.i.length + enc.d.length, tries: 0 })
+      this.write({ id, text: JSON.stringify(env), ops, bytes: enc.i.length + enc.d.length, tries: 0, i: enc.i })
     })()
   }
 
