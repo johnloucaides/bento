@@ -53,6 +53,11 @@ jobs:
         # undo/redo and a bounded native save, read back. Metrics are the
         # baseline for porting the slides performance work.
         run: node scripts/test-spaces-large-doc-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs spaces
       - name: A sealed space writes nothing readable (spaces, Chromium)
         # The build:sealtest shell booted identity-sealed through the shared
         # helper, plus a password space: no recovery snapshot or version in

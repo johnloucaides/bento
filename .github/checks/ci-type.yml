@@ -94,6 +94,11 @@ jobs:
           npm run build:single --prefix type
       - name: The can't-open message shows the file's details as text
         run: node scripts/test-type-cantopen-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs type
 
   type-fields-browser:
     runs-on: ubuntu-latest

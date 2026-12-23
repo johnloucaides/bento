@@ -247,4 +247,8 @@ export const zhHans: Catalog = {
   "Once saved, older versions of bento/draw open this drawing read-only and may draw its connectors differently.": "保存后，旧版本的 bento/draw 会以只读方式打开此绘图，其连接符的画法可能不同。",
   "That drawing was made by a newer bento/draw, so it cannot replace this one here. Nothing was changed. Opened as its own file, it can be viewed.": "该绘图由较新版本的 bento/draw 创建，因此无法在此替换当前绘图。未做任何更改。将其作为单独的文件打开即可查看。",
   "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此文件太大，此浏览器无法打开：其中的文档约 {n} MB，上限约为 536 MB。所有内容仍在文件中。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文档已变得太大，无法保存：超过约 536 MB 的文件将无法再次打开。未写入任何内容，磁盘上的文件保持原样。请删除或缩小图片等较大的内容，然后重新保存。",
+  "Not saved": "未保存",
+  "Save an untouched copy…": "另存副本，原文件不动…",
 }

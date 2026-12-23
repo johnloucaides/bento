@@ -48,6 +48,11 @@ jobs:
         # and passes the splice gate. If this goes red the file people would
         # be handed does not work, whatever the node rigs say.
         run: node scripts/test-draw-boot-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs draw
       - name: Large drawing edit, recovery and native save benchmark
         # A 21 MB generated drawing (40,000 labelled shapes and connectors) in
         # the packaged shell: edits, full recovery checkpoints, undo/redo and a

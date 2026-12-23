@@ -54,7 +54,7 @@
 import './saveui.css'
 import { afterPendingWrites, copyLanding, saveRevision, savingFor, type Acknowledge } from './saving.ts'
 import {
-  saveFile, serializeAuto, writeUpdatedFileAs, canWriteInPlace, adoptFileHandle,
+  saveFile, serializeAuto, DocTooLargeError, writeUpdatedFileAs, canWriteInPlace, adoptFileHandle,
   isEncryptionActive, setEncryptionPassword,
 } from '../../kernel/src/save.ts'
 import { clearRecovery, clearVersions } from '../../kernel/src/autosave.ts'
@@ -112,7 +112,7 @@ export function toast(message: string): void {
  */
 function confirmBudget(doc: DashDoc): boolean {
   const bytes = docBytes(doc)
-  if (bytes <= docBudget(canWriteInPlace())) return true
+  if (bytes <= docBudget(canWriteInPlace()) || bytes === Infinity) return true
   const mb = (bytes / 1024 / 1024).toFixed(1)
   const how = canWriteInPlace()
     ? t('Saving will take a moment.')
@@ -243,8 +243,10 @@ export function installSaveMenu(host: SaveMenuHost): SaveMenu {
     toast(t('This file was updated. Reload to run the new version before saving again.'))
     return true
   }
-  const failed = (err: unknown): void =>
+  const failed = (err: unknown): void => {
+    if (err instanceof DocTooLargeError) return // said on screen (main.ts onTooLargeToSave)
     toast(t('Save failed — {why}').replace('{why}', err instanceof Error ? err.message : String(err)))
+  }
 
   // FILE operations only, as in slides: everything that goes to OTHER PEOPLE —
   // the reading copy, an invite, a view-only follower — lives in Share.

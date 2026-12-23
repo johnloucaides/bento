@@ -1328,4 +1328,13 @@ export const pt: Catalog = {
   "Optional. Used instead of Logo when the editor is dark.": "Opcional. Usado no lugar do Logotipo quando o editor está escuro.",
   "Kept because someone else changed it": "Mantido porque outra pessoa o alterou",
   "This is jlbento. Updates come from {site}.": "Este é o jlbento. As atualizações vêm de {site}.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Este arquivo é grande demais para ser aberto neste navegador: o documento tem cerca de {n} MB e o limite é de cerca de 536 MB. Tudo continua no arquivo.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Este documento ficou grande demais para ser salvo: um arquivo com mais de cerca de 536 MB não poderia ser aberto de novo. Nada foi gravado, então o arquivo no disco está como antes. Remova ou reduza imagens ou outros conteúdos grandes e salve novamente.",
+  "Not saved": "Não salvo",
+  "This file could not be opened": "Não foi possível abrir este arquivo",
+  "Nothing has been changed. Close this tab rather than saving over it.": "Nada foi alterado. Feche esta aba em vez de salvar por cima do arquivo.",
+  "Save an untouched copy…": "Salvar uma cópia intacta…",
+  "The document block is not valid JSON — {detail}.": "O bloco do documento não é JSON válido — {detail}.",
+  "This is not a bento/slides document — {detail}.": "Isso não é um documento bento/slides — {detail}.",
+  "The document block holds no slide that can be read.": "O bloco do documento não contém nenhum slide que possa ser lido.",
 }

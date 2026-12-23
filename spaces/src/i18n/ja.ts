@@ -1035,4 +1035,7 @@ export const ja: Catalog = {
   "Download this document as its own .bento.html file": "この文書を単独の .bento.html ファイルとしてダウンロード",
   "This page holds a document this workspace cannot open ({format}).": "このページには、このワークスペースで開けない文書が含まれています（{format}）。",
   "This page holds a {format} document. Open this file in jlbento workspace to edit it.": "このページには {format} 文書が含まれています。編集するには、このファイルを jlbento workspace で開いてください。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "このファイルは大きすぎて、このブラウザーでは開けません。ドキュメントは約 {n} MB で、上限は約 536 MB です。内容はすべてファイルに残っています。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "このドキュメントは大きくなりすぎたため保存できません。約 536 MB を超えるファイルは、もう一度開くことができません。何も書き込んでいないので、ディスク上のファイルは元のままです。画像などの大きな内容を削除または縮小してから、もう一度保存してください。",
+  "Not saved": "保存されていません",
 }

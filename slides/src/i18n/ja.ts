@@ -1330,4 +1330,13 @@ export const ja: Catalog = {
   "Optional. Used instead of Logo when the editor is dark.": "任意。エディターがダークのときに「ロゴ」の代わりに使われます。",
   "Kept because someone else changed it": "他の人が変更したため、そのまま残しました",
   "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "このファイルは大きすぎて、このブラウザーでは開けません。ドキュメントは約 {n} MB で、上限は約 536 MB です。内容はすべてファイルに残っています。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "このドキュメントは大きくなりすぎたため保存できません。約 536 MB を超えるファイルは、もう一度開くことができません。何も書き込んでいないので、ディスク上のファイルは元のままです。画像などの大きな内容を削除または縮小してから、もう一度保存してください。",
+  "Not saved": "保存されていません",
+  "This file could not be opened": "このファイルを開けませんでした",
+  "Nothing has been changed. Close this tab rather than saving over it.": "何も変更されていません。上書き保存せずに、このタブを閉じてください。",
+  "Save an untouched copy…": "元のままのコピーを保存…",
+  "The document block is not valid JSON — {detail}.": "ドキュメントブロックが正しい JSON ではありません — {detail}。",
+  "This is not a bento/slides document — {detail}.": "これは bento/slides のドキュメントではありません — {detail}。",
+  "The document block holds no slide that can be read.": "ドキュメントブロックに、読み取れるスライドがありません。",
 }

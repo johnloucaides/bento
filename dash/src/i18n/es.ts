@@ -977,4 +977,7 @@ export const es: Catalog = {
   "This column": "Esta columna",
   "Time": "Hora",
   "This is jlbento. Updates come from {site}.": "Esto es jlbento. Las actualizaciones vienen de {site}.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Este archivo es demasiado grande para abrirlo en este navegador: su documento ocupa unos {n} MB y el límite es de unos 536 MB. Todo sigue en el archivo.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Este documento ha crecido demasiado para guardarlo: un archivo de más de unos 536 MB no podría volver a abrirse. No se ha escrito nada, así que el archivo en disco sigue como estaba. Elimine o reduzca imágenes u otro contenido grande y vuelva a guardar.",
+  "Not saved": "No se ha guardado",
 }

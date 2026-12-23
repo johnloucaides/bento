@@ -60,6 +60,14 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **A code block keeps how it starts.** Its first line lost its indent, and blank
   lines above it were lost, on the page, when a version was restored and when
   the block was next edited. Files that were only opened and saved kept them.
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
 
 ## [0.1.2] — 2026-12-21
 

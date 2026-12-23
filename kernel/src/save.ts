@@ -78,10 +78,128 @@ function consumeTestSeal() {
   })
 }
 
+// --- documents too large to open --------------------------------------------
+//
+// V8 strings stop at 2^29-24 UTF-16 units, and Chromium does not throw at that
+// edge, it answers with an EMPTY string: `textContent` of a longer block is '',
+// `outerHTML` of a page holding one is '', and so is `btoa` past it. Read
+// naively, a 540 MB document is therefore "no document" (every app then opened
+// its sample, and the next save offered to replace the real file with it), and
+// a save can write a file that no longer opens. So: a block is asked whether it
+// holds text it cannot give back, and nothing is written past the limit.
+
+/** The longest string Chromium can hold, and so the longest file it can open. */
+export const MAX_FILE_CHARS = 2 ** 29 - 24
+
+/** The document is past MAX_FILE_CHARS: it cannot be read, or must not be written. */
+export class DocTooLargeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DocTooLargeError'
+  }
+}
+
+/** The characters `#bento-doc` holds, asked of its text nodes: those still know
+ *  their length when `textContent` cannot return what is in them. */
+function embeddedDocChars(): number {
+  let n = 0
+  for (const node of Array.from(document.getElementById(DATA_BLOCK_ID)?.childNodes ?? [])) {
+    n += (node as CharacterData).length ?? 0
+  }
+  return n
+}
+
+/** 0 when this file's document can be read (or there is none, as in an untouched
+ *  shell); otherwise its size in characters. An app asks this BEFORE it reads:
+ *  a file that answers anything but 0 is refused, never opened as the sample. */
+export function embeddedDocTooLarge(): number {
+  const block = document.getElementById(DATA_BLOCK_ID)
+  if (!block || block.textContent) return 0
+  return embeddedDocChars()
+}
+
+/** The document's text; null for a block that is missing or empty. THROWS for
+ *  one that holds a document too large to read, so that an app which did not ask
+ *  embeddedDocTooLarge() stops at boot instead of starting its sample over it. */
 export function readEmbeddedDoc(): string | null {
+  if (embeddedDocTooLarge()) throw new DocTooLargeError('bento: the document in this file is too large for this browser to read')
   const block = document.getElementById(DATA_BLOCK_ID)
   const text = block?.textContent?.trim()
   return text || null
+}
+
+/**
+ * This file as it arrived, for a page that refuses to open it: the shell as
+ * captured at boot around the document block's own text, never parsed and never
+ * joined into one string, so it works for a block of any size. (`outerHTML` of
+ * the page is no substitute: it is empty past the limit, and by then the page
+ * holds the refusal instead of the app.) Named after the open file.
+ */
+export function saveUntouchedCopy(): void {
+  if (!pristine) throw new Error('capturePristine() was not called at boot')
+  const clone = pristine.cloneNode(true) as Document
+  for (const el of Array.from(clone.querySelectorAll(TRANSIENT_SELECTOR))) el.remove()
+  const block = clone.getElementById(DATA_BLOCK_ID)
+  const nodes = Array.from(block?.childNodes ?? []) as CharacterData[]
+  const marker = `bento-untouched-${Math.random().toString(36).slice(2)}`
+  if (block) block.textContent = marker
+  const [before, after = ''] = ('<!DOCTYPE html>\n' + clone.documentElement.outerHTML).split(marker)
+  const parts: Blob[] = [new Blob([before])]
+  for (const node of nodes) {
+    for (let i = 0; i < node.length;) {
+      let part = node.substringData(i, 1 << 22)
+      // never cut a surrogate pair: each half alone would become U+FFFD
+      if (i + part.length < node.length && /[\ud800-\udbff]$/.test(part)) part = part.slice(0, -1)
+      parts.push(new Blob([part]))
+      i += part.length
+    }
+  }
+  parts.push(new Blob([after]))
+  downloadFile(new Blob(parts, { type: 'text/html' }), openedFileName() ?? 'untouched-copy.bento.html')
+}
+
+let tooLargeText = (): string => 'The document is too large to save.'
+let tooLargeShow: (message: string) => void = () => {}
+let tooLargeSaid = false
+
+/** What the app says when a save is refused because the file could not be opened
+ *  again. `text` is asked for each time (the reader's language can change) and
+ *  is also the error's message. An automatic save says it once, then not again
+ *  until something has been saved. */
+export function onTooLargeToSave(text: () => string, show: (message: string) => void): void {
+  tooLargeText = text
+  tooLargeShow = show
+}
+
+/** The engine's own "that string would be too long", in Chromium's and Firefox's words. */
+const stringTooLong = (err: unknown): boolean =>
+  err instanceof Error && /string length|allocation size overflow/i.test(err.message)
+
+/** Run one write's preparation; a document past the limit is reported, and
+ *  refused, before a picker opens or the old file is touched. */
+async function refuseTooLarge<T>(prepare: () => Promise<T>, automatic = false): Promise<T> {
+  try {
+    const out = await prepare()
+    if (out) tooLargeSaid = false
+    return out
+  } catch (err) {
+    if (!(err instanceof DocTooLargeError) && !stringTooLong(err)) throw err
+    const refusal = new DocTooLargeError(tooLargeText())
+    if (!automatic || !tooLargeSaid) tooLargeShow(refusal.message)
+    tooLargeSaid = true
+    throw refusal
+  }
+}
+
+/** Characters `text` takes once its `<` are escaped for the block. */
+function escapedLength(text: string): number {
+  let n = text.length
+  for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) n += 5
+  return n
+}
+
+function assertFits(chars: number): void {
+  if (chars > MAX_FILE_CHARS) throw new DocTooLargeError(tooLargeText())
 }
 
 /**
@@ -182,6 +300,7 @@ function scrubNul(root: Node): void {
 
 /** Serialize a raw data-block body into an app shell. */
 function serializeBody(shell: Document, body: string, doc: KernelDoc): string {
+  assertFits(escapedLength(body))
   const clone = shell.cloneNode(true) as Document
 
   // Runtime-injected DOM is not part of the shell (see TRANSIENT_SELECTOR).
@@ -234,7 +353,11 @@ function serializeBody(shell: Document, body: string, doc: KernelDoc): string {
       : appConfig().appName
   }
 
-  const html = '<!DOCTYPE html>\n' + clone.documentElement.outerHTML
+  const outer = clone.documentElement.outerHTML
+  // Empty is the browser's answer for a page longer than a string can be.
+  if (!outer) throw new DocTooLargeError(tooLargeText())
+  const html = '<!DOCTYPE html>\n' + outer
+  assertFits(html.length)
   // Belt-and-braces: an unescaped close tag anywhere in generated output would
   // corrupt the file; this should never trigger given the escaping above.
   // Count occurrences with indexOf instead of splitting the multi-megabyte string into an array.
@@ -671,6 +794,7 @@ async function encryptBody(json: string, password: string): Promise<string> {
   const key = await deriveKey(password, salt, ENC_ITERATIONS)
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: iv as BufferSource }, key, new TextEncoder().encode(json))
+  assertFits(ct.byteLength / 3 * 4) // btoa past the limit is '', an envelope nothing opens
   const env: EncEnvelope = {
     format: 'bento/enc', v: 1, it: ENC_ITERATIONS,
     salt: eb64.enc(salt), iv: eb64.enc(iv), data: eb64.enc(new Uint8Array(ct)),
@@ -700,6 +824,7 @@ async function sealBody(json: string, kdoc: CryptoKey): Promise<string> {
   crypto.getRandomValues(iv)
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: iv as BufferSource }, await bodyKeyFor(kdoc, salt), new TextEncoder().encode(json))
+  assertFits(ct.byteLength / 3 * 4)
   const env: EncEnvelope = {
     format: 'bento/enc', v: 1, kdf: 'hkdf-kdoc',
     salt: eb64.enc(salt), iv: eb64.enc(iv), data: eb64.enc(new Uint8Array(ct)),
@@ -748,8 +873,8 @@ export async function encodeDocBody(doc: KernelDoc): Promise<string> {
   return docText(doc)
 }
 
-export async function serializeDocInto(shell: Document, doc: KernelDoc): Promise<string> {
-  return serializeBody(shell, await encodeDocBody(doc), doc)
+export async function serializeDocInto(shell: Document, doc: KernelDoc, automatic = false): Promise<string> {
+  return refuseTooLarge(async () => serializeBody(shell, await encodeDocBody(doc), doc), automatic)
 }
 
 /** Encryption-aware serializeFile. */
@@ -785,6 +910,8 @@ function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtm
   if (opening < 0 || html.indexOf('>', opening) !== start - 1 ||
       !html.slice(opening, start).includes(DOC_BLOCK_ID_ATTR) ||
       html.slice(start + slot.length, start + slot.length + SCRIPT_CLOSE.length) !== SCRIPT_CLOSE) return null
+  // The parts are never one string here, but whoever opens the file makes them one.
+  if (!body.fitsIn(MAX_FILE_CHARS - html.length)) throw new DocTooLargeError(tooLargeText())
   const guard = () => {
     if (isBodySealed() || sealRevision !== revision) throw new Error('Seal changed during save')
   }
@@ -818,10 +945,12 @@ export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | 
 const isPreparedHtml = (html: HtmlOutput): html is PreparedPlainHtml =>
   typeof html !== 'string' && !(html instanceof Blob)
 
-async function prepareSaveOutput(doc: KernelDoc): Promise<HtmlOutput> {
-  const prepared = pristine && !(window as any).__bentoHost
-    ? preparePlainHtmlInto(pristine, doc) : null
-  return prepared ?? await serializeAuto(doc)
+async function prepareSaveOutput(doc: KernelDoc, automatic = false): Promise<HtmlOutput> {
+  if (!pristine) throw new Error('capturePristine() was not called at boot')
+  const shell = pristine
+  const prepared = (window as any).__bentoHost ? null
+    : await refuseTooLarge(async () => preparePlainHtmlInto(shell, doc), automatic)
+  return prepared ?? await serializeDocInto(shell, doc, automatic)
 }
 
 export function suggestedFileName(doc: KernelDoc, suffix = ''): string {
@@ -1490,7 +1619,7 @@ export const hasFileHandle = () => fileHandle !== null
 /** Silent file write-back of an already detached, app-prepared revision.
  * Unlike arbitrary updated HTML, this can use the native bounded writer. */
 export async function writeDocumentRevision(doc: KernelDoc): Promise<void> {
-  const html = await prepareSaveOutput(doc)
+  const html = await prepareSaveOutput(doc, true)
   await writeHeld(html, isPreparedHtml(html) ? html.guard : undefined)
 }
 
