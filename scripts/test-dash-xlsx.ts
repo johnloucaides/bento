@@ -121,6 +121,28 @@ const have = (cmd: string, ...args: string[]): boolean => {
     'a control character is stripped (XML cannot carry it and Excel calls the file corrupt); tab stays')
 }
 
+{
+  // Text that LOOKS like the escape. Unescaped on the way out it came back as
+  // a carriage return — here and, by the same convention, in Excel.
+  ok(escapeXml('code_x000D_0') === 'code_x005F_x000D_0', 'a literal _x000D_ has its underscore escaped')
+  ok(escapeXml('a_b _x1_ _xyz_') === 'a_b _x1_ _xyz_', 'CONTROL: other underscores are untouched')
+  const odd = ['code_x000D_0', '_x0041_', '_x005F_', '_x005F_x000D_', '_x000D_x000A_', '__x000d__', 'a\nb', '_x00', 'plain']
+  for (const v of odd) ok(unescapeXml(escapeXml(v)) === v, `${JSON.stringify(v)} survives there and back`)
+  const parsed = parseDoc(JSON.stringify({
+    format: 'bento/dash', version: 1, docId: 'd', title: 't',
+    sheets: [{
+      id: 's', name: 'S', kind: 'table', rids: [[1, odd.length]],
+      columns: [{ id: 'c', name: 'Code_x000D_', type: 'text' }],
+      data: { c: { enc: 'raw', v: odd } }, steps: [],
+    }],
+  }))
+  const back = parsed.ok ? await importXlsx((await exportXlsx(parsed.doc, {})).bytes as never) : null
+  const sheet = back?.sheets[0]
+  const got = sheet ? odd.map((_, i) => readCell(sheet.data[sheet.columns[0].id], i)) : []
+  ok(JSON.stringify(got) === JSON.stringify(odd), `the whole workbook round trip keeps every one (${JSON.stringify(got)})`)
+  ok(sheet?.columns[0].name === 'Code_x000D_', 'and a column name that looks like it')
+}
+
 // ============================================ FORMULAS THAT MUST NOT GO LIVE
 {
   ok(liveFormula('A1*2').ok, 'plain arithmetic goes live')
