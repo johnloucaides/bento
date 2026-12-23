@@ -94,6 +94,12 @@ export interface ContrastReading {
 /** A box in the element's own (unrotated) frame, slide px. */
 export interface Area { x: number; y: number; w: number; h: number }
 
+/** At most this many areas are sampled, evenly spaced from the first to the last:
+ *  a text of thousands of lines has one each, and this runs at every selection. */
+const AREAS_MAX = 200
+const spaced = (areas: Area[]): Area[] => areas.length <= AREAS_MAX ? areas
+  : Array.from({ length: AREAS_MAX }, (_, i) => areas[Math.round(i * (areas.length - 1) / (AREAS_MAX - 1))])
+
 /**
  * The element's contrast against its backdrop, worst over an N×N grid of
  * points (cell centres, in the element's rotated frame) across each of
@@ -110,7 +116,7 @@ export function measureContrast(el: SlideElement, slide: Slide, n = 5, areas?: A
   const a = ((el.rotation || 0) * Math.PI) / 180
   let worst: ContrastReading | null = null
   const samples: number[] = []
-  for (const box of areas?.length ? areas : [{ x: el.x, y: el.y, w: el.w, h: el.h }]) {
+  for (const box of areas?.length ? spaced(areas) : [{ x: el.x, y: el.y, w: el.w, h: el.h }]) {
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
         // the cell centre in the element's frame, turned onto the slide

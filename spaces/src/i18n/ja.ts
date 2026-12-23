@@ -11,6 +11,11 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "Showing rows {from} to {to} of {total}.": "{total} 行のうち {from}～{to} 行目を表示しています。",
+  "Showing {n} of {total} columns.": "{total} 列のうち {n} 列を表示しています。",
+  "Show all": "すべて表示",
+  "Show more": "さらに表示",
+  "That text comes from another page or field — change it there": "このテキストは別のページまたはフィールドのものです。元の場所で変更してください",
   "A card for an address you type": "入力したアドレスのカード",
   "A card that opens a page": "ページを開くカード",
   "A daily entry can be saved as a template too — its date is not saved with it.": "日次のページもテンプレートとして保存できます。その日付は保存されません。",
@@ -838,6 +843,7 @@ export const ja: Catalog = {
   "A callout kept its words and its kind, in a plain panel.": "コールアウトは文字と種類を保ち、装飾のないパネルになりました。",
   "A canvas became a slide; the card sizes were chosen here.": "キャンバスはスライドになりました。カードの大きさはこちらで決めています。",
   "A table was too tall for one slide and continues on the next.": "表が 1 枚に収まらず、次のスライドへ続いています。",
+  "A table was too big to split; the rest of its rows are all on its last slide.": "表が大きすぎて分割しきれないため、残りの行はすべて最後のスライドにあります。",
   "A board became a table of the rows it stood for.": "ボードは、それが表していた行の表になりました。",
   "A block this build does not know became its text.": "このビルドが知らないブロックは、その文字になりました。",
   "A block with nothing in it was left out.": "中身のないブロックは除きました。",

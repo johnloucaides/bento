@@ -13,6 +13,16 @@ import type { Catalog } from '../../i18n'
 export const label = '한국어'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "복사한 내용의 일부를 붙여 넣지 못했습니다",
+  "That copy could not be pasted": "복사한 내용을 붙여 넣지 못했습니다",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "한 번에 복사하기에는 너무 많습니다. 슬라이드나 항목을 더 적게 나누어 복사하세요.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total}자 중 처음 {n}자만 붙여 넣었습니다. 나머지는 다른 텍스트 상자에 붙여 넣으세요.",
+  "Part of this copy can’t be restored": "이 사본의 일부를 복원할 수 없습니다",
+  "These parts are not valid and would be left out:": "다음 부분은 올바르지 않아 제외됩니다:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "버전 기록은 전체 사본을 최근 버전 20개 안에 최대 30일 동안 보관합니다.",
+  "Version history keeps the complete copy until you save.": "버전 기록은 저장할 때까지 전체 사본을 보관합니다.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "전체 사본을 여기에 보관할 수 없습니다. 제외된 부분은 사라집니다.",
+  "Restore the rest": "나머지 복원",
   "View": "보기",
   "Current slide": "현재 슬라이드",
   "Slide thumbnails": "슬라이드 미리보기 이미지",

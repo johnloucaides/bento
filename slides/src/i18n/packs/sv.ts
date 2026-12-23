@@ -18,6 +18,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Svenska'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "En del av det kopierade kunde inte klistras in",
+  "That copy could not be pasted": "Det kopierade kunde inte klistras in",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Det är för mycket att kopiera på en gång. Kopiera färre bilder eller objekt åt gången.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Bara de första {n} av {total} tecken klistrades in. Klistra in resten i en annan textruta.",
+  "Part of this copy can’t be restored": "En del av den här kopian kan inte återställas",
+  "These parts are not valid and would be left out:": "De här delarna är ogiltiga och skulle utelämnas:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Versionshistorik behåller hela kopian bland de senaste 20 versionerna, i högst 30 dagar.",
+  "Version history keeps the complete copy until you save.": "Versionshistorik behåller hela kopian tills du sparar.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Hela kopian kan inte behållas här. De utelämnade delarna går förlorade.",
+  "Restore the rest": "Återställ resten",
   "View": "Visa",
   "Current slide": "Aktuell bild",
   "Slide thumbnails": "Bildminiatyrer",

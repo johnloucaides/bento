@@ -18677,3 +18677,66 @@ and its mutant rig.
 - **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
+
+## 2026-12-23 — Offsets into merged text are anchored to its tokens (bento/type)
+
+- **Problem.** A bento/type block's `marks`, `notes`, `refs`, `cites` and `fields` are offsets into its text. The
+  text merges token by token, those lists as whole-value registers. Two people typing in front of one inline
+  formula at the same moment left its mark off by one person's letters: `Q\frac{a}{b`, the last brace plain text.
+- **Decision.** A document shape may name such lists (`DocShape.offsets`). A `set` on one then carries, beside its
+  value, which token each offset is next to (`SetOp.at`), the state keeps that for the winning value
+  (`SyncStateJSON.off`), and every replica reads the winner against the text it has. It is a function of merged
+  state alone, so replicas agree. Only bento/type names any; slides and spaces mint the bytes they always did.
+- **Text edits are finer there.** One diff with several changes in it is one text op per change, not one from the
+  first change to the last, or what lies between would be deleted and typed again under the other person's anchors.
+- **Mixed versions.** Both fields are ignored by a build that does not know them. It uses the offsets as sent, as
+  before, so until the next edit of that list its copy can show them a few characters away from a newer one's.
+- **Not solved.** Of two lists changed at the same moment one still wins whole: a formula or a bold that the other
+  person had just added loses its mark. Comments are anchored in a document-level register and are not covered.
+
+## 2026-12-23 — bento/slides: a restore has no size ceiling, and says what it leaves out
+
+- **Decision.** The gate a recovery copy or version passes (`slides/src/restoregate.ts` `gateRestored`) keeps
+  every check of kind: known keys, enums, colours, URL schemes, characters that break out of CSS or an
+  attribute, nesting depth. It applies none of the size and count ceilings of `untrusted.ts` `LIMITS`
+  (`withOwnSizes`). `guardOpenedDoc`, which runs on every file opened, drops them too.
+- **Why.** The ceilings are for a clip somebody else wrote. A file of any size opens and saves, so on a restore
+  they only deleted the author's own large content: a 26 MB video, a 66,000-character note, a 2,001-row table.
+- **Denial of service.** Another local file can write to this store, so the input stays untrusted. What it can
+  cost is bounded by the stored string, which is read and parsed whole before the gate runs either way, as long
+  as every check costs in proportion to its value. One did not: `parseThemeRef` was cubic in a run of spaces, and
+  only the ceiling had hidden it. It is linear now, and `test-slides-restore-gate.ts` holds the patterns to that
+  with adversarial values. A new check behind this gate must be linear too. Nesting keeps a ceiling (64), because
+  that guards the stack. A report (`Dropped`) names a key by its first 80 characters and lists at most 10,000
+  parts: one long key repeated in every path was quadratic. The list of losses never lists what a value holds
+  and never looks up a shortened name: many drops can share one, and a real key can equal it.
+- **Opening a deck does not run the gate.** The banner needs to know that the stored copy is a deck and differs
+  from the open one, so `recoveryOffered` parses and compares, and no more. The gate runs when Restore is
+  pressed. A copy it cannot compare, or that makes the gate throw, is still offered and still stored.
+- **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
+  it and asks before the open document is replaced, and first puts the complete copy where auto-save does not
+  write over it (`keepWhole`): Version history, or, where that cannot take it (a sandboxed host frame has no
+  IndexedDB), inside the recovery copy itself, beside the current work (`heldCopies`), and listed in Version
+  history from there. The same happens before the first auto-save while the banner is unanswered. So neither the
+  complete copy nor the current work costs the other. Holding auto-save back instead was tried and lost the
+  restored work in a crash. An older shell ignores the extra key.
+- **The dialog says only what was read back.** Version history: the last 20 versions, 30 days. The answer is
+  checked again at every press of Restore and before every version added while the banner stands, and the copy
+  is added again once it is not among the newer ten: 20 saves pushed it out while the dialog still promised it.
+  A copy that came back whole, or that the author turned down, is held no longer. Held: until a save
+  that reached a file. A download does not count, because a frame without `allow-downloads` drops one silently and
+  the page cannot tell. If both do not fit the host's cap, new work is not backed up and the editor says so. If the
+  copy can be kept nowhere, the dialog says that. An entry of Version history that is asked about is not copied
+  until the author says yes: each press followed by Cancel added a copy and pushed the oldest version out. After
+  the yes the copy is made and looked for, and if it is not where the dialog said, the dialog asks again.
+- **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
+  elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
+  names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as
+  such; its JSON is never pasted as text. Cut is refused when any item is too large to paste back.
+- **A long selection is edited off the page** (`slides/src/editor/bigedit.ts`). One pasted box now holds thousands
+  of lines, and the browser lays the box out again for each node an edit removes or moves: typing over 2,000 lines
+  took 14 s, bold 40 s. Past 300 nodes the edit runs on a copy, which is swapped in. The browser's undo does not
+  see that, nor the links and lists converted while typing, so the module keeps every state of the open box, and
+  from the first such edit until the box closes undo and redo are its own. Mixing them with the browser's steps lost
+  text. Capping the lines of a pasted box instead was rejected: it costs the author text. Still the browser's, and
+  slow: a heading or list over part of such a box, or a heading over a list of hundreds of items.

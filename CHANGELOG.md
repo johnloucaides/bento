@@ -23,6 +23,28 @@ pre-1.0.
 - **A save that could not be opened again is refused.** A document that has
   grown past that size is not written: the file on disk stays as it was, and a
   message says what to do.
+- **Restoring your work brings all of it back.** Restore, after a crash or from
+  Version history, silently left out large content: a video over about 24 MB, a
+  text box or notes over 64 KB, a table over 2,000 rows, a chart of thousands
+  of points, a slide of more than 5,000 elements. They now come back whole. If
+  a part of a copy is damaged and can't be restored, Bento names it and asks
+  first. Version history keeps the complete copy, and Bento says for how long.
+  Editing before you answer the Restore question no longer replaces that copy.
+- **Pasting long text keeps it.** Text pasted onto a slide was cut at 4,000
+  characters without a word, and long fenced code lost its box. A text box now
+  takes about 65,000, and past that the message says how much was pasted. Of
+  many small fenced blocks, the first 500 become code (or about 200,000
+  characters of code) and the rest stays text. Between many blocks, a very long
+  run of formulas is cut the same way, and the message says so.
+- **Text of many short lines is quick to draw.** A column of thousands of
+  numbers in one text box froze the editor for seconds, at every open too. So did
+  typing over all of it, deleting it, or making it bold.
+- **Copying more than 500 slides works.** Pasting them put a box of raw data on
+  the slide. Up to 2,000 slides now paste as copied. Past that, or past
+  5,000 elements picked by hand, the copy says it is too much. Cut no longer
+  removes something too large to paste back.
+- **Long code is quick to draw.** A code block of tens of thousands of
+  characters froze the editor for seconds each time its slide was drawn.
 
 ## [1.3.3] — 2026-12-20
 

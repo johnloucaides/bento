@@ -17,6 +17,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Nederlands'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Een deel van de kopie kon niet worden geplakt",
+  "That copy could not be pasted": "De kopie kon niet worden geplakt",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Dat is te veel om in één keer te kopiëren. Kopieer minder dia's of items tegelijk.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Alleen de eerste {n} van {total} tekens zijn geplakt. Plak de rest in een ander tekstvak.",
+  "Part of this copy can’t be restored": "Een deel van deze kopie kan niet worden hersteld",
+  "These parts are not valid and would be left out:": "Deze delen zijn ongeldig en zouden worden weggelaten:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Versiegeschiedenis bewaart de volledige kopie bij de laatste 20 versies, maximaal 30 dagen.",
+  "Version history keeps the complete copy until you save.": "Versiegeschiedenis bewaart de volledige kopie tot je opslaat.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "De volledige kopie kan hier niet worden bewaard. De weggelaten delen gaan verloren.",
+  "Restore the rest": "De rest herstellen",
   "View": "Weergave",
   "Current slide": "Huidige dia",
   "Slide thumbnails": "Diaminiaturen",

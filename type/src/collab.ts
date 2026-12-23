@@ -94,10 +94,12 @@ function blockLabel(doc: TypeDoc, blockId: string): string {
 export function initCollab(store: Store, editor: Editor): void {
   const paper = document.getElementById('paper');
 
-  const session = new SyncSession(
+  let redraw = (): void => editor.redraw();
+  const session: SyncSession = new SyncSession(
     store,
     () => ({ block: editor.caret()?.id ?? '' }),
-    () => { editor.render(); repaint(); },
+    () => { redraw(); repaint(); },
+    () => { redraw = editor.hold(session.state); },
   );
 
   // Connect to the relay if the current doc is live AND share-eligible.

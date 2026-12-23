@@ -26,6 +26,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Suomi'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Osaa kopioidusta sisällöstä ei voitu liittää",
+  "That copy could not be pasted": "Kopioitua sisältöä ei voitu liittää",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Liian paljon kopioitavaa kerralla. Kopioi vähemmän dioja tai kohteita kerrallaan.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Vain ensimmäiset {n} merkkiä {total} merkistä liitettiin. Liitä loput toiseen tekstiruutuun.",
+  "Part of this copy can’t be restored": "Osaa tästä kopiosta ei voi palauttaa",
+  "These parts are not valid and would be left out:": "Nämä osat eivät kelpaa ja jäisivät pois:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Versiohistoria säilyttää koko kopion 20 viimeisimmän version joukossa enintään 30 päivää.",
+  "Version history keeps the complete copy until you save.": "Versiohistoria säilyttää koko kopion, kunnes tallennat.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Koko kopiota ei voi säilyttää täällä. Pois jätetyt osat menetetään.",
+  "Restore the rest": "Palauta loput",
   "View": "Näkymä",
   "Current slide": "Nykyinen dia",
   "Slide thumbnails": "Diojen pikkukuvat",

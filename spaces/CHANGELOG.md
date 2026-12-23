@@ -22,6 +22,52 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **A save that could not be opened again is refused.** A document that has
   grown past that size is not written: the file on disk stays as it was, and a
   message says what to do.
+- **Big tables, pastes, undo and Replace no longer lose what you wrote.** Four
+  ways this app could drop words with nothing said, all fixed; the file format
+  is unchanged.
+
+  *Tables.* A table past 400 rows or 32 columns was cut down to that size by the
+  first character typed in it, and by export. Those numbers now limit only what
+  is DRAWN. The page says "Showing rows 1 to 400 of 1000." with a **Show all**
+  button. Going further down with Find or the keyboard moves the rows drawn,
+  printing draws everything, and every edit and export works on the whole table.
+  An older version still cuts such a table if you edit it there.
+  Removing the last column with the caret in it, or undoing one just added, no
+  longer leaves an empty column behind. A file whose table has one enormous row
+  and thousands of short ones opens, rather than taking the tab down.
+  In a table of hundreds of thousands of cells the button says **Show more**, and
+  adds about 100,000 of them each time. On a page of many big tables the later
+  ones start with their first ten rows and the same button. Exported as slides,
+  such a table is split over fewer of them, with every row kept and a note saying
+  that the last slide holds the rest.
+
+  *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
+  kinds, in one undo step. Before, they ran together into one paragraph when you
+  clicked away, and a pasted table vanished. Text that is certainly markdown (a
+  table, a closed code fence, a link, `**bold**`) is read as markdown; in any
+  other text only the start of a line counts, and every character is kept. Cells
+  copied from a spreadsheet become a table, or fill the table you paste them in.
+  Pasting a single line works as it did.
+  Badly made html, in a paste or in a file, no longer holds the page up, nor
+  do copied tables, one or many, whose merged cells claim a thousand columns each.
+
+  *Undo.* The last change can always be undone. In a space whose text and
+  embedded apps passed 24 MB, Undo was greyed out for good. An embedded app's
+  own document is no longer copied into every step.
+
+  *Find & replace.* Both now work on the words you see, in page titles, table
+  cells and link cards too. Replacing `&` or `amp` used to damage every `&`,
+  `<` and `>` in the space, and a `<` in the new words became markup. A page
+  renamed this way is renamed on the cards and embeds that point at it.
+
+- **Undoing a restored version brings its pictures back.** Restoring an earlier
+  version, or a recovered copy, and then pressing Undo brought back the place of
+  every picture that version did not have, but not the picture. The next save
+  wrote the space without them. Replace from JSON did the same. Undo and Redo
+  now put back the pictures too, and in a space of more than 24 MB as well.
+- **A code block keeps how it starts.** Its first line lost its indent, and blank
+  lines above it were lost, on the page, when a version was restored and when
+  the block was next edited. Files that were only opened and saved kept them.
 
 ## [0.1.2] — 2026-12-21
 

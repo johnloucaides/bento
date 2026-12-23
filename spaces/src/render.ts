@@ -9,7 +9,7 @@
 // story, native ⌘F, print fidelity and lossless markdown export at once, from
 // one decision.
 
-import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, linkCard, coverSrc } from './model'
+import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, drawMore, TABLE_MAX_COLS, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
 import { proceduralCoverSvg, proceduralCoverFor } from './procedural'
 import { sanitizeInline, inertBody, esc } from './sanitize'
 import { decorateTags } from './tags.ts'
@@ -65,6 +65,11 @@ export interface RenderOpts {
    * it would travel to the next person the file is mailed to.
    */
   allowRemote?: (src: string) => boolean
+  /**
+   * How much of this table to draw, when it is not the caps' worth
+   * (model.ts `tableDrawn`). View state, never a document field.
+   */
+  tableDrawn?: (blockId: string, shape: TableShape) => TableDrawn | undefined
   /**
    * The pages already open above this render, host page first — the embed
    * cycle and depth guard (embed.ts `viewEmbed`).
@@ -680,7 +685,9 @@ export function renderBlock(b: Block, doc: SpacesDoc, opts: RenderOpts = {}, cal
  * that swallows the click.
  */
 function renderTable(b: Block, opts: RenderOpts): HTMLElement {
-  const t = tableOf(b)
+  const shape = tableOf(b)
+  const drawn = tableDrawn(shape, opts.tableDrawn?.(b.id, shape))
+  const cols = shape.cols.slice(0, drawn.cols)
   const wrap = document.createElement('div')
   // A wide table SCROLLS rather than widening the prose column: the measure is
   // the document's, and a five-column table must not push the paragraph above
@@ -688,9 +695,10 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   wrap.className = 'sp-tb-wrap'
   const table = document.createElement('table')
   table.className = 'sp-tb'
-  const total = t.cols.reduce((s, n) => s + n, 0) || t.w
+  // over the columns DRAWN, so they fill the table's width
+  const total = cols.reduce((s, n) => s + n, 0) || drawn.cols
   const group = document.createElement('colgroup')
-  for (const w of t.cols) {
+  for (const w of cols) {
     const col = document.createElement('col')
     col.style.width = `${((w / total) * 100).toFixed(3)}%`
     group.appendChild(col)
@@ -698,19 +706,24 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   table.appendChild(group)
 
   const body = document.createElement('tbody')
-  t.rows.forEach((row, r) => {
-    const head = t.header && r === 0
+  const at = shape.rows.slice(drawn.top, drawn.top + drawn.rows).map((_row, k) => drawn.top + k)
+  // the header row names the columns wherever in the table the reader is
+  if (shape.header && drawn.top > 0) at.unshift(0)
+  at.forEach((r) => {
+    const row = shape.rows[r]
+    const head = shape.header && r === 0
     const tr = document.createElement('tr')
-    row.forEach((cell, c) => {
+    // past what a very ragged row holds (model.ts evenRows), and in the editor
+    // the cells there are to click in, the blanks are one cell: a row of
+    // 33,000 over as many short ones is too much to print cell by cell
+    const cells = Math.min(drawn.cols, Math.max(row.length, opts.editable ? TABLE_MAX_COLS : 1))
+    for (let c = 0; c < cells; c++) {
       const td = document.createElement(head ? 'th' : 'td')
       td.className = 'sp-tb-cell'
       td.dataset.r = String(r)
       td.dataset.c = String(c)
       if (head) td.setAttribute('scope', 'col')
-      if (t.colAlign[c]) td.style.textAlign = t.colAlign[c]
-      // per cell, for the reason text blocks carry it: a table of Arabic terms
-      // beside English ones must lay each column out by what is IN it
-      td.dir = 'auto'
+      if (shape.colAlign[c]) td.style.textAlign = shape.colAlign[c]
       if (opts.editable) {
         td.contentEditable = 'true'
         // NOT `data-edit`: that name means "this element's html IS the block's
@@ -720,13 +733,23 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
       }
       // the same either/or as inlineHost, for the same reason — a cell is an
       // editable host too
-      const cleanCell = sanitizeInline(cell)
+      const cleanCell = row[c] ? sanitizeInline(row[c]) : ''
       td.innerHTML = opts.editable || !opts.footnotes
         ? cleanCell
         : markRefs(cleanCell, opts.footnotes, opts.footnoteScope ?? '')
       decorateTags(td)
+      // per cell, for the reason text blocks carry it: a table of Arabic terms
+      // beside English ones must lay each column out by what is IN it (and
+      // after it is in, as in inlineHost)
+      td.dir = 'auto'
       tr.appendChild(td)
-    })
+    }
+    if (cells < drawn.cols) {
+      const rest = document.createElement('td')
+      rest.className = 'sp-tb-cell'
+      rest.colSpan = drawn.cols - cells
+      tr.appendChild(rest)
+    }
     if (head) {
       const thead = document.createElement('thead')
       thead.appendChild(tr)
@@ -734,8 +757,32 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
     } else body.appendChild(tr)
   })
   table.appendChild(body)
+  if (drawn.top > 0) wrap.appendChild(tableMore(b, shape, drawn, opts))
   wrap.appendChild(table)
+  if (drawn.top + drawn.rows < shape.h || drawn.cols < shape.w) wrap.appendChild(tableMore(b, shape, drawn, opts))
   return wrap
+}
+
+/** What the drawing left out, with the true count. Said on every surface, and
+ *  with a button that draws the rest, or more of a very big one, where there is
+ *  an app to press it in. */
+function tableMore(b: Block, shape: TableShape, drawn: Required<TableDrawn>, opts: RenderOpts): HTMLElement {
+  const p = document.createElement('p')
+  p.className = 'sp-tb-more'
+  p.contentEditable = 'false'
+  const said: string[] = []
+  if (drawn.rows < shape.h) said.push(t('Showing rows {from} to {to} of {total}.', { from: drawn.top + 1, to: drawn.top + drawn.rows, total: shape.h }))
+  if (drawn.cols < shape.w) said.push(t('Showing {n} of {total} columns.', { n: drawn.cols, total: shape.w }))
+  p.append(said.join(' '))
+  if (!opts.printing) {
+    const all = document.createElement('button')
+    all.type = 'button'
+    all.className = 'sp-btn'
+    all.dataset.tableAll = b.id
+    all.textContent = drawMore(shape, drawn).rows === Infinity ? t('Show all') : t('Show more')
+    p.append(' ', all)
+  }
+  return p
 }
 
 /**
@@ -881,9 +928,6 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
   const inner = document.createElement('span')
   inner.className = 'sp-text'
   inner.dataset.edit = b.id
-  // direction is per-block from the CONTENT, inside a container pinned by the
-  // document's theme.dir — PLATFORM §8's two-layer rule
-  inner.dir = 'auto'
   if (opts.editable) inner.contentEditable = 'true'
   // MARKERS ARE DRAWN ONLY WHERE THEY CANNOT BE TYPED INTO. `host.innerHTML`
   // is written straight to `Block.html` on every `input` event, so a `<sup>`
@@ -902,6 +946,11 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
   // marker is never decorated, and tags.ts readInline strips chips back out
   // of whatever an editable host commits.
   decorateTags(inner)
+  // direction is per-block from the CONTENT, inside a container pinned by the
+  // document's theme.dir — PLATFORM §8's two-layer rule. AFTER the content and
+  // its chips: set before, the browser looks for the first letter again at every
+  // node put in.
+  inner.dir = 'auto'
   if (!b.html) inner.dataset.empty = '1'
   return inner
 }
@@ -911,7 +960,7 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
 // See sanitize.ts inertBody().
 const textFromHtml = (html: string | undefined): string => {
   if (!html) return ''
-  return inertBody(html).textContent ?? ''
+  return inertBody(html, true).textContent ?? ''
 }
 
 /**
@@ -1269,10 +1318,10 @@ function renderFootnotes(page: Page, doc: SpacesDoc, opts: RenderOpts): HTMLElem
 
     const body = document.createElement('span')
     body.className = 'sp-fnbody'
-    body.dir = 'auto'
     // The note came out of a file somebody mailed you, exactly like a block's
     // html, and goes through the same allowlist.
     body.innerHTML = sanitizeInline(noteOf(doc, label) ?? '')
+    body.dir = 'auto'
     if (opts.editable) {
       body.contentEditable = 'true'
       body.dataset.editNote = label

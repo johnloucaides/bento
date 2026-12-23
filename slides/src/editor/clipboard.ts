@@ -19,7 +19,8 @@ import { uid } from '../model'
 import { adoptComponents } from '../components'
 import { firstFamily } from '../fonts'
 import { stripEmbeddedEnvelopes } from '../envelope'
-import { LIMITS, sanitizeAssets, sanitizeElement, sanitizeFonts, sanitizeSlide } from '../untrusted'
+import { LIMITS, sanitizeAssets, sanitizeElement, sanitizeFonts, sanitizeSlide, withClipCounts, withDropReport, withOwnSizes, withPathSegment, type Dropped } from '../untrusted'
+import { lostContent } from '../restoregate'
 
 export interface ClipPayload {
   __bento: 'clip'
@@ -115,14 +116,18 @@ export function serializeSlides(slides: Slide[], doc: BentoDoc): string {
  * never holds the value in the first place, which is the part every future
  * renderer inherits for free.
  *
- * A payload with nothing left after the rebuild returns null, so the paste
- * handler falls through to its plain-text branch: the JSON lands as a visible
- * text element instead of silently doing nothing. That fallback is a poor fit
- * for the SIZE ceiling — an over-budget but perfectly legitimate slide copy
- * deserves "that paste is too large", not 4000 characters of raw JSON — so the
- * ceiling is set where real payloads cannot reach it (LIMITS.clipText).
+ * A payload past a ceiling, or with nothing left after the rebuild, returns
+ * null. It is still a clip, so the paste handler asks isClip/clipTooLarge and
+ * says what happened: its JSON is never pasted as text. `lossy` is set when
+ * part of an accepted payload was left out, and `leftOut` holds its assets that
+ * were: those are a loss only where the deck lacks them (clipLost).
  */
-export function parseClip(text: string): ClipPayload | null {
+export function parseClip(text: string): ParsedClip | null {
+  return readClip(text)?.clip ?? null
+}
+type ParsedClip = ClipPayload & { lossy?: true; leftOut?: Record<string, unknown> }
+
+function readClip(text: string): { clip: ParsedClip; dropped: Dropped[] } | null {
   if (!text || text.length > LIMITS.clipText) return null
   let raw: unknown
   try { raw = JSON.parse(text) } catch { return null }
@@ -131,21 +136,75 @@ export function parseClip(text: string): ClipPayload | null {
   if (p.__bento !== 'clip') return null
   if (p.kind !== 'elements' && p.kind !== 'slides') return null
 
-  const payload: ClipPayload = {
-    __bento: 'clip', kind: p.kind,
+  const list = p[p.kind]
+  if (!Array.isArray(list) || overClipCount(p.kind, list.length)) return null
+
+  const each = <T>(gate: (v: unknown) => T | null) => list
+    .map((v, i) => withPathSegment(p.kind as string, () => withPathSegment(String(i), () => gate(v))))
+    .filter((v): v is NonNullable<typeof v> => v !== null) as T[]
+  const { result: payload, dropped } = withDropReport(() => withClipCounts((): ClipPayload => ({
+    __bento: 'clip', kind: p.kind as ClipPayload['kind'],
     assets: sanitizeAssets(p.assets),
     fonts: sanitizeFonts(p.fonts),
-  }
-  if (p.kind === 'elements') {
-    if (!Array.isArray(p.elements) || p.elements.length > LIMITS.elements) return null
-    payload.elements = p.elements.map(sanitizeElement).filter((el): el is SlideElement => el !== null)
-    if (!payload.elements.length) return null
-  } else {
-    if (!Array.isArray(p.slides) || p.slides.length > LIMITS.slides) return null
-    payload.slides = p.slides.map(sanitizeSlide).filter((s): s is Slide => s !== null)
-    if (!payload.slides.length) return null
-  }
-  return payload
+    ...(p.kind === 'elements' ? { elements: each(sanitizeElement) } : { slides: each(sanitizeSlide) }),
+  })))
+  if (!payload[payload.kind]!.length) return null
+  if (!dropped.length) return { clip: payload, dropped }
+  const clip: ParsedClip = payload
+  if (lostContent(dropped.filter((d) => !ofAsset(d)), p).length) clip.lossy = true
+  const left = Object.entries(p.assets && typeof p.assets === 'object' ? p.assets : {}).filter(([k, v]) => v && !Object.hasOwn(payload.assets!, k))
+  if (left.length) clip.leftOut = Object.fromEntries(left)
+  return { clip, dropped }
+}
+const ofAsset = (d: Dropped) => d.path === '/assets' || d.path.startsWith('/assets/')
+
+/** Will pasting `clip` into `doc` leave something of the copy behind? Ask
+ *  before inserting it. An asset the deck already holds is not missed. */
+export const clipLost = (clip: ParsedClip, doc: BentoDoc): boolean =>
+  !!clip.lossy || Object.entries(clip.leftOut ?? {}).some(([k, v]) => doc.assets?.[k] !== v)
+
+/**
+ * What a paste would take of this copy: all of it, a part (one item is past a
+ * ceiling: a long text box in a group, a table of 3,000 rows), or nothing. Only
+ * size counts, and not an asset's: that one stays in the deck it is copied from.
+ */
+export function clipFits(text: string): 'all' | 'part' | 'nothing' {
+  const read = readClip(text)
+  if (!read) return 'nothing'
+  const dropped = read.dropped.filter((d) => !ofAsset(d))
+  if (!dropped.length) return 'all'
+  const anySize = new Set(withOwnSizes(() => readClip(text))?.dropped.map((d) => d.path))
+  return dropped.some((d) => !anySize.has(d.path)) ? 'part' : 'all'
+}
+
+/** Are these more slides, or elements, than one clip may carry? */
+export const overClipCount = (kind: ClipPayload['kind'], n: number): boolean =>
+  n > (kind === 'slides' ? LIMITS.clipSlides : LIMITS.elements)
+
+/** Is this text a Bento clip, whether or not parseClip took it? serialize*
+ *  write the tag first, so the test costs nothing on a payload too long to parse. */
+export const isClip = (text: string): boolean => /^\s*\{\s*"__bento"\s*:\s*"clip"/.test(text)
+
+/** Was a refused clip refused for its size (rather than for what is in it)? */
+export function clipTooLarge(text: string): boolean {
+  if (text.length > LIMITS.clipText) return true
+  try {
+    const p = JSON.parse(text) as Record<string, unknown>
+    const list = p[p.kind as string]
+    return Array.isArray(list) && overClipCount(p.kind as ClipPayload['kind'], list.length)
+  } catch { return false }
+}
+
+/**
+ * As much of a pasted text as one text box holds: the longest start of `s`
+ * whose stored form (`render(s)`: escaped, with <br> for line ends) fits the
+ * length a text may have wherever a deck's parts are checked (LIMITS.html).
+ */
+export function fitText(s: string, render: (s: string) => string): string {
+  let cut = s.slice(0, LIMITS.html)
+  for (let n = render(cut).length; n > LIMITS.html; n = render(cut).length) cut = cut.slice(0, Math.floor(cut.length * LIMITS.html / n))
+  // never half of a surrogate pair
+  return cut.length < s.length && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
 }
 
 /** Merge payload assets into doc; on same-key-different-value, remap to a fresh key. */

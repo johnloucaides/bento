@@ -28,8 +28,15 @@ type Event = 'doc' | 'page' | 'tree' | 'selection' | 'dirty'
 /** Idle that closes a run. Autosave debounces longer, so no snapshot lands mid-run. */
 const RUN_IDLE_MS = 600
 /** Undo is bounded by BYTES, not entries: at 200 pages, 100 whole-document
- *  snapshots retain tens of MB. Assets are excluded from snapshots entirely. */
+ *  snapshots retain tens of MB. Assets are excluded from snapshots entirely.
+ *  The NEWEST step is kept whatever it weighs: a budget that can empty the
+ *  stack is an undo that silently stops working in the documents that need it. */
 const UNDO_BUDGET = 24 * 1024 * 1024
+/** …and by what the pictures of REPLACED documents weigh (`Entry.pool`). They
+ *  are held, not copied, so they get a larger allowance of their own: counted
+ *  above, one restore in a space of pictures would be undoable only until the
+ *  next keystroke. */
+const POOL_BUDGET = 256 * 1024 * 1024
 
 /**
  * Top-level keys a whole-document restore ALWAYS takes from the LIVE document,
@@ -135,7 +142,8 @@ export const rulesFor = (direction: RestoreDirection): RestoreRules =>
  * over: undoing an image insert removes the block's `asset:` reference, never
  * the bytes (the pool is pruned on save, where nothing else can still be
  * pointing at it). Version restore and Replace from JSON carry their own pool,
- * so there `assets` follows like any content.
+ * so there `assets` follows like any content — and the step that undoes one
+ * holds the pool it replaced (`Entry.pool`) and puts it back (`withHeld`).
  */
 const UNDO_RULES: RestoreRules = { ...RESTORE_RULES, keepLive: { assets: 'live' } }
 validateRestoreRules(UNDO_RULES)
@@ -174,9 +182,52 @@ const HISTORY_KEYS: readonly string[] = Object.entries(SPACES_FIELDS)
  * cannot cheaply check it. Defaulting the other way would corrupt undo for any
  * caller that forgot.
  */
-type Entry =
-  | { kind: 'doc'; json: string; viewId: string }
-  | { kind: 'page'; pageId: string; json: string; viewId: string }
+type Entry = { json: string; held: Held[]; viewId: string } & ({ kind: 'doc'; pool?: Pool } | { kind: 'page'; pageId: string })
+
+/**
+ * The asset pool as it was, on the one kind of step that changes it: a
+ * whole-document replace. The replacement brings its own pool, so without this
+ * undoing it brought back every picture's reference and none of its bytes.
+ * Held BY REFERENCE: nothing adds to this pool while another document is open.
+ */
+interface Pool { assets: SpacesDoc['assets'] }
+
+/** A pool as a table of entries. A hand-made file can have anything here (a
+ *  string, an array, a null among the pictures) and still opens and saves. */
+const isTable = (pool: unknown): pool is Record<string, unknown> =>
+  typeof pool === 'object' && pool !== null && !Array.isArray(pool)
+
+/** The pictures in a pool: what is shared and weighed. Anything else in it is
+ *  carried as it is. */
+const pictures = (pool: unknown): Array<[string, string]> =>
+  isTable(pool) ? Object.entries(pool).filter((e): e is [string, string] => typeof e[1] === 'string') : []
+
+/**
+ * The pool after undoing or redoing a replace: everything `held`, and what the
+ * live pool has besides. Nothing is dropped, because in a live session another
+ * person's page or undo step can point at a picture that this document no
+ * longer shows, and a drop here is a delete on their side too. An entry that
+ * nothing points at is only bytes, as after undoing an image insert.
+ */
+const withHeld = (held: SpacesDoc['assets'], live: SpacesDoc['assets']): SpacesDoc['assets'] =>
+  isTable(live) && (held === undefined || isTable(held)) ? { ...held, ...live, ...held } : held
+
+/**
+ * An embedded app's document (`Page.app.block`) or a kept app's own file
+ * (`SpacesDoc.apps`), lifted out of a checkpoint's JSON and held BY REFERENCE:
+ * one deck full of pictures is tens of MB, and copying it into every step used
+ * up the budget on its own. Holding a reference is safe because each is a STRING, which
+ * cannot change in place: an app's save gives its page a new one, and the
+ * checkpoint still holds the old.
+ */
+interface Held { page?: number; app?: string; text: string }
+
+/** `pages` with each embedded document taken out into `held`. */
+const liftBlocks = (pages: Page[], held: Held[]): Page[] => pages.map((p, page) => {
+  if (typeof p?.app?.block !== 'string') return p
+  held.push({ page, text: p.app.block })
+  return { ...p, app: { ...p.app, block: '' } }
+})
 
 export class Store {
   doc: SpacesDoc
@@ -376,7 +427,7 @@ export class Store {
   }
 
   // ---- history ------------------------------------------------------------
-  private snapshot(): string {
+  private snapshot(): { json: string; held: Held[] } {
     // assets are excluded: they are the largest thing in the document and never
     // change during an ordinary edit, so snapshotting them 100 times is waste.
     // History fields are excluded too; 'back' keeps them live (RESTORE_RULES).
@@ -386,7 +437,16 @@ export class Store {
     // person did, inside a commit, and ⌘Z takes it back like any other edit.
     const { assets: _assets, ...rest } = this.doc as Record<string, unknown>
     for (const k of HISTORY_KEYS) delete rest[k]
-    return JSON.stringify(rest)
+    const held: Held[] = []
+    rest.pages = liftBlocks(this.doc.pages, held)
+    if (this.doc.apps) {
+      rest.apps = Object.fromEntries(Object.entries(this.doc.apps).map(([app, a]) => {
+        if (typeof a?.html !== 'string') return [app, a]
+        held.push({ app, text: a.html })
+        return [app, { ...a, html: '' }]
+      }))
+    }
+    return { json: JSON.stringify(rest), held }
   }
 
   /** An entry for the state as it is NOW, at the requested scope. */
@@ -395,19 +455,39 @@ export class Store {
       const page = this.index.page.get(this.pageId)
       // no page in view is not a page-scoped edit — fall back rather than
       // record an entry that restores nothing
-      if (page) return { kind: 'page', pageId: page.id, json: JSON.stringify(page), viewId: this.pageId }
+      if (page) {
+        const held: Held[] = []
+        const [lifted] = liftBlocks([page], held)
+        return { kind: 'page', pageId: page.id, json: JSON.stringify(lifted), held, viewId: this.pageId }
+      }
     }
-    return { kind: 'doc', json: this.snapshot(), viewId: this.pageId }
+    return { kind: 'doc', ...this.snapshot(), viewId: this.pageId }
   }
 
   checkpoint(scope: Scope = 'doc'): void {
     if (this.readOnly) return
     this.undoStack.push(this.entry(scope))
     this.redoStack.length = 0
+    // A held string costs what it weighs ONCE, however many steps share it, and
+    // nothing while the document itself still holds it.
+    const seen = new Set<string>()
+    for (const p of this.doc.pages) if (typeof p?.app?.block === 'string') seen.add(p.app.block)
+    for (const a of Object.values(this.doc.apps ?? {})) if (typeof a?.html === 'string') seen.add(a.html)
+    const newest = this.undoStack.length - 1
     let bytes = 0
-    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+    for (let i = newest; i >= 0; i--) {
       bytes += this.undoStack[i].json.length
-      if (bytes > UNDO_BUDGET) { this.undoStack.splice(0, i + 1); break }
+      for (const h of this.undoStack[i].held) if (!seen.has(h.text)) { seen.add(h.text); bytes += h.text.length }
+      if (bytes > UNDO_BUDGET && i < newest) { this.undoStack.splice(0, i + 1); break }
+    }
+    if (!this.undoStack.some((e) => e.kind === 'doc' && e.pool)) return
+    const shared = new Set(pictures(this.doc.assets).map(([, v]) => v))
+    let weight = 0
+    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+      const e = this.undoStack[i]
+      if (e.kind !== 'doc' || !e.pool) continue
+      for (const [, v] of pictures(e.pool.assets)) if (!shared.has(v)) { shared.add(v); weight += v.length }
+      if (weight > POOL_BUDGET && i < this.undoStack.length - 1) { this.undoStack.splice(0, i + 1); break }
     }
   }
 
@@ -419,7 +499,11 @@ export class Store {
       // order, so the step that removed it is undone FIRST and the page is back
       // by the time this entry is reached — but a hand-built history could
       // reach here, and dropping the entry is better than throwing.
-      if (at >= 0) this.doc.pages[at] = JSON.parse(entry.json) as Page
+      if (at >= 0) {
+        const page = JSON.parse(entry.json) as Page
+        for (const h of entry.held) page.app!.block = h.text
+        this.doc.pages[at] = page
+      }
     } else {
       // CONTENT moves, identity does not: the snapshot's docId/collab/readonly
       // are whatever they were when it was taken, and Stop sharing, a key
@@ -427,6 +511,15 @@ export class Store {
       // 'back', with the pool kept live: the checkpoint has no `assets` key
       // (UNDO_RULES says why), and absent-means-dropped would empty it.
       this.doc = applyRestore(this.doc, JSON.parse(entry.json) as SpacesDoc, 'back', UNDO_RULES)
+      for (const h of entry.held) {
+        if (h.app !== undefined) this.doc.apps![h.app].html = h.text
+        else this.doc.pages[h.page!].app!.block = h.text
+      }
+      if (entry.pool) {
+        const pool = withHeld(entry.pool.assets, this.doc.assets)
+        if (pool !== undefined) this.doc.assets = pool
+        else delete this.doc.assets
+      }
     }
     this.pageId = entry.viewId
     this.reindex()
@@ -435,14 +528,20 @@ export class Store {
     this.emit('page')
   }
 
+  /** What takes `e` back: the same scope, or redo would restore a whole document
+   *  over a one-page change, and the pool where `e` is about to change it. */
+  private inverse(e: Entry): Entry {
+    const now = this.entry(e.kind)
+    if (now.kind === 'doc' && e.kind === 'doc' && e.pool) now.pool = { assets: this.doc.assets }
+    return now
+  }
+
   undo(): void {
     if (this.readOnly) return
     this.endRun()
     const entry = this.undoStack.pop()
     if (!entry) return
-    // the inverse entry is taken at the SAME scope, or redo would restore a
-    // whole document over a one-page change
-    this.redoStack.push(this.entry(entry.kind))
+    this.redoStack.push(this.inverse(entry))
     this.restore(entry)
   }
 
@@ -451,7 +550,7 @@ export class Store {
     this.endRun()
     const entry = this.redoStack.pop()
     if (!entry) return
-    this.undoStack.push(this.entry(entry.kind))
+    this.undoStack.push(this.inverse(entry))
     this.restore(entry)
   }
 
@@ -493,8 +592,16 @@ export class Store {
   replaceDoc(next: SpacesDoc, direction: RestoreDirection, at: { live?: number; incoming?: number } = {}): void {
     this.dirty = true
     this.endRun()
-    this.checkpoint()
+    const was = this.doc.assets
+    if (!this.readOnly) {
+      this.checkpoint()
+      const step = this.undoStack[this.undoStack.length - 1]
+      if (step.kind === 'doc') step.pool = { assets: was }
+    }
     this.doc = applyRestore(this.doc, next, direction, rulesFor(direction), at)
+    // The same picture in both pools is one string, not two copies in memory.
+    const now = this.doc.assets
+    if (isTable(was) && isTable(now)) for (const [k, v] of pictures(was)) if (Object.hasOwn(now, k) && now[k] === v) now[k] = v
     this.reindex()
     this.pageId = homePage(next)?.id ?? ''
     this.emit('doc')

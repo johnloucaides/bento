@@ -114,7 +114,9 @@ runs the splice gate on it first; `--no-build` reuses the one on disk.
 
 - A kept app (above) is megabytes: a space carries each build it holds once.
 - A kept app is not in version history (like the asset pool); the pages'
-  documents are. A version restored after its app was dropped shows the
+  documents are. *Versions in this file* holds at most 128 KB, and a page's
+  document counts: once one with a picture in it is saved, the file keeps no
+  versions. *Version history*, kept by the browser, still does. A version restored after its app was dropped shows the
   page's note instead of the app.
 - A new document from a kept app (*New …*) is an empty block until its app
   first saves into the workspace: opened again before that, the app starts

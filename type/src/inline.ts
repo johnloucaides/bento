@@ -278,15 +278,27 @@ export function toHtml(
   ranges?: HtmlRange[],
 ): string {
   const ms = normalize(marks, text.length);
-  const cuts = new Set<number>([0, text.length]);
+  let cuts = new Set<number>([0, text.length]);
   for (const m of ms) { cuts.add(m.from); cuts.add(m.to); }
   if (inject) for (const k of inject.keys()) cuts.add(Math.max(0, Math.min(k, text.length)));
   // A replaced range must start and end on a cut, or its boundary would fall
   // inside a segment and the replacement would land mid-tag.
   const reps = (ranges ?? [])
     .filter(r => r.from >= 0 && r.to <= text.length && r.to > r.from)
-    .sort((a, b) => a.from - b.from);
-  for (const r of reps) { cuts.add(r.from); cuts.add(r.to); }
+    .sort((a, b) => a.from - b.from)
+    .filter((r, i, all) => !all.slice(0, i).some(q => q.to > r.from));
+  if (reps.length) {
+    for (const r of reps) { cuts.add(r.from); cuts.add(r.to); }
+    // It is drawn as one thing, so nothing is cut inside it: a mark that begins
+    // there would otherwise print the rest of the source after the formula.
+    const inside = (at: number) => reps.find(r => r.from < at && r.to > at);
+    if (inject) {
+      const moved = new Map<number, string>();
+      for (const [k, html] of inject) { const at = inside(k)?.to ?? k; moved.set(at, (moved.get(at) ?? '') + html); }
+      inject = moved;
+    }
+    cuts = new Set([...cuts].filter(at => !inside(at)));
+  }
   const points = [...cuts].sort((a, b) => a - b);
 
   // The nesting order a segment WANTS: outermost is the mark that began
@@ -337,10 +349,12 @@ export interface Parsed { text: string; marks: Mark[]; atoms: Array<{ at: number
  * simplicity one — pasted markup cannot introduce a construct the model has no
  * word for, because there is nowhere to put it.
  *
- * `isAtom` marks elements (footnote references) that are not text at all: their
- * position is recorded and they contribute no characters.
+ * `standsFor` says what an element drawn in place of text stands for (render.ts
+ * has the one rule): '' for an atom such as a footnote reference, whose
+ * position is recorded and which contributes no characters; a formula's source,
+ * which is text under a math mark; null for an element whose text is its own.
  */
-export function fromDom(root: Node, isAtom: (el: Element) => boolean = () => false): Parsed {
+export function fromDom(root: Node, standsFor: (el: Element) => string | null = () => null): Parsed {
   let text = '';
   const marks: Mark[] = [];
   const atoms: Array<{ at: number; el: Element }> = [];
@@ -355,7 +369,14 @@ export function fromDom(root: Node, isAtom: (el: Element) => boolean = () => fal
       if (child.nodeType === 3) { text += child.nodeValue ?? ''; continue; }
       if (child.nodeType !== 1) continue;
       const el = child as Element;
-      if (isAtom(el)) { atoms.push({ at: text.length, el }); continue; }
+      const source = standsFor(el);
+      if (source === '') { atoms.push({ at: text.length, el }); continue; }
+      if (source !== null) {
+        // never walked into: what it shows is not what it says
+        marks.push({ t: 'math', from: text.length, to: text.length + source.length });
+        text += source;
+        continue;
+      }
       const tag = el.tagName.toLowerCase();
       // A mark that carries a PAYLOAD has to be recognised here or the payload
       // is lost the moment anyone types in the paragraph — the editor reads a

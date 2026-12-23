@@ -67,7 +67,7 @@
 
 import { registerTool, registerKey, type FeatureContext } from './features.ts';
 import { addMark, removeMark, type Mark } from './inline.ts';
-import { isNoteAtom } from './render.ts';
+import { opaque } from './points.ts';
 import { ICONS } from './icons.ts';
 import { t } from './i18n.ts';
 
@@ -239,7 +239,7 @@ interface Target { id: string; from: number; to: number }
 
 /** Commit a link change and put the caret back where the author left it. */
 function applyLink(ctx: FeatureContext, tgt: Target, href: string | null,
-                   caret: { id: string; at: number; to?: number }): void {
+                   caret: Parameters<FeatureContext['editor']['setCaret']>[0]): void {
   const blk = ctx.store.block(tgt.id);
   if (!blk) return;
   ctx.store.breakRun();          // its own undo step, not folded into typing
@@ -276,8 +276,8 @@ function closePopover(): void {
  * "The first anchor in the block" and "the anchor whose href matches" are both
  * wrong the moment a paragraph carries two links, and two links to the same
  * page is not an exotic document. Counting characters is the same walk the
- * caret uses, footnote markers excluded for the same reason: they occupy a
- * position and no characters, so counting them shifts every anchor after one.
+ * caret uses (points.ts), so what a footnote, a citation or a field shows is
+ * not counted: that would shift every anchor after one.
  */
 function anchorFor(host: HTMLElement, tgt: Target): HTMLElement | null {
   const block = host.querySelector<HTMLElement>(`[data-id="${CSS.escape(tgt.id)}"]`);
@@ -289,7 +289,8 @@ function anchorFor(host: HTMLElement, tgt: Target): HTMLElement | null {
     if (n.nodeType === 3) { at += n.nodeValue?.length ?? 0; return; }
     if (n.nodeType !== 1) return;
     const el = n as HTMLElement;
-    if (isNoteAtom(el)) return;
+    const w = opaque(el);
+    if (w !== null) { at += w; return; }
     const start = at;
     for (const c of Array.from(el.childNodes)) { walk(c); if (found) return; }
     if (el.tagName === 'A' && start < tgt.to && at > tgt.from) found = el;
@@ -473,7 +474,7 @@ if (typeof document !== 'undefined') {
     if (!blk) return;
     const hit = autolinkAt(blk.text, c.at, blk.marks ?? []);
     if (!hit) return;
-    applyLink(ctx, { id: c.id, from: hit.from, to: hit.to }, hit.href, { id: c.id, at: c.at });
+    applyLink(ctx, { id: c.id, from: hit.from, to: hit.to }, hit.href, c);
   });
 
   // Clicking away, or scrolling the page under it, dismisses the popover —

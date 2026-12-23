@@ -18,8 +18,9 @@
 // Token refs: only on bindable properties, only real token names; a slide's
 // only on its background. Theme tokens, on restore AND on file open: names
 // that are not token names or reach into Object.prototype are dropped, as are
-// modes that would, values outside their type's rule, sets past 500 tokens or
-// 16 modes; a token set with no `set` is normalised away instead of crashing.
+// modes that would, values outside their type's rule; a token set with no `set`
+// is normalised away instead of crashing. A large set is the author's own and
+// stays whole: the tokens pane sets no limit, so neither may restore or open.
 
 import { sanitizeElement, sanitizeSlide, LIMITS } from '../slides/src/untrusted.ts'
 import { gateRestored, guardOpenedDoc } from '../slides/src/restoregate.ts'
@@ -118,9 +119,9 @@ console.log('\ntheme tokens, restored and opened\n')
       `${where}: values outside their type's rule are dropped (font, colour, number bound, opacity)`)
     const modes = gate(JSON.parse(`{"modes":["toString","dark"],"mode":"__proto__","set":{"c":{"type":"color","values":{"__proto__":"#000","dark":"#111"}}}}`))
     ok(!modes?.modes && modes?.mode === undefined && Object.keys(modes?.set.c.values ?? {}).join() === 'dark', `${where}: modes that reach into Object.prototype are dropped`)
-    ok(!gate({ modes: Array.from({ length: 17 }, (_, i) => `m${i}`), set: { c: { type: 'number', values: { m0: 1 } } } })?.modes, `${where}: more than 16 modes are refused`)
+    ok(gate({ modes: Array.from({ length: 17 }, (_, i) => `m${i}`), set: { c: { type: 'number', values: { m0: 1 } } } })?.modes?.length === 17, `${where}: 17 modes are kept`)
     const huge = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`t${i}`, { type: 'number', values: { default: i } }]))
-    ok(Object.keys(gate({ set: huge })?.set ?? {}).length === 500, `${where}: a set holds at most 500 tokens`)
+    ok(Object.keys(gate({ set: huge })?.set ?? {}).length === 600, `${where}: a set of 600 tokens is kept`)
   }
   ok(opened({}) === undefined, 'open: a token set with no set is normalised away')
 }

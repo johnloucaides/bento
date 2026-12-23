@@ -25,9 +25,8 @@
 //
 //   HOLDS   — op classes the editor gets right today. A fuzz over all of them
 //             must be clean. Any divergence is a regression.
-//   BROKEN  — op classes known to desync (bold across blocks, paste, typing
-//             after Insert ▸ Table, whitespace). Each must STILL be caught:
-//             this is the rig's positive control, proving the comparison has
+//   BROKEN  — op classes known to desync (bold across blocks, whitespace).
+//             Each must STILL be caught: this is the rig's positive control, proving the comparison has
 //             teeth. The PR that fixes one sees its row go red
 //             ("no longer diverges") and moves the op into HOLDS, so the fuzz
 //             guards it from then on. That is how Phase 1 is measured.
@@ -56,14 +55,14 @@ const ok = (c, m) => { checks++; if (!c) { failures++; console.log(`  FAIL  ${m}
 // ─────────────────────────────────────────────────────────── op classes
 
 /** Op classes the editor handles correctly today; the fuzz must stay clean. */
-const HOLDS = ['type', 'enter', 'backspace', 'delete', 'deljoin', 'overtype', 'xdelete', 'xtype', 'xedge', 'selall', 'bold', 'paste1', 'undo', 'redo', 'undoredo']
+const HOLDS = ['type', 'enter', 'backspace', 'delete', 'deljoin', 'overtype', 'xdelete', 'xtype', 'xedge', 'selall', 'bold', 'paste1', 'pastesp', 'pasteN', 'undo', 'redo', 'undoredo']
+/** Clean too, but on their own: the intents of the ops above join and split blocks, and a table's cells do neither. */
+const WITH_TABLES = ['table', 'table', 'type', 'overtype', 'bold', 'undoredo']
+
 /** Known divergences, and the roadmap PR that owns each. */
 const BROKEN = {
   spaces: 'whitespace: a space at the edge of a block, or two in a row, is collapsed on screen and lost on the next edit',
   xbold: 'A2 marks over ranges: bold over a selection that crosses blocks',
-  pastesp: 'A3 paste: a one-line paste right before a space drops that space (inside a mark that ends in it, it also adds a paragraph)',
-  pasteN: 'A3 paste: multi-paragraph plain-text paste',
-  table: 'A6 caret after Insert: Insert ▸ Table, then type into its first cell',
 }
 
 const seedDoc = () => ({
@@ -428,7 +427,8 @@ async function apply(p, { op, r }) {
       }
       await caret([id, k]); await paste(p, text)
       return { what: `paste ${JSON.stringify(text)} at ${id}:${k}`,
-        intent: op === 'pasteN' ? null : docIs(edit(idx, 1, txt.slice(0, k) + text + txt.slice(k))) }
+        intent: docIs(op === 'pasteN' ? edit(idx, 1, `${txt.slice(0, k)}one ${word}`, 'two', `three${txt.slice(k)}`)
+          : edit(idx, 1, txt.slice(0, k) + text + txt.slice(k))) }
     }
     case 'undo': await caret([id, at]); await p.keyboard.press(`${MOD}+z`); return { what: 'undo' }
     case 'redo': await caret([id, at]); await p.keyboard.press(`${MOD}+Shift+z`); return { what: 'redo' }
@@ -458,9 +458,7 @@ async function apply(p, { op, r }) {
 }
 
 /**
- * A real paste: the system clipboard, then the paste shortcut. The browser
- * does its own default insertion (bento/type has no paste handler), which is
- * exactly what a user gets.
+ * A real paste: the system clipboard, then the paste shortcut.
  */
 async function paste(p, text) {
   await p.evaluate((t) => navigator.clipboard.writeText(t), text)
@@ -683,7 +681,7 @@ try {
     ok(!fail, fail ? `the replay diverges at step ${fail.step} (${fail.what})` : 'the replay keeps screen and model equal')
   } else if (process.env.FUZZ_OPS) {
     const classes = process.env.FUZZ_OPS.split(',').map((s) => s.trim()).filter(Boolean)
-    for (const c of classes) if (!HOLDS.includes(c) && !(c in BROKEN)) throw new Error(`unknown op class ${c}`)
+    for (const c of classes) if (!HOLDS.includes(c) && !WITH_TABLES.includes(c) && !(c in BROKEN)) throw new Error(`unknown op class ${c}`)
     console.log(`fuzz over ${classes.join(', ')}: ${SEEDS} seeds × ${STEPS} steps from seed ${SEED0}`)
     for (let s = SEED0; s < SEED0 + SEEDS; s++) {
       const ops = genOps(s, STEPS, classes)
@@ -699,6 +697,13 @@ try {
       const fail = await run(ops, { count: true })
       if (fail) await report(`seed ${s}`, ops, fail)
       ok(!fail, `seed ${s}: screen == model, every intent met, over ${STEPS} steps`)
+    }
+
+    for (let s = 2001; s <= 2004; s++) {
+      const ops = genOps(s, 12, WITH_TABLES)
+      const fail = await run(ops)
+      if (fail) await report(`tables, seed ${s}`, ops, fail)
+      ok(!fail, `tables, seed ${s}: Insert ▸ Table, then typing goes into its first cell; every intent met`)
     }
 
     // The fuzz is only evidence if its steps edited something. Most do; undo

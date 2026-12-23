@@ -71,6 +71,7 @@ load contract and format additivity.
 | `src/model.ts` | the format, `buildIndex()` (tree, backlinks), id repair |
 | `src/mentions.ts` | page **aliases** (the one place a name becomes a page id) and **unlinked mentions** — the matching rule, and everything it refuses to match |
 | `src/sanitize.ts` | the inline allowlist — the only thing between a file someone mailed you and script execution |
+| `src/paste.ts` | what is on the clipboard, as blocks: html, markdown, spreadsheet cells, plain lines |
 | `src/store.ts` | undo, and the **typing run** |
 | `src/journal.ts` | daily notes — the date is `page.journal`, never the title |
 | `src/templates.ts` | page templates — `doc.templates`, a collection and NOT flagged pages, and the one-time `{{date}}` expansion |
