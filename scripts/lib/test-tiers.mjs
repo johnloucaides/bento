@@ -132,6 +132,7 @@ export const ENTRIES = [
   { rig: 'test-home-web-live.mjs', tier: 'full', why: '13 s here (Chromium; WebKit 15 s): bento/home\'s --live build, real and routed sockets in a browser' },
   { rig: 'test-home-web-writeback.mjs', tier: 'full', why: '76 s here (Chromium; WebKit and Firefox in home-web-writeback-engines): bento/home stage 2 saving through a real handle in a browser' },
   { rig: 'test-home-web-apex-crawl.mjs', tier: 'fast', why: 'a static crawl of site-src for anything that moves a person into home.bento.page without a click (under 1 s, no browser), with a planted bad input per rule' },
+  { rig: 'test-sync-server.ts', tier: 'fast', why: '4 s: no socket before a person chooses a sync server, and moving a document between two real relay Rooms, in both transports' },
   { rig: 'test-sync-session.ts', tier: 'fast', why: 'real session convergence and large-deck shadow/media serialization regression; required for changes to the sync hot path' },
   { rig: 'test-bento-check.ts', tier: 'full', why: '18 s: the bento-check CLI against built shells' },
   { rig: 'test-seal-gate.mjs', tier: 'full', why: '16 s: builds the sealed test shell first' },

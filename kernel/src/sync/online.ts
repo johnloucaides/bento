@@ -21,7 +21,8 @@ import { offlineEnabled } from '../update.ts'
 // so the offline switch cannot be forgotten — see GHSA-5c3x-xqp6-g94r.
 import { netWebSocket, SandboxedError, sharedStorageOrigin } from '../net.ts'
 import { appConfig } from '../app.ts'
-import { b64u } from './blobs.ts'
+import { b64u, rekeyBlobs } from './blobs.ts'
+import { dropServer as dropServerOn, moveServer, serverOf, type ServerPort } from './server.ts'
 
 /** the app's store, structurally — see session.ts HostStore */
 type Store = HostStore
@@ -195,17 +196,21 @@ export type CollabCreds = {
  * can pin the writer key trustlessly (a viewer holds the room id but can't
  * substitute their own key). `key` is the separate symmetric READ capability.
  * Async because keypair generation is. See docs/collab-design.md.
+ *
+ * `host` is the server the document starts on. With none, the block is minted
+ * `on: false`: a shell from before sync/server.ts would otherwise try to
+ * connect to `/d/w…`, which on a web page means the page's own site.
  */
-export async function mintCollab(): Promise<CollabCreds> {
+export async function mintCollab(host = syncHost()): Promise<CollabCreds> {
   // v2 (fine-grained): the room id commits to the OWNER's pubkey. The creator's
   // copy holds ownerPriv; shared copies carry owner-signed INVITES instead, and
   // each joining device mints its own member key (see mintInvite/deviceIdentity).
   const kp = await mintKeypair()
   const commit = new Uint8Array(await crypto.subtle.digest('SHA-256', b64u.dec(kp.pub) as BufferSource))
   return {
-    room: `${syncHost()}/d/w${b64u.enc(commit)}`,
+    room: `${host}/d/w${b64u.enc(commit)}`,
     key: mintRoomKey(),
-    on: true,
+    on: !!host,
     v: 2,
     owner: kp.pub,
     ownerPriv: kp.priv,
@@ -213,8 +218,8 @@ export async function mintCollab(): Promise<CollabCreds> {
   }
 }
 
-/** The relay host: the localStorage dev override (e.g. ws://localhost:8787),
- *  else the host the app configured (a fork running its own relay), else the
+/** The server a NEW document starts with: the localStorage dev override (e.g.
+ *  ws://localhost:8787), else what the app configured ('' = none), else the
  *  platform default. Rigs that never call configureApp() get the default.
  *
  *  A file's collab capability is complete only WITHIN the publisher that
@@ -236,9 +241,9 @@ export function syncHost(): string {
     // origin: on file:// (shared storage) a malicious local deck could plant it
     // and steer this deck's collab at a hostile relay.
     const devOverride = sharedStorageOrigin() ? '' : lsGet('bento-sync-url')
-    return devOverride || configured || DEFAULT_SYNC_HOST
+    return devOverride || (configured ?? DEFAULT_SYNC_HOST)
   } catch {
-    return configured || DEFAULT_SYNC_HOST
+    return configured ?? DEFAULT_SYNC_HOST
   }
 }
 
@@ -1035,7 +1040,7 @@ export class OnlineTransport implements Transport {
       if (text && this.ws && this.ws.readyState === WebSocket.OPEN) {
         const env: Record<string, unknown> = { snap: 1, q, i: text.i, d: text.d }
         if (this.signKey) env.g = await signFrame(this.signKey, text.i, text.d)
-        this.ws.send(JSON.stringify(env))
+        this.ws?.send(JSON.stringify(env)) // gone while we encrypted: sharing stopped, or the document moved
       }
     } finally {
       this.snapInFlight = false
@@ -1214,10 +1219,10 @@ class NullTransport implements Transport {
 }
 
 /** does this document want its relay connected? (absent `on` = true: v0.8.0
- * files only carried collab while actively shared) */
+ * files only carried collab while actively shared). Never without a server. */
 export function sharingOn(store: Store): boolean {
   const c = store.doc.collab
-  return !!c?.room && !!c.key && c.on !== false
+  return !!serverOf(c?.room) && !!c!.key && c!.on !== false
 }
 
 /** connect the session to the relay in doc.collab (no-op unless sharing is on) */
@@ -1229,7 +1234,7 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
     // re-invoked whenever the session re-keys (doc replaced): consult the
     // CURRENT document — its collab config may differ or be off
     const collab = store.doc.collab
-    if (!collab?.room || !collab.key || collab.on === false || store.doc.docId !== docId) {
+    if (!collab || !sharingOn(store) || store.doc.docId !== docId) {
       active = null
       return new NullTransport()
     }
@@ -1293,7 +1298,9 @@ function markShared(store: Store, fn: () => void) {
 }
 
 /** flip sharing on and connect — the "Start live session" action.
- * Credentials already exist (minted at creation); this only arms them. */
+ * Credentials already exist (minted at creation); this only arms them. A
+ * document with no server has nothing to connect to: null, and nothing changes
+ * (the app asks for an address, then calls setServer). */
 export async function startSharing(session: SyncSession, store: Store): Promise<OnlineTransport | null> {
   if (offlineEnabled()) return null
   if (active) return active
@@ -1301,6 +1308,7 @@ export async function startSharing(session: SyncSession, store: Store): Promise<
     const creds = await mintCollab()
     markShared(store, () => { store.doc.collab = creds })
   }
+  if (!serverOf(store.doc.collab!.room)) return null
   markShared(store, () => { store.doc.collab!.on = true })
   return joinFromDoc(session, store)
 }
@@ -1329,12 +1337,38 @@ export function stopSharing(session: SyncSession, store: Store) {
   }
 }
 
-/** revocation: mint a fresh room + key. Every previously sent copy loses
- * access; only copies saved AFTER this can join future sessions. */
+const serverPort = (session: SyncSession, store: Store): ServerPort => ({
+  docId: () => store.doc.docId,
+  collab: () => store.doc.collab,
+  change: (fn) => markShared(store, fn),
+  disconnect: () => disconnectOnline(session),
+  join: () => { session.enableSharing(); session.rejoinAsFork(); return joinFromDoc(session, store) },
+})
+
+/** Move this copy to another server and go live there; the old address comes
+ *  back if the new one does not answer (sync/server.ts). */
+export async function setServer(session: SyncSession, store: Store, server: string, waitMs?: number) {
+  if (!store.doc.collab) {
+    const creds = await mintCollab('')
+    if (!store.doc.collab) markShared(store, () => { store.doc.collab = creds })
+  }
+  return moveServer(serverPort(session, store), server, waitMs)
+}
+
+/** Take the server away from this copy. */
+export const dropServer = (session: SyncSession, store: Store) => dropServerOn(serverPort(session, store))
+
+/** revocation: mint a fresh room + key, on the server the document already
+ * uses. Every previously sent copy loses access; only copies saved AFTER this
+ * can join future sessions. */
 export async function rotateKeys(session: SyncSession, store: Store) {
   stopSharing(session, store)
-  const fresh = await mintCollab()
+  const old = store.doc.collab
+  const fresh = await mintCollab(old?.room ? serverOf(old.room) : undefined)
+  // a picture's address is made from the room key, so each needs its new one
+  const renamed = old?.key ? await rekeyBlobs(store.doc, old.key, fresh.key) : null
   markShared(store, () => {
+    renamed?.()
     // fresh keys = the revocation; carry the rotate-survivors (sync, links) from
     // the old block (kernel/src/docfields.ts COLLAB_ROTATE_KEEP). Not a commit —
     // a key reset is connection state, not an undoable edit (#605).

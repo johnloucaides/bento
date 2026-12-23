@@ -32,9 +32,11 @@ export interface AppConfig {
    *  this so its shipped files never accept a manifest signed by another key
    *  (appId already refuses another app; this refuses another PUBLISHER). */
   publicKeyJwk?: { kty: 'EC'; crv: 'P-256' | 'P-384'; x: string; y: string }
-  /** Default relay host for collaboration (wss://…). Optional: absent, the
-   *  kernel uses DEFAULT_SYNC_HOST in sync/online.ts. The localStorage
-   *  'bento-sync-url' dev override wins over both. */
+  /** The relay a NEW document starts with (wss://…). '' means none: the
+   *  document connects to nothing until a person gives it a server. Optional:
+   *  absent, the kernel uses DEFAULT_SYNC_HOST in sync/online.ts. The
+   *  localStorage 'bento-sync-url' dev override wins over both, except on an
+   *  origin other local files share. */
   syncHost?: string
 }
 

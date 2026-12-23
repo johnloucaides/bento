@@ -37,6 +37,7 @@ import {
 // every consumer meets them through the session.
 export type { BlobRef, CollabCreds, SyncDoc }
 import { putBlob, getBlob, hasBlob, blobKey, dataUriToBytes, bytesToDataUri, encodedSize, MAX_BLOB, type PutResult } from './blobs.ts'
+import { serverOf } from './server.ts'
 import { mintCollab, cachedMemberPub, cachedMemberIdentity, importSignKey } from './online.ts'
 import { KeyProofs, signProof, roomIdOf, type KeyProof } from './keyproof.ts'
 import { IdProofs, proofHash, idNonce, idProveText, ID_PROOF_REFRESH_MS, type IdKeyProof } from './idproof.ts'
@@ -355,6 +356,10 @@ const OFFLOAD_READY_WAIT_MS = 10_000
 const OFFLOAD_PUT_TIMEOUT_MS = 120_000
 type BlobCredsT = { base: string; room: string; tok: string; rawKey: Uint8Array }
 
+/** The room on its server. A document that moves keeps its room id, so the id
+ *  alone would say the new server had already been asked about its pictures. */
+const roomAt = (c: BlobCredsT): string => `${c.base}/${c.room}`
+
 /** Offload once the inline assets TOTAL runs past this, even if no single one is
  *  over BLOB_INLINE_MAX — the "fifty 50 KB icons" deck whose sum overflows a
  *  frame. Below the relay MAX_FRAME with room for the document and its state. */
@@ -485,6 +490,13 @@ export class SyncSession {
   /** Mark that the user opted into sharing (save / explicit Start live). */
   enableSharing() {
     this.explicitShare = true
+  }
+
+  /** This document is about to join a room it has not been in (another server).
+   *  What it holds may exist there in nobody's log, so it introduces itself with
+   *  its whole state, as a copy edited offline does. */
+  rejoinAsFork() {
+    this.forkPending = true
   }
 
   private attach() {
@@ -668,9 +680,9 @@ export class SyncSession {
     const creds = up.creds
     // A different room (rotation, rejoin) starts every asset afresh: a hold
     // earned against the old room says nothing about the new one.
-    if (creds && creds.room !== this.offloadRoom) {
+    if (creds && roomAt(creds) !== this.offloadRoom) {
       this.offloadHold.clear()
-      this.offloadRoom = creds.room
+      this.offloadRoom = roomAt(creds)
     }
     for (const k of picks) {
       const info = this.assetInfo.get(k)
@@ -771,7 +783,7 @@ export class SyncSession {
     const creds = (await this.uploadCreds())?.creds
     if (!creds || this.docId !== docId) return // the heartbeat asks again
     this.restoreDue = false
-    let known = this.restoreRoom === creds.room
+    let known = this.restoreRoom === roomAt(creds)
     const asked = new Set<string>()
     for (const [k, ref] of ours) {
       if (asked.has(ref.key)) continue
@@ -800,7 +812,7 @@ export class SyncSession {
         return
       }
     }
-    this.restoreRoom = creds.room
+    this.restoreRoom = roomAt(creds)
     this.restoreHold = { at: 0, n: 0 }
   }
 
@@ -1712,7 +1724,9 @@ export class SyncSession {
    * documents carry it (never-shared files stay clean).
    */
   stampInto(doc: SyncDoc) {
-    if (!doc.collab || doc.collab.on === false) return
+    // switched off means the person stopped sharing; with no server nobody has
+    // yet, and copies sent before one is chosen must still merge later
+    if (!doc.collab || (doc.collab.on === false && serverOf(doc.collab.room))) return
     this.flush()
     doc.collab.sync = copy(this.state.toJSON())
   }
