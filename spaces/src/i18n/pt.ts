@@ -1036,4 +1036,7 @@ export const pt: Catalog = {
   "Download this document as its own .bento.html file": "Baixar este documento como seu próprio arquivo .bento.html",
   "This page holds a document this workspace cannot open ({format}).": "Esta página contém um documento que este espaço de trabalho não consegue abrir ({format}).",
   "This page holds a {format} document. Open this file in jlbento workspace to edit it.": "Esta página contém um documento {format}. Abra este arquivo no jlbento workspace para editá-lo.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Este arquivo é grande demais para ser aberto neste navegador: o documento tem cerca de {n} MB e o limite é de cerca de 536 MB. Tudo continua no arquivo.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Este documento ficou grande demais para ser salvo: um arquivo com mais de cerca de 536 MB não poderia ser aberto de novo. Nada foi gravado, então o arquivo no disco está como antes. Remova ou reduza imagens ou outros conteúdos grandes e salve novamente.",
+  "Not saved": "Não salvo",
 }

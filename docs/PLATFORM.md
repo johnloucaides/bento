@@ -83,6 +83,12 @@ checks) before any release.
 
 - Self-save: capture the pristine shell at boot, swap the `#bento-doc` block,
   re-serialize. File System Access API first, download fallback.
+- **A document that cannot be read is refused, never replaced by the starter.**
+  The starter's only door is an EMPTY block. Text that does not parse, or a
+  block longer than a browser string (kernel `embeddedDocTooLarge()`, asked
+  before `readEmbeddedDoc()`), shows a refusal with no save path, and
+  `saveUntouchedCopy()`. The kernel refuses to write a file past that length
+  (`MAX_FILE_CHARS`) before the old one is touched.
 - **Runtime-injected DOM must be marked `data-bento-transient`.** The pristine
   capture clones the LIVE document, so anything the runtime adds before it —
   the compressed shell's inflated stylesheet, first of all — would otherwise be

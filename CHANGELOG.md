@@ -11,6 +11,19 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **A damaged deck says so instead of opening as the sample.** A file whose
+  document is not valid JSON, or is not a deck, used to open as the showcase
+  deck, one save away from replacing work that could still be recovered. It now
+  says what is wrong and offers an untouched copy.
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
+
 ## [1.3.2] — 2026-12-10
 
 - **Security: update this file. This release fixes issues in live editing

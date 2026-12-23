@@ -1029,4 +1029,7 @@ export const zh_Hans: Catalog = {
   "Download this document as its own .bento.html file": "将此文档下载为独立的 .bento.html 文件",
   "This page holds a document this workspace cannot open ({format}).": "此页面包含此工作区无法打开的文档（{format}）。",
   "This page holds a {format} document. Open this file in jlbento workspace to edit it.": "此页面包含一个 {format} 文档。请在 jlbento workspace 中打开此文件进行编辑。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此文件太大，此浏览器无法打开：其中的文档约 {n} MB，上限约为 536 MB。所有内容仍在文件中。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文档已变得太大，无法保存：超过约 536 MB 的文件将无法再次打开。未写入任何内容，磁盘上的文件保持原样。请删除或缩小图片等较大的内容，然后重新保存。",
+  "Not saved": "未保存",
 }

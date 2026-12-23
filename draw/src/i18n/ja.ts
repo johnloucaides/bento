@@ -247,4 +247,8 @@ export const ja: Catalog = {
   "Once saved, older versions of bento/draw open this drawing read-only and may draw its connectors differently.": "保存すると、古いバージョンの bento/draw ではこの図面が読み取り専用で開き、コネクタの線が違って見えることがあります。",
   "That drawing was made by a newer bento/draw, so it cannot replace this one here. Nothing was changed. Opened as its own file, it can be viewed.": "その図面は新しい bento/draw で作成されたため、ここでこの図面と置き換えることはできません。何も変更されていません。元のファイルとして開けば表示できます。",
   "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "このファイルは大きすぎて、このブラウザーでは開けません。ドキュメントは約 {n} MB で、上限は約 536 MB です。内容はすべてファイルに残っています。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "このドキュメントは大きくなりすぎたため保存できません。約 536 MB を超えるファイルは、もう一度開くことができません。何も書き込んでいないので、ディスク上のファイルは元のままです。画像などの大きな内容を削除または縮小してから、もう一度保存してください。",
+  "Not saved": "保存されていません",
+  "Save an untouched copy…": "元のままのコピーを保存…",
 }

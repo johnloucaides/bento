@@ -14,6 +14,14 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start
   date to its due date, with today marked and overdue work outlined; `workload`

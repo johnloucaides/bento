@@ -15,13 +15,14 @@ import '../../kernel/src/ui/dialog.css'
 import { configureApp } from '../../kernel/src/app.ts'
 import { RELEASE_KEY_JWK, releaseHost, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
-  capturePristine, readEmbeddedDoc, saveFile, serializeAuto, currentFileName, canWriteInPlace, parseEnvelope,
+  capturePristine, readEmbeddedDoc, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave, DocTooLargeError, saveFile, serializeAuto, currentFileName, canWriteInPlace, parseEnvelope,
   decryptEnvelope, setEncryptionPassword, isEncryptionActive, registerPreview, type EncEnvelope,
 } from '../../kernel/src/save.ts'
 import { checkForUpdates, applyUpdate, APP_VERSION, type ReleaseInfo } from '../../kernel/src/update.ts'
 import { startTheme, setTheme, themeChoice, type ThemeChoice } from '../../kernel/src/theme.ts'
 import { lsJson, lsSetJson } from '../../kernel/src/storage.ts'
 import { createMenu } from '../../kernel/src/ui/menu.ts'
+import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { createDialog } from '../../kernel/src/ui/dialog.ts'
 import { applyDirection, i18nApi, locale, localeChoices, setLocale, t } from './i18n.ts'
 import { msg } from './msg.ts'
@@ -127,10 +128,20 @@ function card(title: string, lines: string[]): HTMLElement {
 
 // ─────────────────────────────────────────────────────────────── the gate
 
-const embedded = readEmbeddedDoc() ?? ''
+// A save past what a browser can open again is refused by the kernel before
+// anything is written (kernel save.ts); this is what the author is told.
+onTooLargeToSave(
+  () => t('This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.'),
+  (message) => sayNotSaved(t('Not saved'), message, t('Done'), 'd-btn d-primary'),
+)
+
+/** The document's size when it is past what this browser can read, else 0. */
+const tooLarge = embeddedDocTooLarge()
+const embedded = tooLarge ? '' : readEmbeddedDoc() ?? ''
 const envelope = parseEnvelope(embedded)
 
-if (envelope) gate(envelope)
+if (tooLarge) refuse(t('This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.', { n: Math.round(tooLarge / 1e6) }))
+else if (envelope) gate(envelope)
 else open(embedded)
 
 /** An encrypted drawing: ask for the password, hold it in memory, and keep
@@ -178,12 +189,21 @@ function open(text: string): void {
   const parsed = parseDoc(text)
   if (parsed.ok) { mount(parsed.doc, parsed.repaired); return }
   if (parsed.err === 'empty') { mount(starterDoc(), []); return }
-  // NEVER start a new drawing over a file that could not be read: the first
-  // save would make the loss permanent. Say what happened and stop.
-  app.replaceChildren(card(t('This file could not be opened'), [
-    parsed.detail,
+  refuse(parsed.detail)
+}
+
+/** NEVER start a new drawing over a file that could not be read: the first save
+ *  would make the loss permanent. Say what happened and stop. */
+function refuse(why: string): void {
+  const c = card(t('This file could not be opened'), [
+    why,
     t('Nothing has been changed. Close this tab rather than saving over it.'),
-  ]))
+  ])
+  const keep = el('button', 'd-btn d-primary', t('Save an untouched copy…'))
+  keep.type = 'button'
+  keep.addEventListener('click', saveUntouchedCopy)
+  c.append(keep)
+  app.replaceChildren(c)
   document.title = 'bento/draw'
   publish({ format: FORMAT, refused: true })
 }
@@ -761,6 +781,7 @@ function mount(doc: DrawDoc, repaired: string[]): void {
     let result: Awaited<ReturnType<typeof saveFile>>
     try { result = await saveFile(store.doc, forcePicker) } catch (e) {
       afterSave(store, held, false)
+      if (e instanceof DocTooLargeError) return // said on screen; still unsaved
       toast(t('Could not save: {why}', { why: (e as Error).message }))
       return
     }

@@ -480,4 +480,10 @@ export const it: Catalog = {
   "The history you signed is missing from this document": "La cronologia che hai firmato manca da questo documento",
   "This is jlbento. Updates come from {site}.": "Questo è jlbento. Gli aggiornamenti arrivano da {site}.",
   "This is a preview. The file format may still change, so keep important writing elsewhere too.": "Questa è un'anteprima. Il formato del file può ancora cambiare: conserva i testi importanti anche altrove.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Questo file è troppo grande per essere aperto in questo browser: il documento occupa circa {n} MB e il limite è di circa 536 MB. Tutto è ancora nel file.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Questo documento è diventato troppo grande per essere salvato: un file oltre circa 536 MB non potrebbe più essere riaperto. Non è stato scritto nulla, quindi il file su disco è rimasto com’era. Rimuovi o riduci immagini o altri contenuti di grandi dimensioni, poi salva di nuovo.",
+  "Not saved": "Non salvato",
+  "This file could not be opened": "Impossibile aprire questo file",
+  "Nothing has been changed. Close this tab rather than saving over it.": "Non è stato modificato nulla. Chiudere questa scheda invece di sovrascrivere il file.",
+  "Save an untouched copy…": "Salva una copia senza toccare l’originale…",
 }

@@ -1320,4 +1320,13 @@ export const zhHans: Catalog = {
   "Optional. Used instead of Logo when the editor is dark.": "可选。编辑器为深色时代替“标志”使用。",
   "Kept because someone else changed it": "已保留，因为其他人更改了它",
   "This is jlbento. Updates come from {site}.": "这是 jlbento。更新来自 {site}。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此文件太大，此浏览器无法打开：其中的文档约 {n} MB，上限约为 536 MB。所有内容仍在文件中。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文档已变得太大，无法保存：超过约 536 MB 的文件将无法再次打开。未写入任何内容，磁盘上的文件保持原样。请删除或缩小图片等较大的内容，然后重新保存。",
+  "Not saved": "未保存",
+  "This file could not be opened": "无法打开此文件",
+  "Nothing has been changed. Close this tab rather than saving over it.": "未做任何更改。请关闭此标签页，不要覆盖保存。",
+  "Save an untouched copy…": "另存副本，原文件不动…",
+  "The document block is not valid JSON — {detail}.": "文档数据块不是有效的 JSON — {detail}。",
+  "This is not a bento/slides document — {detail}.": "这不是 bento/slides 文档 — {detail}。",
+  "The document block holds no slide that can be read.": "文档数据块中没有可读取的幻灯片。",
 }
