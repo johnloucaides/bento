@@ -182,7 +182,7 @@ class RoomStorage {
 
   // --- around one message (host.mjs) ------------------------------------------
 
-  begin(share = null) { this.current = layer(); this.share = share; this.startedAt = this.failures; this.full = false; this.refused = 0 }
+  begin(share = null) { this.read = 0; this.current = layer(); this.share = share; this.startedAt = this.failures; this.full = false; this.refused = 0 }
 
   /** Keep what this message wrote. False: a disk write failed under it, or it threw. */
   end(keep = true) {
@@ -205,17 +205,20 @@ class RoomStorage {
   /** What this message leaves the alarm as, if it touched it. */
   get alarmSet() { return this.current.alarm }
 
+  /** `read`: how many characters this message had read back, for host.mjs to charge. */
+  parse(text) { this.read += text.length; return JSON.parse(text) }
+
   // --- the Durable Object API --------------------------------------------------
 
   async get(key) {
     for (const l of [this.current, this.pending]) {
       const v = l.map.get(key)
-      if (v !== undefined) return v === GONE ? undefined : JSON.parse(v)
+      if (v !== undefined) return v === GONE ? undefined : this.parse(v)
       if (l.wiped) return undefined
     }
     const id = this.store.q.room.get(this.name)?.id
     const row = id === undefined ? undefined : this.store.q.get.get(id, key)
-    return row === undefined ? undefined : JSON.parse(row.value)
+    return row === undefined ? undefined : this.parse(row.value)
   }
 
   /**
@@ -266,7 +269,7 @@ class RoomStorage {
       for (const [k, v] of l.map) if (inside(k)) { if (v === GONE) found.delete(k); else found.set(k, v) }
     }
     const out = new Map()
-    for (const k of [...found.keys()].sort()) out.set(k, JSON.parse(found.get(k)))
+    for (const k of [...found.keys()].sort()) out.set(k, this.parse(found.get(k)))
     return out
   }
 

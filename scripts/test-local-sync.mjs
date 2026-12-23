@@ -435,6 +435,42 @@ try {
     const t = Date.now()
     ok((await join_(r.port, 'rME')).open && Date.now() - t < 500 && took > 1500, `one computer opens it four times at once: one after another (${took} ms), and another computer does not wait (${Date.now() - t} ms)`)
     await stop(r)
+
+    // a few bytes that make the relay read a large snapshot back, and pings, which never reach a room
+    const w = await start()
+    const slow = async (n) => {
+      let most = 0
+      for (let x = 0; x < n; x++) {
+        const at = Date.now()
+        a.send(op(`w${n}-${x}`))
+        await until(() => b.got.some((f) => f.i === `ivw${n}-${x}`), 9000)
+        most = Math.max(most, Date.now() - at)
+        await sleep(100)
+      }
+      return most
+    }
+    const a = await join_(w.port, 'rME'), b = await join_(w.port, 'rME')
+    const snaps = []
+    for (let n = 0; n < 40; n++) {
+      const c = await raw(w.port, `rSNAP${n}`, { from: '127.0.0.4' })
+      c.frame(0x81, JSON.stringify(op('x')))
+      c.frame(0x81, JSON.stringify({ snap: 1, q: 1, i: 'x', d: 'z'.repeat(1_800_000) }))
+      snaps.push(c)
+    }
+    await sleep(3000)
+    for (const c of snaps) for (let n = 0; n < 50; n++) c.frame(0x81, '{"snap":1,"q":1,"i":"x","d":"y"}')
+    await sleep(200)
+    const read = await slow(8)
+    ok(read < 400, `2,000 tiny messages that each read 1.8 MB back wait their turn: another’s edits take at most ${read} ms`)
+    for (const c of snaps) c.s.destroy()
+    const pings = Buffer.concat(Array(8000).fill(Buffer.from([0x89, 0x80, 0, 0, 0, 0])))
+    const loud = await Promise.all(Array.from({ length: 40 }, () => raw(w.port, 'rPING', { from: '127.0.0.5' })))
+    let pongs = 0
+    for (const c of loud) { c.s.on('data', (d) => { pongs += d.length / 2 }); c.s.write(pings) }
+    const heard = await slow(20)
+    ok(pongs > 0 && pongs < 100_000 && heard < 1000, `320,000 pings from one computer wait their turn too (${Math.round(pongs)} answered), and another’s edits take at most ${heard} ms`)
+    for (const c of loud) c.s.destroy()
+    await stop(w)
   }
 
   H('[memory] who fills it is who goes')

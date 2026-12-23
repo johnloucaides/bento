@@ -235,8 +235,8 @@ export class WsConn {
     if (!this.paused) return
     this.paused = false
     this.begun = null
-    this.socket.resume()
-    setImmediate(() => this.#parse())
+    // what is here first: a socket that was read from at every turn piled up what it sent
+    setImmediate(() => { this.#parse(); if (!this.paused && !this.gone) this.socket.resume() })
   }
 
   #data(b) {
@@ -271,7 +271,7 @@ export class WsConn {
   }
 
   #peek(n) {
-    if (this.chunks[0].length < n) this.chunks = [Buffer.concat(this.chunks)]
+    while (this.chunks[0].length < n) this.chunks.splice(0, 2, Buffer.concat(this.chunks.slice(0, 2)))
     return this.chunks[0]
   }
 
@@ -333,6 +333,7 @@ export class WsConn {
       const mask = Buffer.from(this.#take(headLen).subarray(headLen - 4))
       const data = this.#take(len)
       for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3]
+      if (control || !fin) this.on.frame?.(control)
       if (control) this.#control(op, data)
       else this.#fragment(op, data, fin)
     }

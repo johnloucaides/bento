@@ -65,8 +65,9 @@ export const LIMITS = {
   messages: 2000,
   /** What one address may have done for it in a second. The server does one thing at
    *  a time, and each message is copied to everyone in its room: 190 connections to
-   *  one room could keep it busy for good with very few bytes. Whoever is past this
-   *  waits (`charge`); nothing is refused or lost. 1 is about 10 µs of work. */
+   *  one room could keep it busy for good with very few bytes, and so could a few bytes
+   *  that make it read a large snapshot back. Whoever is past this waits (`charge`);
+   *  nothing is refused or lost. 1 is about 10 µs of work. */
   workPerAddress: 20_000,
   /** Messages from one connection waiting for the relay. */
   queue: 256,
@@ -157,14 +158,16 @@ class LiveRoom {
   }
 
   /** Run one event on the relay's Room, then store, then speak, then answer.
-   *  `share`: how much its sender may still add (LocalRelay.shareOf). */
-  run(fn, refused, share) {
+   *  `share`: how much its sender may still add (LocalRelay.shareOf). `handled`: called
+   *  when the event is through, before it is on the disk, with how much was read for it. */
+  run(fn, refused, share, handled) {
     this.busy++
     const work = this.queue.then(async () => {
       this.storage.begin(share)
       let result
       let error = null
       try { result = await fn(this.object) } catch (e) { error = e }
+      handled?.(this.storage.read)
       // the relay swallows what a message throws; this one has to be known here
       if (this.storage.full) error ??= Object.assign(new Error('this server is full'), { code: 'FULL' })
       if (this.storage.refused) refused?.(this.storage.refused)
@@ -533,22 +536,26 @@ export class LocalRelay {
     let since = Date.now()
     let count = 0
     let turn = false // waiting for it
+    const owe = (debt) => {
+      if (!debt || turn) return
+      turn = true
+      conn.pause()
+      setTimeout(() => { turn = false; more() }, debt).unref()
+    }
     const more = () => { if (!turn && waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume() }
+    const tooMany = () => {
+      const now = Date.now()
+      if (now - since > 10_000) { since = now; count = 0 }
+      return ++count > this.limits.messages
+    }
     const conn = new WsConn(socket, {
       maxMessage: this.limits.message, maxBacklog: this.limits.backlog, stallMs: this.limits.stallMs, budget: mine.share,
       on: {
         message: (data) => {
-          const now = Date.now()
-          if (now - since > 10_000) { since = now; count = 0 }
-          if (++count > this.limits.messages) return conn.close(1013, 'too many messages')
+          if (tooMany()) return conn.close(1013, 'too many messages')
           const ping = room.auto && data === room.auto.request
           // a message is handled by the room, and copied to everyone in it
-          const debt = this.charge(ip, ping ? 2 : 10 + room.sockets.size * (1 + data.length / 16_384))
-          if (debt && !turn) {
-            turn = true
-            conn.pause()
-            setTimeout(() => { turn = false; more() }, debt).unref()
-          }
+          owe(this.charge(ip, ping ? 2 : 10 + room.sockets.size * (1 + data.length / 16_384)))
           // keepalive, answered without waking the room, as on Cloudflare
           if (ping) return conn.send(room.auto.response)
           const size = data.length
@@ -556,15 +563,29 @@ export class LocalRelay {
           waitingBytes += size
           conn.queue(size)
           if (waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
-          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }, share).catch((e) => {
-            // what the relay says itself when an edit cannot be stored
-            if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
-          }).then(() => {
+          // One message of an address at a time: what it makes the relay read is known,
+          // and charged, only afterwards.
+          mine.line = (mine.line ?? Promise.resolve()).then(async () => {
+            for (let debt; (debt = this.charge(ip, 0)) && !ws.done && !this.stopping;) await new Promise((r) => setTimeout(r, Math.min(debt, 1000)))
+            if (ws.done || this.stopping) return done()
+            await new Promise((handled) => {
+              room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }, share, (read) => { this.charge(ip, read / 2048); handled() }).catch((e) => {
+                // what the relay says itself when an edit cannot be stored
+                if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
+              }).then(done)
+            })
+          })
+          const done = () => {
             waiting--
             waitingBytes -= size
             conn.queue(-size)
             more()
-          })
+          }
+        },
+        // pings and pieces of a message never reach the room, and are work all the same
+        frame: (control) => {
+          if (control && tooMany()) return conn.terminate() // a goodbye would be more to read
+          owe(this.charge(ip, 2))
         },
         close: () => { this.conns.delete(conn); leave() },
       },
