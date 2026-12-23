@@ -660,7 +660,8 @@ export function tableToMd(b: Block, indent: string, inline: (html: string) => st
   const cell = (html: string): string =>
     inline(html).replace(/\|/g, '\\|').replace(/\n/g, '<br>').trim() || ' '
   const line = (cells: string[]): string => `${indent}| ${cells.join(' | ')} |`
-  const head = t.header ? t.rows[0] : Array<string>(t.w).fill('')
+  // the header and the rule are full width, a row may stop short: GFM fills it
+  const head = Array.from({ length: t.w }, (_, c) => (t.header && t.rows[0][c]) || '')
   const body = t.header ? t.rows.slice(1) : t.rows
   return [
     line(head.map(cell)),

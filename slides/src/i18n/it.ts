@@ -4,6 +4,16 @@
 import type { Catalog } from '../i18n'
 
 export const it: Catalog = {
+  "Some of that copy could not be pasted": "Una parte della copia non può essere incollata",
+  "That copy could not be pasted": "Impossibile incollare la copia",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "È troppo da copiare in una volta. Copia meno diapositive o elementi alla volta.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Incollati solo i primi {n} di {total} caratteri. Incolla il resto in un’altra casella di testo.",
+  "Part of this copy can’t be restored": "Una parte di questa copia non può essere ripristinata",
+  "These parts are not valid and would be left out:": "Queste parti non sono valide e verrebbero omesse:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "La Cronologia versioni conserva la copia completa tra le ultime 20 versioni, per 30 giorni al massimo.",
+  "Version history keeps the complete copy until you save.": "La Cronologia versioni conserva la copia completa finché non salvi.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "La copia completa non può essere conservata qui. Le parti escluse andranno perse.",
+  "Restore the rest": "Ripristina il resto",
   "View": "Vista",
   "Current slide": "Diapositiva attuale",
   "Slide thumbnails": "Miniature delle diapositive",

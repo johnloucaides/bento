@@ -162,6 +162,7 @@ export type DeckNoteCode =
   | 'callout-plain'     // a callout kept its words and tone label, lost its box
   | 'canvas-flattened'  // a canvas became a slide of placed cards, sized by us
   | 'table-split'       // a table too tall for one slide, continued on the next
+  | 'table-long'        // …and too big to go on splitting: the last slide holds the rest
   | 'view-derived'      // a board became a table of the rows it stood for
   | 'unknown-block'     // a type this build has never heard of
   | 'empty-block'       // a block with nothing in it to carry
@@ -317,7 +318,14 @@ interface Ctx {
   page: Page
   note: (code: DeckNoteCode, where: string) => void
   where: () => string
+  /** cells the slides a table continues on may still repeat (tableSlides) */
+  repeats: number
 }
+
+/** The header row and the column list are written again on every slide a table
+ *  continues on. For one row of 33,000 cells over as many short ones that was
+ *  a thousand slides of 33,000 columns, and a dead tab. */
+const MAX_REPEATS = 200_000
 
 // --- lists -------------------------------------------------------------------
 
@@ -435,7 +443,7 @@ export function pageToDeck(doc: SpacesDoc, pageId: string, opts: DeckOpts = {}):
   ))
 
   // --- walk the page
-  const ctx: Ctx = { doc, page, note, where: () => current.title }
+  const ctx: Ctx = { doc, page, note, where: () => current.title, repeats: MAX_REPEATS }
   const eff = effectiveParents(page)
   const byId = new Map(page.blocks.map((b) => [b.id, b]))
   /** the nearest ancestor that OWNS its descendants (callout, toggle, canvas) */
@@ -788,8 +796,7 @@ const ROW_H = 46
 const CELL_FS = 18
 
 /** How tall this row draws, allowing for cells whose text wraps. */
-function rowHeight(cells: string[], columns: Array<{ w: number }>): number {
-  const total = columns.reduce((a, c) => a + c.w, 0) || 1
+function rowHeight(cells: string[], columns: Array<{ w: number }>, total: number): number {
   let lines = 1
   cells.forEach((html, i) => {
     const w = ((columns[i]?.w ?? 1) / total) * BODY_W - 28
@@ -843,21 +850,28 @@ function tableSlides(
   // HEIGHT-DRIVEN, not row-count-driven: one row of long prose is two rows of
   // labels, and a fixed rows-per-slide either clips the first or wastes the
   // second.
-  const headH = head ? rowHeight(head, columns) : 0
+  const total = columns.reduce((a, c) => a + c.w, 0) || 1
+  const headH = head ? rowHeight(head, columns, total) : 0
   const parts: string[][][] = []
   let part: string[][] = []
   let used = headH
+  let long = false
+  const again = columns.length + (head?.length ?? 0)
   for (const r of body) {
-    const rh = rowHeight(r, columns)
-    if (part.length && used + rh > BODY_H) { parts.push(part); part = []; used = headH }
+    const rh = rowHeight(r, columns, total)
+    if (part.length && used + rh > BODY_H) {
+      if (ctx.repeats >= again) { ctx.repeats -= again; parts.push(part); part = []; used = headH }
+      else long = true
+    }
     part.push(r)
     used += rh
   }
   if (part.length || !parts.length) parts.push(part)
   if (parts.length > 1) ctx.note('table-split', title)
+  if (long) ctx.note('table-long', title)
   for (const chunk of parts) {
     const rows = [...(head ? [toRow(head)] : []), ...chunk.map(toRow)]
-    const h = headH + chunk.reduce((a, r) => a + rowHeight(r, columns), 0)
+    const h = headH + chunk.reduce((a, r) => a + rowHeight(r, columns, total), 0)
     const c = chrome(title, ink, accent, headFamily)
     c.els.push(tableEl(rows, columns, !!head, c.top, Math.min(h, BODY_H), ink, accent))
     out.push(newSlide(deck, c.els))
@@ -1131,6 +1145,7 @@ const NOTE_TEXT: Record<DeckNoteCode, string> = {
   'callout-plain': 'a callout kept its words and its kind, in a plain panel',
   'canvas-flattened': 'a canvas became a slide; card sizes were chosen here',
   'table-split': 'a table was too tall for one slide and continues on the next',
+  'table-long': 'a table was too big to split; the rest of its rows are all on its last slide',
   'view-derived': 'a board became a table of the rows it stood for',
   'unknown-block': 'a block this build does not know became its text',
   'empty-block': 'a block with nothing in it was left out',

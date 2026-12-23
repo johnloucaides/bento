@@ -21,6 +21,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Dansk'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Noget af det kopierede kunne ikke indsættes",
+  "That copy could not be pasted": "Det kopierede kunne ikke indsættes",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Det er for meget at kopiere på én gang. Kopiér færre dias eller elementer ad gangen.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Kun de første {n} af {total} tegn blev indsat. Indsæt resten i en anden tekstboks.",
+  "Part of this copy can’t be restored": "En del af denne kopi kan ikke gendannes",
+  "These parts are not valid and would be left out:": "Disse dele er ugyldige og ville blive udeladt:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Versionshistorik beholder den fulde kopi blandt de seneste 20 versioner i op til 30 dage.",
+  "Version history keeps the complete copy until you save.": "Versionshistorik beholder den fulde kopi, indtil du gemmer.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Den fulde kopi kan ikke beholdes her. De udeladte dele går tabt.",
+  "Restore the rest": "Gendan resten",
   "View": "Visning",
   "Current slide": "Aktuelt dias",
   "Slide thumbnails": "Diasminiaturer",

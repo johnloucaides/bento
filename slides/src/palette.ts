@@ -85,8 +85,11 @@ const SLOT_SET = new Set<string>(PALETTE_SLOTS)
 /** Parse a token. Returns null for anything malformed — callers keep the literal. */
 export function parseThemeRef(token: string): ThemeRef | null {
   // every released shell's parser is this pattern WITHOUT the `/a` group, and
-  // must keep rejecting a token that carries it (ThemeRef.ownAlpha)
-  const m = /^\s*([A-Za-z][A-Za-z0-9]*)\s*(?:([+-])\s*(\d{1,3})\s*%)?\s*(\/a)?\s*$/.exec(token)
+  // must keep rejecting a token that carries it (ThemeRef.ownAlpha).
+  // Runs of white space are closed up first: the pattern allows them in five
+  // places, and backtracking over one long run is cubic. A deck or a recovery
+  // copy may hold a token of any length.
+  const m = /^\s*([A-Za-z][A-Za-z0-9]*)\s*(?:([+-])\s*(\d{1,3})\s*%)?\s*(\/a)?\s*$/.exec(token.replace(/\s+/g, ' '))
   if (!m) return null
   const slot = m[1]
   if (!SLOT_SET.has(slot)) return null

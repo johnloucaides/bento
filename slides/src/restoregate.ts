@@ -21,12 +21,20 @@
 // edited are not. A snapshot whose content survives the gate but differs from
 // the file is still offered — the point is that what it can do is bounded.
 //
+// WHAT IS NOT HELD TO THE CLIP'S RULE: its size ceilings. The snapshot is
+// normally the author's own work, and a file of any size opens and saves, so a
+// ceiling here only ever deleted large content the author still had: a long
+// note, a table of 2,001 rows, a 26 MB video. gateRestored runs the same checks
+// without the ceilings (untrusted.ts withOwnSizes), and reports what it still
+// left out (`lost`) so the editor can say so BEFORE the open document goes.
+//
 // Deliberately DOM-free, so the rig runs it in node.
 
 import { MODEL_KEYS } from './modelkeys.generated'
 import { FORMAT, parseDoc, type BentoDoc, type Brand, type Slide, type TokenType, type TokenValue } from './model'
-import { isValidName, isValidRef } from './brand'
-import { LIMITS, SLIDE_CHECKS, checkElementProp, sanitizeAssets, sanitizeFonts, sanitizeSlide, withDropReport, withPathSegment, type Dropped } from './untrusted'
+import { HELD } from './held'
+import { BRAND_LOGO_MAX, BRAND_NAME_MAX, isBrandImage } from './brand'
+import { DROPS_MAX, DROPS_MORE, LIMITS, SLIDE_CHECKS, checkElementProp, cutKey, over, sanitizeAssets, sanitizeFonts, sanitizeSlide, shortKey, withDropReport, withOwnSizes, withPathSegment, type Dropped } from './untrusted'
 import { TOKEN_TYPES, protoName, tokenName } from './tokens'
 import { FROM_LIVE } from '../../kernel/src/docfields.ts'
 
@@ -45,10 +53,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 /** A plain value a settings object may hold: a bounded string, a finite
  *  number, a boolean, or a short list of those. Anything else is dropped. */
 function plain(v: unknown): boolean {
-  if (typeof v === 'string') return v.length <= LIMITS.scalar * 5
+  if (typeof v === 'string') return !over(v.length, LIMITS.scalar * 5)
   if (typeof v === 'number') return Number.isFinite(v)
   if (typeof v === 'boolean') return true
-  if (Array.isArray(v)) return v.length <= 64 && v.every((x) => typeof x !== 'object' && plain(x))
+  if (Array.isArray(v)) return !over(v.length, 64) && v.every((x) => typeof x !== 'object' && plain(x))
   return false
 }
 
@@ -61,8 +69,8 @@ function plainObject(v: unknown, path: string, dropped: Dropped[], depth = 0): R
   for (const [k, x] of Object.entries(v)) {
     if (k === '__proto__') continue
     if (plain(x)) out[k] = x
-    else if (depth === 0 && isObj(x)) { const o = plainObject(x, `${path}/${k}`, dropped, 1); if (o) out[k] = o }
-    else dropped.push({ path: `${path}/${k}`, reason: 'not a plain value — dropped' })
+    else if (depth === 0 && isObj(x)) { const o = plainObject(x, `${path}/${shortKey(k)}`, dropped, 1); if (o) out[k] = o }
+    else dropped.push({ path: `${path}/${shortKey(k)}`, reason: 'not a plain value — dropped' })
   }
   return out
 }
@@ -75,20 +83,24 @@ function plainObject(v: unknown, path: string, dropped: Dropped[], depth = 0): R
  */
 function tokens(v: unknown, dropped: Dropped[]): BentoDoc['theme']['tokens'] {
   if (!isObj(v) || !isObj(v.set)) { dropped.push({ path: '/theme/tokens', reason: 'not a token set — dropped' }); return undefined }
-  const str = (x: unknown) => typeof x === 'string' && x.length <= 64
+  const str = (x: unknown) => typeof x === 'string' && !over(x.length, 64)
   const out: NonNullable<BentoDoc['theme']['tokens']> = { set: {} }
   // a mode name is a key of every token's values: never one that reaches into Object.prototype
   const modeName = (x: unknown) => str(x) && !protoName(x as string)
-  if (Array.isArray(v.modes) && v.modes.length <= 16 && v.modes.every(modeName)) out.modes = v.modes as string[]
+  if (Array.isArray(v.modes) && !over(v.modes.length, 16) && v.modes.every(modeName)) out.modes = v.modes as string[]
+  else if (v.modes !== undefined) dropped.push({ path: '/theme/tokens/modes', reason: 'invalid modes — dropped' })
   if (modeName(v.mode)) out.mode = v.mode as string
-  for (const [name, tok] of Object.entries(v.set).slice(0, 500)) {
+  else if (v.mode !== undefined) dropped.push({ path: '/theme/tokens/mode', reason: 'invalid mode — dropped' })
+  let n = 0
+  for (const [name, tok] of Object.entries(v.set)) {
+    if (over(++n, 500)) { dropped.push({ path: '/theme/tokens/set', reason: 'more than 500 tokens — the rest dropped' }); break }
     if (name === '__proto__' || !tokenName(`$${name}`) || !isObj(tok) || !TOKEN_TYPES.includes(tok.type as TokenType) || !isObj(tok.values)) {
-      dropped.push({ path: `/theme/tokens/set/${name}`, reason: 'malformed token — dropped' }); continue
+      dropped.push({ path: `/theme/tokens/set/${shortKey(name)}`, reason: 'malformed token — dropped' }); continue
     }
     const type = tok.type as TokenType
     const values: Record<string, TokenValue> = {}
     for (const [m, x] of Object.entries(tok.values)) {
-      if (protoName(m) || m.length > 64) continue
+      if (protoName(m) || over(m.length, 64)) { dropped.push({ path: `/theme/tokens/set/${name}/values/${shortKey(m)}`, reason: 'invalid mode — dropped' }); continue }
       const num = typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1e6
       // each type held to the element rule for the property it is written into
       const ok = type === 'number' || type === 'fontSize' ? num
@@ -98,7 +110,7 @@ function tokens(v: unknown, dropped: Dropped[]): BentoDoc['theme']['tokens'] {
         : checkElementProp('shape', 'fill', x)
       const good = typeof ok === 'boolean' ? ok : ok.ok
       if (good) values[m] = (typeof ok === 'object' && ok.value !== undefined ? ok.value : x) as TokenValue
-      else dropped.push({ path: `/theme/tokens/set/${name}/values/${m}`, reason: 'invalid value — dropped' })
+      else dropped.push({ path: `/theme/tokens/set/${name}/values/${shortKey(m)}`, reason: 'invalid value — dropped' })
     }
     out.set[name] = { type, values }
   }
@@ -107,7 +119,7 @@ function tokens(v: unknown, dropped: Dropped[]): BentoDoc['theme']['tokens'] {
 
 /**
  * theme.brand: data:image URIs exceed plainObject's 1 KB scalar ceiling and
- * must be held to embedded pictures (brand.ts isValidRef: data:image/… only;
+ * must be held to embedded pictures (brand.ts isBrandImage: data:image/… only;
  * never markup, asset: refs, remote URLs or other schemes). Each key is checked individually so one bad field
  * does not cost the others.
  */
@@ -117,13 +129,13 @@ function brand(v: unknown, dropped: Dropped[]): Brand | undefined {
   for (const [k, x] of Object.entries(v)) {
     if (k === '__proto__') continue
     if (!(MODEL_KEYS.themeBrand as readonly string[]).includes(k)) {
-      dropped.push({ path: `/theme/brand/${k}`, reason: 'unknown key — dropped' }); continue
+      dropped.push({ path: `/theme/brand/${shortKey(k)}`, reason: 'unknown key — dropped' }); continue
     }
     if (k === 'logo' || k === 'logoDark') {
-      if (isValidRef(x)) out[k] = x
+      if (isBrandImage(x, Infinity) && !over(x.length, BRAND_LOGO_MAX)) out[k] = x
       else dropped.push({ path: `/theme/brand/${k}`, reason: 'invalid logo — expected a data:image/… URI' })
     } else if (k === 'name') {
-      if (isValidName(x)) out.name = x
+      if (typeof x === 'string' && !over(x.length, BRAND_NAME_MAX)) out.name = x
       else dropped.push({ path: '/theme/brand/name', reason: 'invalid value — dropped' })
     }
   }
@@ -135,34 +147,109 @@ function blobs(v: unknown, dropped: Dropped[]): BentoDoc['blobs'] {
   if (!isObj(v)) return undefined
   const out: NonNullable<BentoDoc['blobs']> = {}
   for (const [k, b] of Object.entries(v)) {
-    if (k === '__proto__' || k.length > LIMITS.scalar) continue
-    if (isObj(b) && typeof b.key === 'string' && b.key.length <= LIMITS.scalar && typeof b.mime === 'string' && b.mime.length <= 100 && typeof b.size === 'number' && Number.isFinite(b.size)) {
+    if (k === '__proto__') continue
+    if (!over(k.length, LIMITS.scalar) && isObj(b) && typeof b.key === 'string' && !over(b.key.length, LIMITS.scalar) && typeof b.mime === 'string' && !over(b.mime.length, 100) && typeof b.size === 'number' && Number.isFinite(b.size)) {
       out[k] = { key: b.key, mime: b.mime, size: b.size }
-    } else dropped.push({ path: `/blobs/${k}`, reason: 'malformed blob reference — dropped' })
+    } else dropped.push({ path: `/blobs/${shortKey(k)}`, reason: 'malformed blob reference — dropped' })
   }
   return out
 }
 
+/** A part of the input the gate left out, as a person would look for it. */
+export interface Lost {
+  /** 1-based slide number; absent for the document's own parts */
+  slide?: number
+  /** the element's type, when it was (in) an element */
+  type?: string
+  /** the field left out; absent when the whole slide or element was */
+  field?: string
+}
+
+/** null, '', {} or [], told without listing the keys of a big value. */
+function isEmpty(v: unknown): boolean {
+  if (v === null || v === '') return true
+  if (typeof v !== 'object') return false
+  if (Array.isArray(v)) return !v.length
+  for (const _key in v) return false // parsed JSON: every key is its own
+  return true
+}
+
+/**
+ * The drops that cost content, one entry per slide, element or field. A drop
+ * names a path into `input` (the gate's report); one whose value there was
+ * already empty (null, '', {}, []) is the gate tidying up and is not listed.
+ * One pass over the drops, on short paths (shortKey): this runs on a copy some
+ * other local file may have written, so what a drop costs must not depend on the
+ * size of the value it names (many can name the same one). A path that does not
+ * resolve is listed, and so is one with a shortened key: it is never looked up,
+ * since a real key can equal it.
+ */
+export function lostContent(dropped: Dropped[], input: Record<string, unknown>): Lost[] {
+  const out = new Map<string, Lost>()
+  for (const { path } of dropped) {
+    const seg = path.slice(1).split('/')
+    let v: unknown = seg.some(cutKey) ? undefined : input
+    for (const s of seg) v = v && typeof v === 'object' && Object.hasOwn(v, s) ? (v as Record<string, unknown>)[s] : undefined
+    if (isEmpty(v)) continue
+    const lost: Lost = {}
+    let rest = seg
+    if (seg[0] === 'slides' && /^\d+$/.test(seg[1] ?? '')) {
+      lost.slide = Number(seg[1]) + 1
+      rest = seg.slice(2)
+    }
+    if (rest[0] === 'elements' && /^\d+$/.test(rest[1] ?? '')) {
+      const list = lost.slide ? (input.slides as Array<{ elements?: unknown[] }>)[lost.slide - 1]?.elements : input.elements as unknown[]
+      const el = list?.[Number(rest[1])]
+      lost.type = isObj(el) && typeof el.type === 'string' ? el.type : 'element'
+      rest = rest.slice(2)
+    }
+    // inside an element or slide the field is enough; a document part keeps its path
+    if (rest.length) lost.field = lost.slide || lost.type ? rest[0] : rest.join('/')
+    out.set([...seg.slice(0, seg.length - rest.length), lost.field].join('/'), lost)
+  }
+  // a whole slide or element left out says it once, without its fields
+  const whole = new Set([...out].filter(([, l]) => !l.field).map(([k]) => k))
+  return [...out].filter(([k, l]) => !l.field || !whole.has(k.slice(0, -l.field.length))).map(([, l]) => l)
+}
+
 /**
  * Gate a snapshot's JSON against the open document. Returns the document to
- * restore (with the live file's identity) and what was dropped, or null when
- * it is not a document at all / has no slide left — then it is never offered.
+ * restore (with the live file's identity), what was dropped and which of it
+ * was content (`lost`), or null when it is not a document at all / has no
+ * slide left — then it is never offered.
  */
-export function gateRestored(json: string, live: BentoDoc): { doc: BentoDoc; dropped: Dropped[] } | null {
+export function gateRestored(json: string, live: BentoDoc): { doc: BentoDoc; dropped: Dropped[]; lost: Lost[] } | null {
   let raw: unknown
   try { raw = JSON.parse(json) } catch { return null }
   if (!isObj(raw)) return null
+  delete raw[HELD] // auto-save's own note beside the document (autosave.ts), never content
   // A snapshot slide with no id is junk, never a slide autosave wrote. parseDoc
   // now MINTS a missing id (so a hand-written FILE still opens), which would
   // turn that junk into a blank slide worth offering — so it is dropped here,
   // first, exactly as sanitizeSlide below always dropped it.
+  const total = Array.isArray(raw.slides) ? raw.slides.length : 0
   if (Array.isArray(raw.slides)) raw.slides = raw.slides.filter((s) => isObj(s) && typeof s.id === 'string' && s.id !== '')
   // parseDoc is the format check. A `template` flag makes it mint a new
   // identity and drop collab — harmless here, because identity is replaced
   // with the open file's below either way
   const base = parseDoc(JSON.stringify(raw)) as unknown as Record<string, unknown> | null
   if (!base) return null
-  return sanitizeDoc(base, live)
+  const gated = withOwnSizes(() => sanitizeDoc(base, live))
+  if (!gated) return null
+  // parseDoc leaves out an element that cannot be drawn, without a report
+  const counts = (d: Record<string, unknown>) => (d.slides as Array<{ elements?: unknown[] }>).map((s) => Array.isArray(s.elements) ? s.elements.length : 0)
+  const kept = counts(base)
+  const lost = gated.dropped.length ? lostContent(gated.dropped, base) : []
+  counts(raw).forEach((n, i) => {
+    if (n === kept[i]) return
+    gated.dropped.push({ path: `/slides/${i}/elements`, reason: `${n - kept[i]} elements that cannot be drawn — dropped` })
+    lost.push({ slide: i + 1, field: 'elements' })
+  })
+  if ((raw.slides as unknown[]).length < total) {
+    gated.dropped.push({ path: '/slides', reason: `${total - (raw.slides as unknown[]).length} slides with no id — dropped` })
+    lost.push({ field: 'slides' })
+  }
+  return { ...gated, lost }
 }
 
 const DEFAULT_SIZE = { width: 1280, height: 720 }
@@ -193,7 +280,7 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
     // walked in the SNAPSHOT's key order, so an honest snapshot comes back
     // byte-identical to what was saved
     for (const key of Object.keys(base)) {
-      if (!DOC_KEYS.has(key)) { extra.push({ path: `/${key}`, reason: 'unknown document key — dropped' }); continue }
+      if (!DOC_KEYS.has(key)) { extra.push({ path: `/${shortKey(key)}`, reason: 'unknown document key — dropped' }); continue }
       if ((FROM_LIVE as readonly string[]).includes(key)) {
         if (liveRec) { if (liveRec[key] !== undefined) out[key] = liveRec[key] } else out[key] = base[key]
         continue
@@ -207,7 +294,7 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
         case 'assets': out.assets = sanitizeAssets(v); break
         case 'fonts': out.fonts = sanitizeFonts(v); break
         case 'blobs': { const b = blobs(v, extra); if (b) out.blobs = b; break }
-        case 'title': if (typeof v === 'string' && v.length <= LIMITS.scalar * 5) out.title = v; break
+        case 'title': if (typeof v === 'string' && !over(v.length, LIMITS.scalar * 5)) out.title = v; else extra.push({ path: '/title', reason: 'invalid value — dropped' }); break
         case 'version': case 'modified': if (typeof v === 'number' || typeof v === 'string') out[key] = v; break
         case 'theme': {
           const { tokens: tk, brand: br, ...rest } = isObj(v) ? v : {} as Record<string, unknown>
@@ -234,7 +321,8 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
   if (!Array.isArray(doc.slides) || !doc.slides.length) return null
   if (!doc.size || typeof doc.size.width !== 'number' || typeof doc.size.height !== 'number') doc.size = live?.size ?? { ...DEFAULT_SIZE }
   if (!isObj(doc.theme) && live) doc.theme = live.theme
-  return { doc, dropped: [...dropped, ...result.extra] }
+  const all = [...dropped, ...result.extra]
+  return { doc, dropped: all.length <= DROPS_MAX ? all : [...all.slice(0, DROPS_MAX), DROPS_MORE] }
 }
 
 /**
@@ -253,9 +341,11 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
  *    every path.)
  * Identity — docId, collab, readonly — is the file's own and is not touched:
  * opening a shared file must still join its room and find its own history.
- * Returns what was neutralised, for the console.
+ * No size ceiling applies: the file is the document, and what this removes is
+ * gone at the next save. Returns what was neutralised, for the console.
  */
-export function guardOpenedDoc(doc: BentoDoc): Dropped[] {
+export const guardOpenedDoc = (doc: BentoDoc): Dropped[] => withOwnSizes(() => guardOpened(doc))
+function guardOpened(doc: BentoDoc): Dropped[] {
   const out: Dropped[] = []
   // '' is "no background" already — nothing to clear, nothing to report
   const okBackground = (v: unknown) => v === '' || SLIDE_CHECKS.background(v) !== undefined

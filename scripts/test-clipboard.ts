@@ -15,6 +15,7 @@
 // string functions, so the rig can call them for real instead of asserting
 // about them.
 
+import * as clipboard from '../slides/src/editor/clipboard.ts'
 import { insertElements, insertSlides, parseClip, serializeElements, serializeSlides } from '../slides/src/editor/clipboard.ts'
 import {
   defaultChart, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText,
@@ -350,6 +351,62 @@ console.log('\nthe validator never emits an element the renderer throws on')
       ok(sanitizeElement(without) === null, `a ${type} missing ${key} is dropped`)
     }
   }
+}
+
+// --- a big copy is still a clip -----------------------------------------------
+
+console.log('\na copy past the old counts pastes, and a refused one is never text')
+{
+  // read by name: the CI red-on-base check runs this rig against the old module
+  const isClip = Reflect.get(clipboard, 'isClip') as ((s: string) => boolean) | undefined
+  const clipTooLarge = Reflect.get(clipboard, 'clipTooLarge') as ((s: string) => boolean) | undefined
+  const many = (n: number) => Array.from({ length: n }, (_, i) => defaultText({ id: 't' + i, html: 'x' }))
+  const slides = (n: number) => Array.from({ length: n }, (_, i) => ({ ...newDoc().slides[0], id: 's' + i }))
+  const doc = newDoc()
+  ok(parseClip(serializeSlides(slides(501), doc))?.slides?.length === 501, '501 slides are a clip')
+  const loose = serializeElements(many(LIMITS.elements + 1), doc)
+  ok(parseClip(serializeElements(many(LIMITS.elements), doc))?.elements?.length === LIMITS.elements && parseClip(loose) === null && clipTooLarge?.(loose) === true, '5,000 loose elements are a clip, and one more is known as too large')
+  ok(parseClip(serializeSlides([{ ...slides(1)[0], elements: many(5001) }], doc))?.slides?.[0].elements.length === 5001, 'a copied slide of 5,001 elements keeps them')
+  const over = serializeSlides(slides(LIMITS.clipSlides + 1), doc)
+  ok(parseClip(over) === null && isClip?.(over) === true && clipTooLarge?.(over) === true, 'past the ceiling it is refused, and known as a clip that is too large')
+  const junk = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [{ type: 'script', id: 'x' }] })
+  ok(parseClip(junk) === null && isClip?.(junk) === true && clipTooLarge?.(junk) === false, 'a clip with nothing usable in it is known as one, and not called too large')
+  ok(isClip?.('{"__bento": "note"}') === false && isClip?.('plain text') === false, 'other text is not a clip')
+  const part = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [...many(1), { type: 'text', id: 'long', html: 'x'.repeat(LIMITS.html + 1) }] })
+  ok((parseClip(part) as { lossy?: boolean } | null)?.lossy === true, 'a clip that lost an element says so')
+  ok(!('lossy' in (parseClip(serializeElements(many(1), doc)) ?? { lossy: 1 })), 'a whole one does not')
+
+  const clipFits = Reflect.get(clipboard, 'clipFits') as ((s: string) => string) | undefined
+  const clipLost = Reflect.get(clipboard, 'clipLost') as ((c: unknown, d: unknown) => boolean) | undefined
+  const long = defaultText({ id: 'long', html: 'x'.repeat(LIMITS.html + 1) })
+  const fits = (els: Parameters<typeof serializeElements>[0]) => clipFits?.(serializeElements(els, doc))
+  const rows = defaultTable()
+  rows.rows = Array.from({ length: LIMITS.rows + 1 }, () => ({ cells: rows.columns.map(() => ({ html: 'x' })) }))
+  ok(fits(many(2)) === 'all' && fits([long]) === 'nothing' && fits([...many(1), long]) === 'part' && fits([...many(1), rows]) === 'part', 'a copy knows, before it is pasted, whether an item is too large to paste')
+  ok(fits([...many(1), { ...many(1)[0], id: 'odd', color: 'url(x)' }]) === 'all', 'a value refused for what it is, not its size, does not count')
+
+  const clip = { ...newDoc(), assets: { vv: 'data:video/mp4;base64,' + 'A'.repeat(LIMITS.asset) } }
+  const text = serializeElements([defaultMedia('video', 'asset:vv')], clip)
+  ok(clipFits?.(text) === 'all' && clipLost?.(parseClip(text), clip) === false && clipLost?.(parseClip(text), newDoc()) === true, 'a video too large for a clip is missed in another deck, and not in the deck that holds it')
+}
+
+console.log('\na paste costs in proportion to the clip')
+{
+  // many unknown keys whose shortened name is one real key, holding a big array:
+  // each drop listed the whole array again, and 968 KB froze the tab
+  const K = 'k'.repeat(80)
+  const ms = (n: number) => {
+    const el = { ...defaultText({ id: 't' }), ...Object.fromEntries(Array.from({ length: n / 200 }, (_, i) => [K + i, 1])), [K + '…']: Array(n / 4).fill(0) }
+    const text = JSON.stringify({ __bento: 'clip', kind: 'elements', elements: [el] })
+    const t0 = performance.now()
+    parseClip(text)
+    return performance.now() - t0
+  }
+  ms(10_000)
+  const small = Math.max(25, ms(50_000)), large = ms(200_000)
+  const linear = large < small * 12
+  ok(linear, `many drops that name one big value (50 KB ${Math.round(small)} ms, 200 KB ${Math.round(large)} ms)`)
+  if (linear) ok(ms(2_000_000) < 20_000, 'and 2 MB of it passes too')
 }
 
 console.log('\ncolours are judged by the same rule in both layers')

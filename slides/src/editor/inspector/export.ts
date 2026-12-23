@@ -160,7 +160,7 @@ function glyphAreas(el: SlideElement, slideW: number): Area[] | undefined {
     for (let t = walk.nextNode(); t; t = walk.nextNode()) {
       if (!t.textContent?.trim()) continue
       range.selectNodeContents(t)
-      rects.push(...range.getClientRects())
+      for (const r of range.getClientRects()) rects.push(r) // one per line: too many to spread
     }
     const areas = rects
       .filter((r) => r.width > 0.5 && r.height > 0.5)
@@ -194,7 +194,7 @@ function accessibility(p: PropsPanel, el: SlideElement, slide: Slide) {
     const value = document.createElement('span')
     // the weakest of a 5×5 grid of points, and where it is when the element is not uniform
     value.textContent = t('Contrast {ratio}:1', { ratio: ratio.toFixed(2) })
-    const spread = Math.max(...reading.samples) - ratio > 0.05
+    const spread = reading.samples.some((r) => r - ratio > 0.05)
     if (spread) value.textContent += ` · ${t(WHERE[reading.at[1]][reading.at[0]])}`
     const badge = document.createElement('span')
     badge.className = `ed-a11y-badge ${ratio >= aa ? 'is-pass' : 'is-fail'}`
