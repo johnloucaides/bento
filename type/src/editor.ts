@@ -21,13 +21,21 @@
 import { renderBody, renderBlock, readBlock, isNoteAtom, TAG } from './render.ts';
 import { fillFields } from './fields.ts';
 import { toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
-import { isList, uid, spliceText, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
+import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
 import type { Store } from './store.ts';
 import { commentsOnEdit, commentsOnSplit, commentsOnMerge } from './comments.ts';
+import { TEXT_KINDS, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spliceKeep, splitIn, typedMarks,
+  type AtomCounts, type By, type Fragment } from './blocksplice.ts';
+import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
+import { isXrefAtom } from './xref.ts';
+import { isCiteAtom } from './cite.ts';
+import { isFieldAtom } from './fields.ts';
 import { knownAuthor } from './comments.ts';
 import { tracking, trackEdit, editSpan, caretAfter } from './track.ts';
 
 export interface Caret { id: string; at: number; to?: number }
+
+interface Where { spot: { id: string; at: number; left?: AtomCounts } | null; a: { id: string; at: number } | null; b: { id: string; at: number } | null }
 
 export class Editor {
   readonly host: HTMLElement;
@@ -50,6 +58,10 @@ export class Editor {
     host.addEventListener('beforeinput', this.#beforeInput);
     host.addEventListener('input', this.#input);
     host.addEventListener('keydown', this.#keydown);
+    host.addEventListener('dragstart', this.#dragStart);
+    host.addEventListener('dragend', this.#dragEnd);
+    host.addEventListener('drop', this.#drop);
+    host.addEventListener('compositionend', this.#settle);
     document.addEventListener('selectionchange', this.#selectionChange);
   }
 
@@ -116,7 +128,8 @@ export class Editor {
         if (n === container) { count += Math.min(offset, n.nodeValue!.length); done = true; return; }
         count += n.nodeValue!.length; return;
       }
-      if (n.nodeType === 1 && isNoteAtom(n as Element)) return;      // atoms are not characters
+      const w = n.nodeType === 1 ? opaque(n as Element) : null;      // atoms are not characters
+      if (w !== null) { if (n.contains(container)) done = true; else count += w; return; }
       for (const c of Array.from(n.childNodes)) { walk(c); if (done) return; }
     };
     // From the block ITSELF: a boundary can sit on the block element (Chrome's
@@ -138,7 +151,15 @@ export class Editor {
         last = { node: n, offset: len };
         return null;
       }
-      if (n.nodeType === 1 && isNoteAtom(n as Element)) return null;
+      const w = n.nodeType === 1 ? opaque(n as Element) : null;
+      if (w !== null) {
+        if (!w) return null;
+        const node = n.parentNode!, i = Array.prototype.indexOf.call(node.childNodes, n);
+        if (count + w > at) return { node, offset: i };
+        count += w;
+        last = { node, offset: i + 1 };
+        return null;
+      }
       for (const c of Array.from(n.childNodes)) { const r = walk(c); if (r) return r; }
       return null;
     };
@@ -149,8 +170,16 @@ export class Editor {
   // ─────────────────────────────────────────────────────────── input
 
   #runId: string | null = null;
+  /** blocks the browser made are being taken in (#adopt): undone whole */
+  #wide = false;
 
   #input = (): void => {
+    if (this.#pending) {
+      // an insertion that could not be refused; #settle makes it in the model
+      if (!this.#pending.composing) setTimeout(this.#settle);
+      return;
+    }
+    this.#adopt();
     const c = this.caret();
     if (!c) return;
     const el = this.#el(c.id);
@@ -188,7 +217,7 @@ export class Editor {
       // text nobody wrote. Returns false when the block carries no comment, so
       // an ordinary paragraph never widens anybody's undo scope.
       commentsOnEdit(d, c.id, prev.text, next.text);
-    }, { scope: { block: c.id }, run: this.#runId });
+    }, { scope: this.#wide ? 'doc' : { block: c.id }, run: this.#runId });
     if (rerender) {
       // Just THIS block, not the whole body: tracking re-renders on nearly
       // every keystroke, and renderBody rebuilds every paragraph in the
@@ -216,6 +245,7 @@ export class Editor {
    * split is intercepted and the new block gets a fresh id here.
    */
   #beforeInput = (e: InputEvent): void => {
+    if (this.#insertion(e)) return;
     // A selection the single-block path cannot follow — one that crosses
     // blocks, or one with an end outside every block (Select All over a
     // document that starts or ends with a table) — is
@@ -228,21 +258,11 @@ export class Editor {
     if (span) {
       const kind = e.inputType;
       const text = kind === 'insertText' || kind === 'insertReplacementText' ? e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
-        : kind === 'insertFromPaste' || kind === 'insertFromDrop' ? e.dataTransfer?.getData('text/plain') ?? ''
         : '';
       if (kind.startsWith('delete') || kind === 'insertParagraph' || kind === 'insertLineBreak'
           || kind === 'insertText' || kind === 'insertReplacementText') {
         e.preventDefault();
         this.#replaceSpan(span.a, span.b, text, kind === 'insertParagraph');
-        return;
-      }
-      if (kind === 'insertFromPaste' || kind === 'insertFromDrop') {
-        // The range goes in the model first; the pasted text then takes the
-        // same road as a paste at a caret (one block, read back by `input`), so
-        // a paste over a range behaves exactly like a paste anywhere else.
-        e.preventDefault();
-        this.#replaceSpan(span.a, span.b, '', false);
-        if (text) document.execCommand('insertText', false, text);
         return;
       }
       // Anything else (composition, formatting commands) is not ours to take
@@ -289,6 +309,242 @@ export class Editor {
       }
     }
   };
+
+  // ─────────────────────────────────────────────────── paste, drop, many lines
+
+  /**
+   * Text that arrives already made: pasted, dropped, or inserted with line
+   * breaks in it. True when it was handled here.
+   *
+   * IN THE MODEL, never left to contentEditable. The browser makes an element
+   * for every paragraph after the first, with no id or with a copy of one, and
+   * `input` reads back only the block the caret is in: the screen showed every
+   * paragraph, the document held one, and saving lost the rest.
+   */
+  #insertion(e: InputEvent): boolean {
+    const kind = e.inputType;
+    const pasted = kind === 'insertFromPaste' || kind === 'insertFromDrop' || kind === 'insertFromPasteAsQuotation';
+    const text = pasted ? '' : e.data ?? (kind === 'insertReplacementText' ? e.dataTransfer?.getData('text/plain') : null) ?? '';
+    const lines = kind.startsWith('insert') && hasLineBreak(text);
+    if (this.#wide) { this.#wide = false; this.store.breakRun(); this.#runId = null; }
+    if (this.#pending) { this.#pending.text = text; return true; }
+    if (!pasted && !lines) return false;
+    if (this.store.locked) { e.preventDefault(); return true; }
+    if (!e.cancelable) {
+      // An input method may not be refused. Let the browser draw what it draws,
+      // then make the edit where it began, from the text alone.
+      const at = this.#range(e);
+      if (at) this.#pending = { at, text, composing: e.isComposing };
+      return true;
+    }
+    e.preventDefault();
+    const { pieces, plain } = pasted ? readTransfer(e.dataTransfer, this.store.doc) : { pieces: plainBlocks(text), plain: true };
+    const at = this.#range(e);
+    if (at && pieces.length) this.#insert(at, pieces, plain);
+    return true;
+  }
+
+  /** An insertion the browser would not give up: what it was, and where it began. */
+  #pending: { at: Where; text: string; composing: boolean } | null = null;
+  #settle = (e?: Event): void => {
+    const p = this.#pending;
+    if (!p) return;
+    this.#pending = null;
+    const pieces = plainBlocks(e instanceof CompositionEvent ? e.data : p.text);
+    if (pieces.length) { this.#insert(p.at, pieces, true); return; }
+    this.render();
+    this.setCaret(p.at.spot);
+  };
+
+  /** Where an insertion goes, in the document: the point, and what it replaces. */
+  #range(e: InputEvent): Where | null {
+    const sel = getSelection();
+    const r = e.getTargetRanges?.()[0] ?? (sel?.rangeCount ? sel.getRangeAt(0) : null);
+    if (!r) return null;
+    const over = r.startContainer !== r.endContainer || r.startOffset !== r.endOffset;
+    return {
+      spot: this.#place(r.startContainer, r.startOffset),
+      a: over ? this.#resolve(r.startContainer, r.startOffset, 'start') : null,
+      b: over ? this.#resolve(r.endContainer, r.endOffset, 'end') : null,
+    };
+  }
+
+  /** Put pasted blocks there, over whatever is selected: one undo step. */
+  #insert({ spot, a, b }: Where, pieces: Fragment[], plain: boolean): void {
+    const by = this.#by();
+    this.#structural(d => {
+      const index = (id: string) => d.body.findIndex(x => x.id === id);
+      const src = d.body[index(a?.id ?? spot?.id ?? '')];
+      const style = src ? typedMarks(src, a?.at ?? spot!.at, !!a && !!b && (a.id !== b.id || a.at < b.at)) : [];
+      const cut = a && b ? deleteSpan(d, a, b, '', by) : null;
+      const k = spot ? index(spot.id) : -1;
+      return insertBlocks(d, cut ?? { k: k < 0 ? d.body.length : k, at: spot?.at ?? 0, left: spot?.left }, pieces, { plain, style, by });
+    });
+    this.#reveal();
+  }
+
+  /** The caret's block on screen, as the browser does after a paste of its own. */
+  #reveal(): void {
+    const c = this.caret();
+    if (c) this.#el(c.id)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /**
+   * A point on the page as a place in the document. Outside every block of the
+   * document (beside a table, in a cell that pads a short row, inside an
+   * embedded document) it is the nearest one, so text put there is never lost.
+   */
+  #place(node: Node, offset: number): { id: string; at: number; left?: AtomCounts } | null {
+    for (let n: Node | null = node; n && n !== this.host; n = n.parentNode) {
+      const id = n.nodeType === 1 ? (n as HTMLElement).dataset.id : undefined;
+      if (!id || !this.store.block(id)) continue;
+      const el = n as HTMLElement, at = this.#offsetIn(el, node, offset);
+      return { id, at, left: this.#atomsBefore(el, node, offset, at) };
+    }
+    return this.#resolve(node, offset, 'end') ?? this.#resolve(node, offset, 'start');
+  }
+
+  /** Of the footnotes and other atoms at offset `at`, how many sit before this point on screen. */
+  #atomsBefore(block: HTMLElement, node: Node, offset: number, at: number): AtomCounts {
+    const left: AtomCounts = {};
+    const point = document.createRange();
+    point.setStart(node, offset);
+    for (const el of block.querySelectorAll('[contenteditable="false"]')) {
+      const key = isNoteAtom(el) ? 'notes' : isXrefAtom(el) ? 'refs' : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : null;
+      if (!key || point.comparePoint(el, el.childNodes.length) >= 0) continue;
+      if (this.#offsetIn(block, el.parentNode!, Array.prototype.indexOf.call(el.parentNode!.childNodes, el)) === at) left[key] = (left[key] ?? 0) + 1;
+    }
+    return left;
+  }
+
+  /** What is being dragged out of this document, in its own coordinates. */
+  #dragging: { a: { id: string; at: number }; b: { id: string; at: number } } | null = null;
+  #dragStart = (): void => {
+    const sel = getSelection();
+    const r = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    const a = r && this.#resolve(r.startContainer, r.startOffset, 'start');
+    const b = r && this.#resolve(r.endContainer, r.endOffset, 'end');
+    this.#dragging = a && b ? { a, b } : null;
+  };
+  #dragEnd = (): void => { this.#dragging = null; };
+
+  /**
+   * Dropped text. Taken at `drop` rather than at `insertFromDrop`, because the
+   * browser moves text in two edits, taking it out and then putting it in: two
+   * undo steps, and lost between them if the page is redrawn.
+   */
+  #drop = (e: DragEvent): void => {
+    const from = this.#dragging;
+    this.#dragging = null;
+    if (this.store.locked || !e.dataTransfer) return;
+    const types = Array.from(e.dataTransfer.types);
+    if (!types.includes('text/plain') && !types.includes('text/html')) return;
+    const doc = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    const p = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+    const r = p ? { startContainer: p.offsetNode, startOffset: p.offset } : doc.caretRangeFromPoint?.(e.clientX, e.clientY);
+    if (!r || !this.host.contains(r.startContainer)) return;       // the browser says where: insertFromDrop
+    const to = this.#place(r.startContainer, r.startOffset);
+    if (!to) return;
+    e.preventDefault();
+    this.host.focus({ preventScroll: true });
+    const body = this.store.doc.body;
+    const own = from && sliceSpan(body, from.a, from.b);
+    const { pieces, plain } = own ? { pieces: own, plain: false } : readTransfer(e.dataTransfer, this.store.doc);
+    if (!pieces.length) return;
+    const by = this.#by();
+    const place = (d: TypeDoc) => ({ k: d.body.findIndex(x => x.id === to.id), at: to.at, left: to.left });
+    const move = from && !e.ctrlKey && !e.altKey;
+    if (!move) {
+      this.#structural(d => insertBlocks(d, place(d), pieces, { plain, by, style: typedMarks(d.body[place(d).k], to.at) }));
+      return;
+    }
+    const { a, b } = from;
+    const order = (x: { id: string; at: number }, y: { id: string; at: number }) =>
+      body.findIndex(q => q.id === x.id) - body.findIndex(q => q.id === y.id) || x.at - y.at;
+    if (order(a, to) <= 0 && order(to, b) <= 0) return;            // dropped on itself
+    this.#structural(d => {
+      if (order(to, a) < 0) {
+        deleteSpan(d, a, b, '', by);
+        return insertBlocks(d, place(d), pieces, { plain, by });
+      }
+      // later first: what is dragged is still where it was
+      const caret = insertBlocks(d, place(d), pieces, { plain, by });
+      if (!caret) return null;
+      const after = d.body.find(x => x.id === caret.id)!.text.length - caret.at;
+      const cut = deleteSpan(d, a, b, '', by);
+      const at = d.body.find(x => x.id === caret.id) ?? (cut ? d.body[cut.k] : undefined);
+      return at ? { id: at.id, at: at.text.length - after } : null;
+    });
+  };
+
+  /**
+   * Take in blocks the browser made on its own.
+   *
+   * Most insertions are made in the model, but a script or an extension
+   * calling execCommand is not announced before it happens. The browser then
+   * adds elements the document does not know, some with a copy of a real
+   * block's id. They are given an id and put in the document as they stand,
+   * without a redraw, because the browser may still be in the middle of what
+   * it is doing.
+   */
+  #adopt(): void {
+    const sel = getSelection();
+    if (!sel?.anchorNode || !this.host.contains(sel.anchorNode)) return;
+    const known = (el: Element | null) => !el || !!(el as HTMLElement).dataset.id || /^(UL|OL|TABLE)$/.test(el.tagName);
+    const own = this.#blockOf(sel.anchorNode);
+    if (own && known(own.previousElementSibling) && known(own.nextElementSibling)
+        && this.host.querySelectorAll(`[data-id="${CSS.escape(own.dataset.id!)}"]`).length === 1) return;
+
+    const seen = new Set<string>();
+    const groups: Array<{ el: HTMLElement | null; made: HTMLElement[] }> = [{ el: null, made: [] }];
+    for (const el of this.host.querySelectorAll<HTMLElement>('[data-id],p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li')) {
+      const id = el.dataset.id;
+      if (this.#blockOf(el.parentNode!)) continue;                 // inside a block: part of it
+      if (id && !seen.has(id)) { seen.add(id); groups.push({ el, made: [] }); continue; }
+      if (!id && el.querySelector('[data-id]')) continue;          // a wrapper round real blocks
+      groups[groups.length - 1].made.push(el);
+    }
+    const work = groups.filter(g => g.made.length);
+    if (!work.length) return;
+    const by = this.#by();
+    if (!this.#wide) { this.#wide = true; this.store.breakRun(); this.#runId = null; }
+    this.#runId ??= `type:lines:${Date.now()}`;
+    const c = this.caret();
+    let caret: Caret | null = c;
+    this.store.commit(d => {
+      for (const { el, made } of work) {
+        const i = el ? d.body.findIndex(b => b.id === el.dataset.id) : -1;
+        const prev = d.body[i];
+        const blocks = made.map(m => {
+          const id = uid() + uid('').slice(1);
+          const tag = m.tagName.toLowerCase();
+          const kind = (m.dataset.kind && m.dataset.kind in TAG ? m.dataset.kind
+            : /^h[1-3]$/.test(tag) ? tag : tag === 'blockquote' ? 'quote' : tag === 'li' ? m.parentElement?.tagName === 'OL' ? 'ol' : 'ul' : 'para') as Block['kind'];
+          if (caret && c && sel.anchorNode && m.contains(sel.anchorNode)) caret = { ...c, id };
+          m.dataset.id = id; m.dataset.kind = kind;
+          return readBlock(m, { id, kind, text: '', ...(isList(kind) && prev?.level ? { level: prev.level } : {}) });
+        });
+        if (!prev || !el) { d.body.splice(i + 1, 0, ...blocks); continue; }
+        // the block was cut in two: what is after the cut is the end of the last piece
+        const head = readBlock(el, prev), last = blocks.length - 1;
+        let same = 0;
+        while (same < head.text.length && head.text[same] === prev.text[same]) same++;
+        let end = 0;
+        while (end < prev.text.length - same && end < blocks[last].text.length
+          && prev.text[prev.text.length - 1 - end] === blocks[last].text[blocks[last].text.length - 1 - end]) end++;
+        const cut = prev.text.length - end;
+        const before = spliceKeep(prev, 0, cut), after = { ...spliceKeep(prev, cut, prev.text.length), id: blocks[last].id };
+        const track = (x: Block, y: Block) => by ? trackEdit(x, y, by.by, by.at) : y;
+        const out = [track(before, head), ...blocks.map((b, n) => track(n === last ? after : { ...b, text: '', marks: undefined }, b))];
+        commentsOnSplit(d, prev.id, cut, prev.text.length, blocks[last].id);
+        commentsOnEdit(d, prev.id, before.text, out[0].text);
+        commentsOnEdit(d, blocks[last].id, after.text, out[out.length - 1].text);
+        d.body.splice(i, 1, ...out);
+      }
+    }, { run: this.#runId });
+    if (by) { this.render(); this.setCaret(caret); }
+    this.onChange?.();
+  }
 
   // ───────────────────────────────────────────────────── ranges across blocks
 
@@ -345,78 +601,28 @@ export class Editor {
    * recorded as struck-through text, and a paragraph break cannot be).
    */
   #replaceSpan(a: { id: string; at: number }, b: { id: string; at: number }, text: string, split: boolean): void {
-    const body = this.store.doc.body;
-    const i = body.findIndex(x => x.id === a.id), j = body.findIndex(x => x.id === b.id);
-    if (i < 0 || j < 0 || j < i) return;
-    const tracked = tracking(this.store.doc);
-    const keep = tracked || body.slice(i, j + 1).some(x => x.kind === 'cell');
-    // pasted or dropped text arrives here as one line; a line break would need a split
+    const by = this.#by();
+    // typed text arrives here as one line; a line break would need a split
     const line = text.replace(/\r?\n/g, ' ');
+    this.#structural(d => {
+      const p = deleteSpan(d, a, b, line, by);
+      if (!p) return null;
+      const tailId = split ? splitIn(d, p.k, p.at) : null;
+      return tailId ? { id: tailId, at: 0 } : { id: d.body[p.k].id, at: p.at };
+    });
+  }
+
+  /** Whom a tracked edit made now belongs to; null when the document is not tracked. */
+  #by(): By {
+    return tracking(this.store.doc) ? { by: knownAuthor() || 'Anonymous', at: new Date().toISOString() } : null;
+  }
+
+  /** One structural edit: one commit, one undo step, redrawn, the caret where `fn` says. */
+  #structural(fn: (d: TypeDoc) => Caret | null): void {
     let caret: Caret | null = null;
     this.store.breakRun();
     this.#runId = null;
-    this.store.commit(d => {
-      const by = knownAuthor() || 'Anonymous', when = new Date().toISOString();
-      const put = (k: number, next: Block) => {
-        const prev = d.body[k];
-        const out = tracked ? trackEdit(prev, next, by, when) : next;
-        d.body[k] = out;
-        commentsOnEdit(d, prev.id, prev.text, out.text);
-        return out;
-      };
-      let at: number, k: number;
-      if (keep) {
-        k = -1; at = 0;
-        for (let n = i; n <= j; n++) {
-          const blk = d.body[n];
-          if (!TEXT_KINDS.has(blk.kind)) continue;
-          const from = n === i ? Math.min(a.at, blk.text.length) : 0;
-          const to = n === j ? Math.min(b.at, blk.text.length) : blk.text.length;
-          if (to > from) put(n, spliceText(blk, from, to - from, ''));
-          if (k < 0) { k = n; at = from; }
-        }
-        if (k < 0) return;                          // nothing editable in range
-      } else {
-        // A footnote, citation or field strictly inside the selection goes with
-        // it; one exactly at either end stays (spliceKeep's rule for a split).
-        // The typed text is appended to the head BEFORE the join, so it lands
-        // after a marker that sat just before the selection and before one
-        // that sat just after it, the way it reads on screen.
-        const A = d.body[i], B = d.body[j];
-        let head = TEXT_KINDS.has(A.kind) ? spliceKeep(A, 0, Math.min(a.at, A.text.length)) : null;
-        if (line) head = { ...(head ?? { id: uid(), kind: 'para', text: '' }), text: (head?.text ?? '') + line };
-        const tail = TEXT_KINDS.has(B.kind) ? spliceKeep(B, Math.min(b.at, B.text.length), B.text.length) : null;
-        let merged: Block;
-        if (i === j && head && tail) {
-          // one block (Select All in a one-paragraph document): an edit, not a merge
-          merged = joinBlocks(head, tail);
-          commentsOnEdit(d, A.id, A.text, merged.text);
-        } else if (head && tail) {
-          commentsOnEdit(d, A.id, A.text, head.text);
-          commentsOnEdit(d, B.id, B.text, tail.text);
-          merged = joinBlocks(head, tail);
-          commentsOnMerge(d, head.id, tail.id, head.text.length);
-        } else {
-          if (head) commentsOnEdit(d, A.id, A.text, head.text);
-          if (tail) commentsOnEdit(d, B.id, B.text, tail.text);
-          merged = head ?? tail ?? { id: uid(), kind: 'para', text: '' };
-        }
-        // a thread on a block that goes is detached, as one on deleted text is
-        for (let n = i + 1; n < j; n++) commentsOnEdit(d, d.body[n].id, d.body[n].text, '');
-        at = head ? head.text.length : 0;
-        d.body.splice(i, j - i + 1, merged);
-        k = i;
-      }
-      if (keep && line) {
-        put(k, spliceText(d.body[k], at, 0, line));
-        at += line.length;
-      }
-      caret = { id: d.body[k].id, at };
-      if (split) {
-        const tailId = splitIn(d, k, at);
-        if (tailId) caret = { id: tailId, at: 0 };
-      }
-    });
+    this.store.commit(d => { caret = fn(d); });
     this.render();
     this.setCaret(caret);
     this.onChange?.();
@@ -425,13 +631,10 @@ export class Editor {
   #splitBlock(c: Caret): void {
     const i = this.store.doc.body.findIndex(b => b.id === c.id);
     if (i < 0) return;
-    this.store.breakRun();
-    this.#runId = null;
-    let tailId: string | null = null;
-    this.store.commit(d => { tailId = splitIn(d, i, c.at); });
-    this.render();
-    if (tailId) this.setCaret({ id: tailId, at: 0 });
-    this.onChange?.();
+    this.#structural(d => {
+      const tailId = splitIn(d, i, c.at);
+      return tailId ? { id: tailId, at: 0 } : null;
+    });
   }
 
   /**
@@ -726,95 +929,23 @@ export class Editor {
     this.host.removeEventListener('beforeinput', this.#beforeInput);
     this.host.removeEventListener('input', this.#input);
     this.host.removeEventListener('keydown', this.#keydown);
+    this.host.removeEventListener('dragstart', this.#dragStart);
+    this.host.removeEventListener('dragend', this.#dragEnd);
+    this.host.removeEventListener('drop', this.#drop);
+    this.host.removeEventListener('compositionend', this.#settle);
     document.removeEventListener('selectionchange', this.#selectionChange);
   }
 }
 
-/** Blocks whose text the caret edits; the rest (picture, formula, contents) are atoms. */
-const TEXT_KINDS: ReadonlySet<Block['kind']> = new Set<Block['kind']>(['para', 'h1', 'h2', 'h3', 'quote', 'ul', 'ol', 'cell', 'caption']);
-
 /**
- * `cur` appended to `prev`, which keeps its identity, kind and paragraph
- * settings. Everything anchored by offset into `cur` — marks, footnotes,
- * cross-references, citations, fields — moves with its words. (The join this
- * replaced carried only marks and footnotes, so Backspace before a paragraph
- * with a citation in it dropped the citation.)
+ * How many characters of the block's text an element drawn in place of text
+ * stands for, or null for one whose text is its own. A footnote, a citation, a
+ * reference and a field stand for none, whatever they show; a formula stands
+ * for its source.
  */
-function joinBlocks(prev: Block, cur: Block): Block {
-  const at = prev.text.length;
-  const out: Block = { ...prev, text: prev.text + cur.text };
-  const marks = [...(prev.marks ?? []), ...(cur.marks ?? []).map(m => ({ ...m, from: m.from + at, to: m.to + at }))];
-  if (marks.length) out.marks = marks; else delete out.marks;
-  for (const key of ATOM_KEYS) {
-    const list = [...(prev[key] ?? []), ...(cur[key] ?? []).map(x => ({ ...x, at: x.at + at }))];
-    if (list.length) (out as Record<string, unknown>)[key] = list; else delete out[key];
-  }
-  return out;
-}
-
-/**
- * Split `d.body[i]` at `at`, in place, inside the caller's commit. Returns
- * the new tail block's id.
- */
-function splitIn(d: TypeDoc, i: number, at: number): string | null {
-  const src = d.body[i];
-  if (!src) return null;
-  const head = spliceKeep(src, 0, at);
-  const tail: Block = {
-    id: uid(),
-    // a heading's continuation is a paragraph — nobody wants two headings;
-    // a list item's continuation is another item at the same level, which is
-    // what makes a list feel like a list rather than a kind you re-pick
-    kind: src.kind === 'para' || src.kind === 'quote' || isList(src.kind) ? src.kind : 'para',
-    text: src.text.slice(at),
-  };
-  if (isList(src.kind) && src.level) tail.level = src.level;
-  Object.assign(tail, shiftPast(src, at));
-  d.body.splice(i, 1, head, tail);
-  commentsOnSplit(d, src.id, at, src.text.length, tail.id);
-  return tail.id;
-}
-
-/** Offset-anchored atoms on a block: each entry has an `at` into `text`. */
-const ATOM_KEYS = ['notes', 'refs', 'cites', 'fields'] as const;
-
-/**
- * The text from `from` to `to`, rebased to 0, with marks clipped to it and
- * every atom from `from` to `to` INCLUSIVE kept (an atom sits between two
- * characters, so one at either edge belongs to this piece).
- */
-function spliceKeep(b: Block, from: number, to: number): Block {
-  const text = b.text.slice(from, to);
-  const out: Block = { ...b, text };
-  const marks = (b.marks ?? [])
-    .map(m => ({ ...m, from: Math.max(0, m.from - from), to: Math.min(to - from, m.to - from) }))
-    .filter(m => m.to > m.from);
-  if (marks.length) out.marks = marks; else delete out.marks;
-  for (const key of ATOM_KEYS) {
-    const list = (b[key] ?? []).filter(n => n.at >= from && n.at <= to).map(n => ({ ...n, at: n.at - from }));
-    if (list.length) (out as Record<string, unknown>)[key] = list; else delete out[key];
-  }
-  return out;
-}
-
-/**
- * The tail of a split: marks and atoms from `at`, rebased to 0. An atom
- * exactly at the split stays with the head. (This carried only marks and
- * footnotes; cross-references, citations and fields stayed on the head at
- * offsets past its end.)
- */
-function shiftPast(b: Block, at: number): Partial<Pick<Block, 'marks' | typeof ATOM_KEYS[number]>> {
-  const len = b.text.length - at;
-  const out: Record<string, unknown> = {};
-  const marks = (b.marks ?? [])
-    .map(m => ({ ...m, from: Math.max(0, m.from - at), to: Math.min(len, m.to - at) }))
-    .filter(m => m.to > m.from);
-  if (marks.length) out.marks = marks;
-  for (const key of ATOM_KEYS) {
-    const list = (b[key] ?? []).filter(n => n.at > at).map(n => ({ ...n, at: n.at - at }));
-    if (list.length) out[key] = list;
-  }
-  return out;
+function opaque(el: Element): number | null {
+  if (isNoteAtom(el) || isXrefAtom(el) || isCiteAtom(el) || isFieldAtom(el)) return 0;
+  return el.classList.contains('t-math') ? el.getAttribute('data-tex')?.length ?? null : null;
 }
 
 export { TAG, renderBlock };

@@ -25,7 +25,7 @@
 //
 //   HOLDS   — op classes the editor gets right today. A fuzz over all of them
 //             must be clean. Any divergence is a regression.
-//   BROKEN  — op classes known to desync (bold across blocks, paste, typing
+//   BROKEN  — op classes known to desync (bold across blocks, typing
 //             after Insert ▸ Table, whitespace). Each must STILL be caught:
 //             this is the rig's positive control, proving the comparison has
 //             teeth. The PR that fixes one sees its row go red
@@ -56,13 +56,11 @@ const ok = (c, m) => { checks++; if (!c) { failures++; console.log(`  FAIL  ${m}
 // ─────────────────────────────────────────────────────────── op classes
 
 /** Op classes the editor handles correctly today; the fuzz must stay clean. */
-const HOLDS = ['type', 'enter', 'backspace', 'delete', 'deljoin', 'overtype', 'xdelete', 'xtype', 'xedge', 'selall', 'bold', 'paste1', 'undo', 'redo', 'undoredo']
+const HOLDS = ['type', 'enter', 'backspace', 'delete', 'deljoin', 'overtype', 'xdelete', 'xtype', 'xedge', 'selall', 'bold', 'paste1', 'pastesp', 'pasteN', 'undo', 'redo', 'undoredo']
 /** Known divergences, and the roadmap PR that owns each. */
 const BROKEN = {
   spaces: 'whitespace: a space at the edge of a block, or two in a row, is collapsed on screen and lost on the next edit',
   xbold: 'A2 marks over ranges: bold over a selection that crosses blocks',
-  pastesp: 'A3 paste: a one-line paste right before a space drops that space (inside a mark that ends in it, it also adds a paragraph)',
-  pasteN: 'A3 paste: multi-paragraph plain-text paste',
   table: 'A6 caret after Insert: Insert ▸ Table, then type into its first cell',
 }
 
@@ -428,7 +426,8 @@ async function apply(p, { op, r }) {
       }
       await caret([id, k]); await paste(p, text)
       return { what: `paste ${JSON.stringify(text)} at ${id}:${k}`,
-        intent: op === 'pasteN' ? null : docIs(edit(idx, 1, txt.slice(0, k) + text + txt.slice(k))) }
+        intent: docIs(op === 'pasteN' ? edit(idx, 1, `${txt.slice(0, k)}one ${word}`, 'two', `three${txt.slice(k)}`)
+          : edit(idx, 1, txt.slice(0, k) + text + txt.slice(k))) }
     }
     case 'undo': await caret([id, at]); await p.keyboard.press(`${MOD}+z`); return { what: 'undo' }
     case 'redo': await caret([id, at]); await p.keyboard.press(`${MOD}+Shift+z`); return { what: 'redo' }
@@ -458,9 +457,7 @@ async function apply(p, { op, r }) {
 }
 
 /**
- * A real paste: the system clipboard, then the paste shortcut. The browser
- * does its own default insertion (bento/type has no paste handler), which is
- * exactly what a user gets.
+ * A real paste: the system clipboard, then the paste shortcut.
  */
 async function paste(p, text) {
   await p.evaluate((t) => navigator.clipboard.writeText(t), text)
