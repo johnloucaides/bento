@@ -70,11 +70,21 @@ const tag = (fn: (v: unknown) => unknown, schema: JsonSchema): Check => Object.a
  * stack is never touched, so a paste or a remote op costs what it did.
  */
 export interface Dropped { path: string; reason: string }
+/** A key as a report names it. A report holds one path per drop, so a key of
+ *  any length copied into each costs its length times their number. */
+export const shortKey = (key: string): string => (key.length > 80 ? key.slice(0, 80) + '…' : key)
+/** Drops past this many are not listed one by one (one last entry says so). */
+export const DROPS_MAX = 10_000
+export const DROPS_MORE: Dropped = { path: '/…', reason: `more than ${DROPS_MAX} — the rest not listed` }
 let collector: Dropped[] | null = null
 const trail: string[] = []
 const note = (key: string | null, reason: string) => {
   if (!collector) return
-  collector.push({ path: '/' + (key === null ? trail : [...trail, key]).join('/'), reason })
+  if (collector.length >= DROPS_MAX) {
+    if (collector.length === DROPS_MAX) collector.push(DROPS_MORE)
+    return
+  }
+  collector.push({ path: '/' + (key === null ? trail : [...trail, shortKey(key)]).join('/'), reason })
 }
 const within = <T>(key: string, fn: () => T): T => {
   if (!collector) return fn()
@@ -170,8 +180,8 @@ export const LIMITS = {
  * What this admits is bounded by the stored string, which was already read and
  * parsed whole before any check ran, and every check must cost in proportion to
  * its value: with no ceiling in front of it, a pattern that backtracks over a
- * long run freezes the tab at boot, before Restore is even offered (parseThemeRef
- * did). test-slides-restore-gate.ts holds each one to that. Nesting is the one
+ * long run freezes the tab when Restore is clicked (parseThemeRef did).
+ * test-slides-restore-gate.ts holds each one to that. Nesting is the one
  * ceiling that stays, raised: it guards the call stack, not the size.
  */
 let ownSizes = false
@@ -693,7 +703,7 @@ export function sanitizeElement(value: unknown): SlideElement | null {
   const type = value.type
   if (typeof type !== 'string') { note('type', 'missing — element dropped'); return null }
   const known = (MODEL_KEYS.element as Record<string, readonly string[]>)[type]
-  if (!known) { note('type', `unknown element type "${type}" — element dropped`); return null }
+  if (!known) { note('type', `unknown element type "${shortKey(type)}" — element dropped`); return null }
   // Identity is not optional: ids anchor selection, morph, comments and the
   // CRDT node key, and a slide paste keeps them (only slide ids are reminted).
   const id = ELEMENT_CHECKS.id(value.id)

@@ -18691,12 +18691,22 @@ and its mutant rig.
   as every check costs in proportion to its value. One did not: `parseThemeRef` was cubic in a run of spaces, and
   only the ceiling had hidden it. It is linear now, and `test-slides-restore-gate.ts` holds the patterns to that
   with adversarial values. A new check behind this gate must be linear too. Nesting keeps a ceiling (64), because
-  that guards the stack.
+  that guards the stack. A report (`Dropped`) names a key by its first 80 characters and lists at most 10,000
+  parts: one long key repeated in every path was quadratic.
+- **Opening a deck does not run the gate.** The banner needs to know that the stored copy is a deck and differs
+  from the open one, so `recoveryOffered` parses and compares, and no more. The gate runs when Restore is
+  pressed. A copy it cannot compare, or that makes the gate throw, is still offered and still stored.
 - **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
-  it and asks before the open document is replaced, and puts the complete copy in Version history first,
-  because the restore's own auto-save overwrites the recovery copy. Where Version history cannot keep it (a
-  sandboxed host frame), the recovery copy stays as it is and auto-save takes no new one until the author saves;
-  the dialog says so. Not a download: a frame without `allow-downloads` drops one silently, and the page cannot tell.
+  it and asks before the open document is replaced, and first puts the complete copy where auto-save does not
+  write over it (`keepWhole`): Version history, or, where that cannot take it (a sandboxed host frame has no
+  IndexedDB), inside the recovery copy itself, beside the current work (`heldCopies`), and listed in Version
+  history from there. The same happens before the first auto-save while the banner is unanswered. So neither the
+  complete copy nor the current work costs the other. Holding auto-save back instead was tried and lost the
+  restored work in a crash. An older shell ignores the extra key.
+- **The dialog says only what was read back.** Version history: the last 20 versions, 30 days. Held: until a save
+  that reached a file. A download does not count, because a frame without `allow-downloads` drops one silently and
+  the page cannot tell. If both do not fit the host's cap, new work is not backed up and the editor says so. If the
+  copy can be kept nowhere, the dialog says that.
 - **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
   elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
   names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as

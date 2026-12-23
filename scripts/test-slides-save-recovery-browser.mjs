@@ -24,8 +24,13 @@
 //      changes nothing; Cancel leaves deck and offer; going on restores the
 //      rest, and the complete copy is in Version history;
 //   5. the same in a sandboxed host frame, where Version history cannot keep a
-//      copy and a download fails without a word: Restore says the complete copy
-//      is kept until the next save, and auto-save leaves it alone until then.
+//      copy and a download fails without a word: the complete copy travels
+//      inside the recovery copy beside the current work, so neither costs the
+//      other, also when the edit comes before the banner is answered. It ends
+//      with a save that reached a file, not with a download. Where it cannot be
+//      kept, Restore says so. In an ordinary browser an edit made before the
+//      answer puts the offered copy in Version history;
+//   6. a planted copy that makes the gate throw does not cost the offer.
 // Mutation: cancel the timer at the start of save() again and 1 goes red.
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -202,13 +207,19 @@ try {
       db.close()
     })
     await reopen(p)
+    // an edit while the offer is unanswered: its auto-save writes over the recovery copy
+    await retitle(p, 'typed first')
+    await p.waitForTimeout(3500)
+    const early = await stores(p, 'MARK(1)')
+    ok(early.includes('versions') && (await stores(p, 'typed first')).includes('recovery'), `an edit before the answer moves the offered copy to Version history (${early.join(', ') || 'nowhere'})`)
+    await retitle(p, 'part-lost')
     const restore = p.locator('.ed-recover button', { hasText: /^Restore/ })
     const dialog = p.locator('dialog.ed-restore-loss')
     const asked = () => dialog.waitFor({ timeout: 5000 }).then(() => true, () => false)
     await restore.click()
     ok(await asked(), 'Restore asks first')
     const said = await dialog.innerText({ timeout: 100 }).catch(() => '')
-    ok(/Slide 2: Shape/.test(said) && /Version history/.test(said), `and names what would be left out (${JSON.stringify(said)})`)
+    ok(/Slide 2: Shape/.test(said) && /Version history keeps .* last 20 versions/.test(said), `and names what would be left out (${JSON.stringify(said)})`)
     ok(await p.evaluate(() => window.bento.doc.title) === 'part-lost', 'the open deck is untouched while it asks')
     if (said) {
       await p.keyboard.press('Escape')
@@ -226,7 +237,34 @@ try {
     await ctx.close()
   }
 
-  console.log('\nthe same, in a host frame that can keep only the recovery copy\n')
+  console.log('\na copy planted to stall or break the check\n')
+  {
+    const { ctx, p, errors } = await open(false, deck('planted', [{ elements: [text('t', 'first')] }]))
+    await p.evaluate(async () => {
+      const d = structuredClone(window.bento.doc)
+      d.title = 'planted title'
+      d.theme['k'.repeat(30_000)] = Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => ['a' + i, [[1]]]))
+      d.theme.brand = { logo: 'data:image/png' + ';a=b'.repeat(3_000_000) + ';base64,AA' }
+      const db = await new Promise((res) => { const r = indexedDB.open('bento-slides-autosave'); r.onsuccess = () => res(r.result) })
+      const t = db.transaction('recovery', 'readwrite')
+      t.objectStore('recovery').put({ docId: 'planted', at: Date.now(), title: 'x', json: JSON.stringify(d) })
+      await new Promise((res) => { t.oncomplete = res })
+      db.close()
+    })
+    await p.reload()
+    const button = p.locator('.ed-recover button', { hasText: /^Restore/ })
+    const offered = await button.waitFor({ timeout: 20000 }).then(() => true, () => false)
+    ok(offered, 'the deck opens and the copy is offered')
+    if (offered) {
+      await button.click()
+      await p.locator('dialog.ed-restore-loss button.ok').click()
+      ok(await p.evaluate(() => window.bento.doc.title) === 'planted title', 'and what is sound in it can be restored')
+    }
+    ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+    await ctx.close()
+  }
+
+  console.log('\na part that cannot be restored, in a host frame that can keep only the recovery copy\n')
   {
     // home/web's frame (library.ts): its sandbox, and its per-document store
     const root = fileURLToPath(new URL('..', import.meta.url))
@@ -236,50 +274,103 @@ try {
     const doc = deck('hosted', [{ elements: [text('t', 'first')] }])
     const kept = structuredClone(doc)
     kept.slides[0].elements.push(text('u', 'unsaved'), { ...text('n', 'ONLY COPY'), type: 'hologram' })
-    const page = `<body style="margin:0"><script src="/host.js"></script><script>
+    const page = (cap) => `<body style="margin:0"><script src="/host.js"></script><script>
       const mem = H.memoryBackend(), key = H.entryKey('e', 'recovery')
       const at = Date.now(), json = ${JSON.stringify(JSON.stringify(kept)).replace(/</g, '\\u003c')}
       mem.put(key, { docId: 'hosted', bytes: new TextEncoder().encode(JSON.stringify({ docId: 'hosted', at, title: 'x', json })) })
       window.stored = async () => { const r = await mem.get(key); return r ? new TextDecoder().decode(r.bytes) : '' }
-      addEventListener('message', (e) => { if (e.data === 'store') H.serveDocStore(e.ports[0], { entry: 'e', docId: 'hosted', backend: mem }) })
+      addEventListener('message', (e) => { if (e.data === 'store') H.serveDocStore(e.ports[0], { entry: 'e', docId: 'hosted', backend: mem, limits: { maxBytes: { recovery: ${cap || 32 * 1024 * 1024} } } }) })
     </script><iframe sandbox="allow-scripts allow-popups allow-modals" src="/deck" style="border:0;width:1280px;height:840px"></iframe>`
     const srv = createServer((q, r) => {
       r.writeHead(200, { 'Content-Type': q.url === '/host.js' ? 'text/javascript' : 'text/html; charset=utf-8' })
-      r.end(q.url === '/host.js' ? readFileSync(out) : q.url === '/deck' ? withDoc(doc) : page)
+      r.end(q.url === '/host.js' ? readFileSync(out) : q.url === '/deck' ? withDoc(doc) : page(Number(q.url.slice(2))))
     })
     await new Promise((res) => srv.listen(0, '127.0.0.1', res))
-    try {
+    const hosted = async (canWrite, cap = 0) => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } })
-      await ctx.addInitScript(() => {
+      await ctx.addInitScript((write) => {
         if (top === self) return
         const c = new MessageChannel()
         parent.postMessage('store', '*', [c.port1])
         Object.defineProperty(window, '__bentoDocStore', { value: { v: 1, take: () => c.port2 } })
-        // the host's save: a handle that takes the bytes
-        window.showSaveFilePicker = async (o) => ({ kind: 'file', name: o?.suggestedName ?? 'a.bento.html', createWritable: async () => ({ write: async () => {}, close: async () => {} }) })
-      })
+        // the host's save: a handle that takes the bytes; without one, a download the frame drops
+        if (write) window.showSaveFilePicker = async (o) => ({ kind: 'file', name: o?.suggestedName ?? 'a.bento.html', createWritable: async () => ({ write: async () => {}, close: async () => {} }) })
+        else delete window.showSaveFilePicker
+      }, canWrite)
       const p = await ctx.newPage()
       const errors = []
       p.on('pageerror', (e) => errors.push(e.message))
-      await p.goto(`http://127.0.0.1:${srv.address().port}/`)
+      await p.goto(`http://127.0.0.1:${srv.address().port}/?${cap || ''}`)
       const f = p.frameLocator('iframe')
-      await f.locator('.ed-recover button', { hasText: /^Restore/ }).click()
-      const dialog = f.locator('dialog.ed-restore-loss')
-      await dialog.waitFor({ timeout: 5000 }).catch(() => {})
-      const said = await dialog.innerText({ timeout: 100 }).catch(() => '')
-      ok(/kept until you save/.test(said) && !/download/.test(said), `Restore says how long the complete copy is kept, and promises no download (${JSON.stringify(said)})`)
-      if (said) await dialog.locator('button.ok').click()
-      await f.locator('.ed-stage-scale [data-el-id="u"]').waitFor()
+      await f.locator('.ed-recover').waitFor()
       const title = async (s) => { await f.locator('.ed-topbar .ed-title').fill(s); await f.locator('.ed-topbar .ed-title').press('Enter') }
-      await title('after restore')
-      await p.waitForTimeout(3500) // past the auto-save
-      const now = await p.evaluate(() => window.stored())
-      ok(now.includes('ONLY COPY'), 'auto-save after the restore leaves the complete copy in the host store')
-      await p.keyboard.press(SAVE)
-      await p.waitForTimeout(1200)
-      ok((await p.evaluate(() => window.stored())).includes('after restore'), 'a save takes a new recovery copy, as ever')
-      ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
-      await ctx.close()
+      const stored = () => p.evaluate(() => window.stored())
+      const restore = async () => {
+        await f.locator('.ed-recover button', { hasText: /^Restore/ }).click()
+        const dialog = f.locator('dialog.ed-restore-loss')
+        await dialog.waitFor({ timeout: 5000 }).catch(() => {})
+        const said = await dialog.innerText({ timeout: 100 }).catch(() => '')
+        if (said) await dialog.locator('button.ok').click()
+        await f.locator('.ed-stage-scale [data-el-id="u"]').waitFor()
+        return said
+      }
+      return { ctx, p, f, errors, title, stored, restore }
+    }
+    const PROMISE = /keeps the complete copy until you save/
+    try {
+      {
+        const { ctx, p, f, errors, title, stored, restore } = await hosted(true)
+        const said = await restore()
+        ok(PROMISE.test(said) && !/download/.test(said), `Restore says how long the complete copy is kept, and promises no download (${JSON.stringify(said)})`)
+        await title('after restore')
+        await p.waitForTimeout(3500) // past the auto-save
+        const now = await stored()
+        ok(now.includes('ONLY COPY') && now.includes('after restore'), 'auto-save after the restore keeps the complete copy AND the work since')
+        await f.locator('.ed-file [aria-haspopup="menu"]').first().click()
+        await f.locator('.ed-file-menu [data-cmd="version-history"]').click()
+        await f.locator('.ed-version-box').waitFor()
+        const rows = await f.locator('.ed-version-row').count()
+        ok(rows === 1, `the complete copy is listed in Version history (${rows})`)
+        await p.keyboard.press('Escape')
+        await p.keyboard.press(SAVE)
+        await p.waitForTimeout(1200)
+        const after = await stored()
+        ok(after.includes('after restore') && !after.includes('ONLY COPY'), 'a save that reached a file ends it: the recovery copy is the saved deck, as ever')
+        ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+        await ctx.close()
+      }
+      {
+        // the banner is still up when the author edits, and the tab dies after the restore
+        const { ctx, p, f, errors, title, stored, restore } = await hosted(false)
+        await title('typed first')
+        await p.waitForTimeout(3500)
+        const now = await stored()
+        ok(now.includes('ONLY COPY') && now.includes('typed first'), `an edit made while the offer is unanswered is backed up without costing the offered copy (${now.includes('ONLY COPY')}, ${now.includes('typed first')})`)
+        ok(PROMISE.test(await restore()), 'and Restore then promises what is stored')
+        await title('after restore')
+        await p.waitForTimeout(3500)
+        await p.keyboard.press(SAVE) // a download, which this frame drops without a word
+        await p.waitForTimeout(1500)
+        const later = await stored()
+        ok(later.includes('ONLY COPY') && later.includes('after restore'), 'a save whose download may have been dropped does not end the promise')
+        await p.frames()[1].evaluate(() => location.reload()).catch(() => {})
+        await p.waitForTimeout(500)
+        await f.locator('.ed-recover button', { hasText: /^Restore/ }).click()
+        await f.locator('.ed-stage-scale [data-el-id="u"]').waitFor()
+        ok(await f.locator('.ed-topbar .ed-title').inputValue() === 'after restore', 'after a crash the restored work and the edits since are offered back')
+        await title('again')
+        await p.waitForTimeout(3500)
+        ok((await stored()).includes('ONLY COPY'), 'and the complete copy is still held')
+        ok(errors.length === 0, `no page error${errors.length ? ' — ' + errors[0] : ''}`)
+        await ctx.close()
+      }
+      {
+        // a host that will take nothing more: nothing can be kept, so nothing is promised
+        const { ctx, p, restore } = await hosted(false, 200)
+        const said = await restore()
+        ok(/can’t be kept/.test(said) && !/keeps/.test(said), `where the copy cannot be kept, Restore says so (${JSON.stringify(said)})`)
+        await ctx.close()
+      }
     } finally { srv.close(); srv.closeAllConnections() }
   }
 } finally {

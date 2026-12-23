@@ -31,7 +31,9 @@ const IMAGE_DATA_URI =
 
 /** True when `v` is an embedded `data:image/…` URI within the size cap. */
 export function isBrandImage(v: unknown, max = BRAND_LOGO_MAX): v is string {
-  return typeof v === 'string' && v.length > 0 && v.length <= max && IMAGE_DATA_URI.test(v)
+  // the head only: the media type and its parameters are short, and a pattern
+  // repeated over megabytes of them runs out of stack
+  return typeof v === 'string' && v.length > 0 && v.length <= max && IMAGE_DATA_URI.test(v.slice(0, 1024))
 }
 
 /** Valid value for `theme.brand.logo` / `theme.brand.logoDark`. */

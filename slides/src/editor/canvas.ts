@@ -9,7 +9,7 @@ import Selecto from 'selecto'
 import type { Store } from '../store'
 import { t } from '../i18n'
 import { defaultShape, internAsset, ratioLocked, readableInk, uid, type ShapeElement, type SlideElement, type TableElement, type TextElement } from '../model'
-import { estimatedFrames, fencedElements, splitFences, toggleCodeOnSelection, type FencePart, type PartFrame } from './codefence'
+import { estimatedFrames, fencedElements, FENCES_MAX, splitFences, toggleCodeOnSelection, type FencePart, type PartFrame } from './codefence'
 import { cssColor, renderSlide, sanitizeHtml } from '../render'
 import { autoformatAtCaret, autolinkAtCaret, clearAutoformat, markdownToHtml, stripMarkerEscapes, undoAutoformat } from './markdown'
 import { enterInEmptyNested } from './typedlist'
@@ -2353,7 +2353,8 @@ export class SlideCanvas {
     // a closed ``` fence: the text box becomes (or splits around) a Code element
     if (el && el.type === 'text') {
       const parts = splitFences(text)
-      if (parts.some((p) => p.kind === 'code')) {
+      const codes = parts.filter((p) => p.kind === 'code').length
+      if (codes && codes <= FENCES_MAX) {
         this.commitFences(el, slideId, node, inner, parts)
         this.flushPendingRender()
         return

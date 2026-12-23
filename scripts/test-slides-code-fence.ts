@@ -32,6 +32,18 @@ ok(splitFences(' ``` \nx\n```').some((p) => p.kind === 'code'), 'contentEditab
 ok(splitFences('use ``` inline ``` here').every((p) => p.kind === 'text'), '``` mid-line is not a fence')
 ok(splitFences('```js\nx\n```js').every((p) => p.kind === 'text'), 'only a bare ``` closes (```js twice is not open+close)')
 
+{
+  const edges = splitFences('\n \n a\n\nb \n\n```\nx\n```\n\n')
+  ok(JSON.stringify(edges.map((p) => p.lines)) === '[[" a","","b "],["x"]]', 'blank lines go at the edges of a text part, and nowhere else')
+  // each leading blank line was taken off the front of the array: quadratic
+  const ms = (n: number) => { const s = '\n'.repeat(n) + 'x\n```\ny\n```'; const t0 = performance.now(); splitFences(s); return performance.now() - t0 }
+  ms(1_000)
+  const small = Math.max(25, ms(100_000)), large = ms(400_000)
+  ok(large < small * 12, `leading blank lines cost in proportion (100,000: ${Math.round(small)} ms, 400,000: ${Math.round(large)} ms)`)
+  const capped = splitFences('```\n1\n```\nmid\n```\n2\n```\n```\n3\n```\nend', 2)
+  ok(capped.map((p) => p.kind).join() === 'code,text,code,text' && capped[3].lines.join('|') === '```|3|```|end', `past the limit the rest is one text part, fences and all (${JSON.stringify(capped.at(-1))})`)
+}
+
 console.log('\ncodeLanguage\n')
 const lang: Record<string, string | undefined> = {
   js: 'js', javascript: 'js', JSX: 'js', typescript: 'ts', tsx: 'ts', python: 'py', bash: 'sh', shell: 'sh',

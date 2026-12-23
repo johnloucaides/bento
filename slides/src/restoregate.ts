@@ -32,8 +32,9 @@
 
 import { MODEL_KEYS } from './modelkeys.generated'
 import { FORMAT, parseDoc, type BentoDoc, type Brand, type Slide, type TokenType, type TokenValue } from './model'
+import { HELD } from './held'
 import { BRAND_LOGO_MAX, BRAND_NAME_MAX, isBrandImage } from './brand'
-import { LIMITS, SLIDE_CHECKS, checkElementProp, over, sanitizeAssets, sanitizeFonts, sanitizeSlide, withDropReport, withOwnSizes, withPathSegment, type Dropped } from './untrusted'
+import { DROPS_MAX, DROPS_MORE, LIMITS, SLIDE_CHECKS, checkElementProp, over, sanitizeAssets, sanitizeFonts, sanitizeSlide, shortKey, withDropReport, withOwnSizes, withPathSegment, type Dropped } from './untrusted'
 import { TOKEN_TYPES, protoName, tokenName } from './tokens'
 import { FROM_LIVE } from '../../kernel/src/docfields.ts'
 
@@ -68,8 +69,8 @@ function plainObject(v: unknown, path: string, dropped: Dropped[], depth = 0): R
   for (const [k, x] of Object.entries(v)) {
     if (k === '__proto__') continue
     if (plain(x)) out[k] = x
-    else if (depth === 0 && isObj(x)) { const o = plainObject(x, `${path}/${k}`, dropped, 1); if (o) out[k] = o }
-    else dropped.push({ path: `${path}/${k}`, reason: 'not a plain value — dropped' })
+    else if (depth === 0 && isObj(x)) { const o = plainObject(x, `${path}/${shortKey(k)}`, dropped, 1); if (o) out[k] = o }
+    else dropped.push({ path: `${path}/${shortKey(k)}`, reason: 'not a plain value — dropped' })
   }
   return out
 }
@@ -94,12 +95,12 @@ function tokens(v: unknown, dropped: Dropped[]): BentoDoc['theme']['tokens'] {
   for (const [name, tok] of Object.entries(v.set)) {
     if (over(++n, 500)) { dropped.push({ path: '/theme/tokens/set', reason: 'more than 500 tokens — the rest dropped' }); break }
     if (name === '__proto__' || !tokenName(`$${name}`) || !isObj(tok) || !TOKEN_TYPES.includes(tok.type as TokenType) || !isObj(tok.values)) {
-      dropped.push({ path: `/theme/tokens/set/${name}`, reason: 'malformed token — dropped' }); continue
+      dropped.push({ path: `/theme/tokens/set/${shortKey(name)}`, reason: 'malformed token — dropped' }); continue
     }
     const type = tok.type as TokenType
     const values: Record<string, TokenValue> = {}
     for (const [m, x] of Object.entries(tok.values)) {
-      if (protoName(m) || over(m.length, 64)) { dropped.push({ path: `/theme/tokens/set/${name}/values/${m}`, reason: 'invalid mode — dropped' }); continue }
+      if (protoName(m) || over(m.length, 64)) { dropped.push({ path: `/theme/tokens/set/${name}/values/${shortKey(m)}`, reason: 'invalid mode — dropped' }); continue }
       const num = typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1e6
       // each type held to the element rule for the property it is written into
       const ok = type === 'number' || type === 'fontSize' ? num
@@ -109,7 +110,7 @@ function tokens(v: unknown, dropped: Dropped[]): BentoDoc['theme']['tokens'] {
         : checkElementProp('shape', 'fill', x)
       const good = typeof ok === 'boolean' ? ok : ok.ok
       if (good) values[m] = (typeof ok === 'object' && ok.value !== undefined ? ok.value : x) as TokenValue
-      else dropped.push({ path: `/theme/tokens/set/${name}/values/${m}`, reason: 'invalid value — dropped' })
+      else dropped.push({ path: `/theme/tokens/set/${name}/values/${shortKey(m)}`, reason: 'invalid value — dropped' })
     }
     out.set[name] = { type, values }
   }
@@ -128,7 +129,7 @@ function brand(v: unknown, dropped: Dropped[]): Brand | undefined {
   for (const [k, x] of Object.entries(v)) {
     if (k === '__proto__') continue
     if (!(MODEL_KEYS.themeBrand as readonly string[]).includes(k)) {
-      dropped.push({ path: `/theme/brand/${k}`, reason: 'unknown key — dropped' }); continue
+      dropped.push({ path: `/theme/brand/${shortKey(k)}`, reason: 'unknown key — dropped' }); continue
     }
     if (k === 'logo' || k === 'logoDark') {
       if (isBrandImage(x, Infinity) && !over(x.length, BRAND_LOGO_MAX)) out[k] = x
@@ -149,7 +150,7 @@ function blobs(v: unknown, dropped: Dropped[]): BentoDoc['blobs'] {
     if (k === '__proto__') continue
     if (!over(k.length, LIMITS.scalar) && isObj(b) && typeof b.key === 'string' && !over(b.key.length, LIMITS.scalar) && typeof b.mime === 'string' && !over(b.mime.length, 100) && typeof b.size === 'number' && Number.isFinite(b.size)) {
       out[k] = { key: b.key, mime: b.mime, size: b.size }
-    } else dropped.push({ path: `/blobs/${k}`, reason: 'malformed blob reference — dropped' })
+    } else dropped.push({ path: `/blobs/${shortKey(k)}`, reason: 'malformed blob reference — dropped' })
   }
   return out
 }
@@ -168,6 +169,8 @@ export interface Lost {
  * The drops that cost content, one entry per slide, element or field. A drop
  * names a path into `input` (the gate's report); one whose value there was
  * already empty (null, '', {}, []) is the gate tidying up and is not listed.
+ * One pass over the drops, on short paths (shortKey): this runs on a copy some
+ * other local file may have written. A path that does not resolve is listed.
  */
 export function lostContent(dropped: Dropped[], input: Record<string, unknown>): Lost[] {
   const out = new Map<string, Lost>()
@@ -207,6 +210,7 @@ export function gateRestored(json: string, live: BentoDoc): { doc: BentoDoc; dro
   let raw: unknown
   try { raw = JSON.parse(json) } catch { return null }
   if (!isObj(raw)) return null
+  delete raw[HELD] // auto-save's own note beside the document (autosave.ts), never content
   // A snapshot slide with no id is junk, never a slide autosave wrote. parseDoc
   // now MINTS a missing id (so a hand-written FILE still opens), which would
   // turn that junk into a blank slide worth offering — so it is dropped here,
@@ -264,7 +268,7 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
     // walked in the SNAPSHOT's key order, so an honest snapshot comes back
     // byte-identical to what was saved
     for (const key of Object.keys(base)) {
-      if (!DOC_KEYS.has(key)) { extra.push({ path: `/${key}`, reason: 'unknown document key — dropped' }); continue }
+      if (!DOC_KEYS.has(key)) { extra.push({ path: `/${shortKey(key)}`, reason: 'unknown document key — dropped' }); continue }
       if ((FROM_LIVE as readonly string[]).includes(key)) {
         if (liveRec) { if (liveRec[key] !== undefined) out[key] = liveRec[key] } else out[key] = base[key]
         continue
@@ -305,7 +309,8 @@ export function sanitizeDoc(base: Record<string, unknown>, live?: BentoDoc): { d
   if (!Array.isArray(doc.slides) || !doc.slides.length) return null
   if (!doc.size || typeof doc.size.width !== 'number' || typeof doc.size.height !== 'number') doc.size = live?.size ?? { ...DEFAULT_SIZE }
   if (!isObj(doc.theme) && live) doc.theme = live.theme
-  return { doc, dropped: [...dropped, ...result.extra] }
+  const all = [...dropped, ...result.extra]
+  return { doc, dropped: all.length <= DROPS_MAX ? all : [...all.slice(0, DROPS_MAX), DROPS_MORE] }
 }
 
 /**

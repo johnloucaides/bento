@@ -79,7 +79,7 @@ anim, charts, i18n, sync), shared by every app.
   capped timeline). Editor debounces (2.5s) on `doc` events: writes a recovery
   snapshot (plain doc JSON, NOT the shell) + a throttled version, and — when a
   FSA handle exists — silently rewrites the real file (`writeUpdatedFile`, shows
-  a "Saved" tag). On boot `checkRecovery` compares the latest snapshot's
+  a "Saved" tag). On boot `checkRecovery` (`recoveryOffered`: parse and compare only, never the gate) compares the latest snapshot's
   `docContentKey` (content minus volatile modified/collab fields) to the loaded
   doc; a mismatch shows a Restore/Discard banner. Encrypted decks are NEVER
   snapshotted to IndexedDB (plaintext-to-disk) — their file write-back stays
@@ -87,9 +87,10 @@ anim, charts, i18n, sync), shared by every app.
   Version history…; restore = `store.replaceDoc` (undoable), through `restoregate.ts`:
   every shape/URL/colour check, but NO size ceiling (`withOwnSizes` — the author's own
   work must come back whole), and whatever is still refused is named and asked about
-  first (`lost`, `confirmPartialRestore`; the complete copy goes to Version history, or
-  auto-save leaves it alone until a save, `heldRecovery`). A pattern behind this gate must
-  be linear: it runs at boot on a string of any length. Keyed by docId, so recovery
+  first (`lost`, `confirmPartialRestore`). `keepWhole` puts the complete copy in Version
+  history, or inside the recovery copy (`heldCopies`), before auto-save writes over it: every
+  recovery write goes through `backUp`, never `putRecovery` directly. A check behind this gate must
+  be linear, its report included: it runs on a string of any length. Keyed by docId, so recovery
   needs a stable docId (saved files) — the fresh-each-load anonymous demo won't
   cross-reload-recover, by design.
 - `src/render.ts` — single model→DOM renderer shared by editor canvas, thumbnails, and

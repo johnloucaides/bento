@@ -15,7 +15,9 @@
 //   4. pasting text with no box open makes a text element that keeps them;
 //   5. and keeps ALL of a long text: 12,000 characters of prose in one box,
 //      28,000 of fenced code in one Code element. Past what one box holds, the
-//      box is filled and the toast says how much was pasted.
+//      box is filled and the toast says how much was pasted;
+//   6. thousands of small fenced blocks become at most 500 Code elements and
+//      one text box: one element each froze the editor. No character is lost.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 let failures = 0
@@ -135,6 +137,14 @@ try {
   r = await last()
   ok(r.stored > 62_000 && tome.startsWith(r.text) && r.stored <= 64 * 1024, `past what one box holds, the box is filled from the start (${r.text.length} of ${tome.length})`)
   ok(r.toast.includes(r.text.length.toLocaleString('en')) && r.toast.includes(tome.length.toLocaleString('en')), `and the toast says so ("${r.toast}")`)
+
+  // 6. many small fenced blocks
+  const count = () => p.evaluate(() => window.bento.doc.slides[0].elements.length)
+  const had = await count()
+  await pasteOnCanvas(Array.from({ length: 2_500 }, (_, i) => '```\n' + i + '\n```\n').join(''))
+  const made = await count() - had
+  r = await last()
+  ok(made <= 501 && r.text === Array.from({ length: 2_000 }, (_, i) => '```\n' + (i + 500) + '\n```').join('\n'), `2,500 fenced blocks make ${made} elements, and what is past 500 is in the last one (${r.type}, ${r.text.length} characters)`)
 
   ok(errors.length === 0, `no page errors ${errors.join('; ')}`)
 } finally {

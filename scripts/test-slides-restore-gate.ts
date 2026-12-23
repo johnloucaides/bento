@@ -26,9 +26,13 @@
 //      replaceDoc of stored JSON remains;
 //   6. no SIZE costs content: whatever a file can hold comes back whole, while
 //      every shape, colour, URL and nesting check stays as strict, and the
-//      checks stay linear on a value of megabytes;
+//      checks stay linear on a value of megabytes, and on one long key with
+//      many drops under it;
 //   7. what is still left out is named (`lost`), by slide and element, and the
-//      editor asks before it replaces the open document.
+//      editor asks before it replaces the open document;
+//   8. opening a deck does not run the gate: whatever is in the stored copy,
+//      the banner needs a parse and a comparison, and a copy that cannot be
+//      compared is still offered.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -255,6 +259,41 @@ console.log('\nno size costs the author content\n')
   if (ms < 1_000) ok(long(4_000_000) < 5_000, 'and one with 4 million')
 }
 {
+  // One long key with many refused values under it: every report path repeated
+  // the key, so 48 KB took 2 s and 95 KB took 24 s. Compared at two sizes, so a
+  // slow machine cannot fail it.
+  const ms = (n: number, make: (key: string, many: Record<string, unknown>) => object) => {
+    const json = JSON.stringify({ ...live, ...make('k'.repeat(n / 2), Object.fromEntries(Array.from({ length: n / 20 }, (_, i) => ['a' + i, [[1]]]))) })
+    const t0 = performance.now()
+    gateRestored(json, live)
+    return performance.now() - t0
+  }
+  const shapes: Array<[string, (key: string, many: Record<string, unknown>) => object]> = [
+    ['theme', (k, many) => ({ theme: { ...live.theme, [k]: many } })],
+    ['meta', (k, many) => ({ meta: { [k]: many } })],
+  ]
+  for (const [name, make] of shapes) {
+    const small = Math.max(25, ms(12_000, make)), large = ms(48_000, make)
+    const linear = large < small * 12
+    ok(linear, `a long key under ${name} costs in proportion to the copy (12 KB ${Math.round(small)} ms, 48 KB ${Math.round(large)} ms)`)
+    if (linear) ok(ms(2_000_000, make) < 20_000, 'and 2 MB of it passes too')
+  }
+  const d = { ...clone(live), meta: Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['m' + i, [[1]]])) }
+  d.slides[0].elements = Array.from({ length: 30_000 }, () => ({ type: 'none' })) as never
+  const g = gateRestored(JSON.stringify(d), live)
+  ok(!!g && g.dropped.length <= 10_002 && g.lost.length <= 10_002 && g.lost.at(-1)?.field === '…', `60,000 refused parts are listed up to a bound, and the list says it goes on (${g?.lost.length})`)
+  {
+  }
+}
+{
+  // a pattern repeated over megabytes ran out of stack, and the throw lost the offer
+  const d = newDoc()
+  d.theme.brand = { logo: 'data:image/png' + ';a=b'.repeat(3_000_000) + ';base64,AA', name: 'Acme' }
+  let g: ReturnType<typeof gateRestored> = null, err = ''
+  try { g = gateRestored(JSON.stringify(d), d) } catch (e) { err = String(e) }
+  ok(!!g && g.doc.theme.brand?.name === 'Acme' && !g.doc.theme.brand.logo, `12 million characters of logo parameters are refused, and the rest restored (${err || 'no error'})`)
+}
+{
   // Nesting keeps a ceiling, for the call stack, but one no real deck reaches.
   const nested = (n: number) => {
     let bool = defaultShape('rect', { id: 'b0' }) as ReturnType<typeof defaultShape>
@@ -296,17 +335,40 @@ ok(gateRestored('[]', live) === null, 'a JSON array')
 ok(gateRestored(JSON.stringify({ format: 'something/else', slides: [{ id: 's' }] }), live) === null, 'another format')
 ok(gateRestored(JSON.stringify({ ...clone(live), slides: [{ no: 'id' }] }), live) === null, 'a document with no slide that survives the gate')
 
+console.log('\nwhat opening a deck asks of a stored copy\n')
+{
+  const offered: ((json: string, live: BentoDoc) => boolean) | undefined = Reflect.get(autosave, 'recoveryOffered')
+  ok(!!offered, 'there is a check for the banner alone')
+  if (offered) {
+    const with_ = (o: object) => JSON.stringify({ ...clone(live), ...o })
+    ok(!offered(JSON.stringify(live), live), 'the deck that is open is not offered back')
+    ok(offered(with_({ title: 'edited' }), live), 'a deck with other content is')
+    for (const [what, json] of [['unparseable text', 'x'], ['another format', with_({ format: 'other' })], ['a deck with no slide of ours', with_({ slides: [{ no: 'id' }] })]]) {
+      ok(!offered(json, live), `${what} is not`)
+    }
+    const deep = `{"theme":${'{"a":'.repeat(200_000)}1${'}'.repeat(200_000)},${with_({ theme: undefined }).slice(1)}`
+    let r: unknown
+    try { r = offered(deep, live) } catch (e) { r = String(e) }
+    ok(r === true, `a copy nested too deep to compare is still offered (${r})`)
+  }
+}
+{
+  // Complete copies held inside a recovery copy (autosave.ts HELD) are not document data.
+  const g = gateRestored(JSON.stringify({ ...clone(live), heldCopies: [{ at: 1, doc: clone(live) }] }), live)
+  ok(!!g && !g.dropped.length && !('heldCopies' in g.doc), 'a held copy beside the document is neither restored into it nor called lost')
+}
+
 console.log('\nevery restore path uses the gate\n')
 {
   const src = readFileSync(join(root, 'slides/src/editor/editor.ts'), 'utf8')
-  const check = src.slice(src.indexOf('private async checkRecovery()'), src.indexOf('private async checkRecovery()') + 900)
+  const check = src.slice(src.indexOf('private async checkRecovery()'), src.indexOf('private async checkRecovery()') + 1400)
   // to the end of the method (its closing brace at class indent), not a fixed byte count that goes stale as the banner grows
   const bannerAt = src.indexOf('private showRecoveryBanner(')
   const banner = src.slice(bannerAt, src.indexOf('\n  }\n', bannerAt))
   const historyAt = src.indexOf('private async openVersionHistory()')
   const history = src.slice(historyAt, src.indexOf('\n  }\n', historyAt))
-  ok(/gateRestored\(snap\.json, doc\)/.test(check), 'the recovery check gates before offering')
-  ok(/sameRecoveryContent\(gated\.doc, doc\)/.test(check), 'the recovery offer uses the media-aware comparison')
+  ok(/recoveryOffered\(snap\.json, doc\)/.test(check) && !/gateRestored\(/.test(check), 'opening a deck asks only whether to offer the copy; the gate waits for Restore')
+  ok(/!sameRecoveryContent\(/.test(readFileSync(join(root, 'slides/src/autosave.ts'), 'utf8')), 'the recovery offer uses the media-aware comparison')
   ok(/gateRestored\(snap\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(banner), 'Restore gates against the CURRENT document, then applies the gated one')
   ok(/gateRestored\((?:v|snapshot)\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
   ok(/listVersionSummaries\(doc\.docId\)/.test(history) && /await readVersion\(doc\.docId, v\.id\)/.test(history), 'Version history loads only the selected version body')
