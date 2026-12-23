@@ -346,6 +346,8 @@ export class OnlineTransport implements Transport {
    *  the rest (session.onRelayReady). */
   private roomHas = new Set<string>()
   private roomVV: Record<string, number> = {}
+  /** That was forgotten since the last `ready`: this may be another room. */
+  private roomAnew = true
   /** Frames are handled strictly one after another. Decryption is asynchronous, and
    *  a `ready` or an ack must not overtake the edits that came before it. */
   private inbox: Promise<void> = Promise.resolve()
@@ -360,8 +362,11 @@ export class OnlineTransport implements Transport {
       getSnapshot: () => { doc: SyncDoc; state: SyncStateJSON }
       onOpen: () => void
       /** replay done: the room holds these (actor,seq) pairs, and each actor's up to
-       *  `upTo`; return true if it lacks something the log cannot give it (storeFork) */
-      onReady: (seen: Set<string>, seq: number, upTo: Record<string, number>) => boolean
+       *  `upTo`; return true if it lacks something the log cannot give it (storeFork).
+       *  `anew`: what it was known to hold before this connection counts for nothing */
+      onReady: (seen: Set<string>, seq: number, upTo: Record<string, number>, anew: boolean) => boolean
+      /** the room gave these edits a number */
+      onStored?: (ops: Op[]) => void
       /** what to call once the state as it is now is stored, or is too large to be (storeFork) */
       onSnapshot?: () => (tooLarge?: boolean) => void
       /** the relay refused a frame; `ops` are the ones it will never accept
@@ -899,7 +904,7 @@ export class OnlineTransport implements Transport {
       const acked = env.ctl === 'ack' ? this.awaitingAck.shift() : undefined
       if (env.ctl === 'ack') {
         if (acked && this.ackExact) {
-          for (const o of acked.ops!) this.roomHas.add(`${o.a}:${o.s}`)
+          this.numbered(acked.ops!)
           acked.stored?.()
         }
         this.stopAckWait()
@@ -942,7 +947,9 @@ export class OnlineTransport implements Transport {
           this.resolveWriteReady()
           this.settleProof()
         }
-        const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0, this.roomVV)
+        const anew = this.roomAnew
+        this.roomAnew = false
+        const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0, this.roomVV, anew)
         // fresh rooms and just-merged forks get a snapshot immediately so
         // late joiners converge without needing the full op log
         if (owesFork) void this.storeFork()
@@ -1010,14 +1017,19 @@ export class OnlineTransport implements Transport {
     // without its stamp.
     if ((frame.t === 'ops' || frame.t === 'snap') && !this.vouched(env)) return
     if (typeof env.q === 'number' && frame.t === 'ops') {
-      for (const op of frame.ops) if (isOp(op)) this.roomHas.add(`${op.a}:${op.s}`)
+      this.numbered(frame.ops.filter(isOp))
     }
     this.onFrame(frame) // may throw, and then the frame is not counted
     if (typeof env.q === 'number' && frame.t === 'snap') this.roomHolds(frame.state)
     have()
   }
 
-  private forgetRoom() { this.roomHas = new Set(); this.roomVV = {} }
+  private numbered(ops: Op[]) {
+    for (const o of ops) this.roomHas.add(`${o.a}:${o.s}`)
+    this.hooks.onStored?.(ops)
+  }
+
+  private forgetRoom() { this.roomHas = new Set(); this.roomVV = {}; this.roomAnew = true }
 
   /** The room has a whole state: a snapshot, or what a copy stored (storeFork). */
   private roomHolds(s: SyncStateJSON) {
@@ -1369,7 +1381,8 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
       onSnap: (doc, state) => session.applySnapshot(doc, state),
       getSnapshot: () => session.snapshot(),
       onOpen: () => session.hello(),
-      onReady: (seen, _q, upTo) => session.onRelayReady(seen, upTo),
+      onReady: (seen, _q, upTo, anew) => session.onRelayReady(seen, upTo, anew),
+      onStored: (ops) => session.stored(ops),
       onSnapshot: () => session.snapshotCovers(),
       onRefused: (code, ops, opts) => {
         // show-full is a broadcast refusal: it means "checkpoint now", handled

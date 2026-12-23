@@ -18715,6 +18715,10 @@ and its mutant rig.
   that wait for an earlier one travel in the snapshot and in saved files (`wait`, a new optional field). Not sending
   is always safe. Rejected: holding every snapshot back while an edit waits. One refused edit whose author left would
   stop them for good. `scripts/test-sync-acked.ts` holds this with random rooms.
+- **An edit is sent until it has a number of its own.** One the relay refused can still get into its author's snapshot.
+  The author then found it there on coming back and never sent it, nobody who was connected had it, and the next
+  person's snapshot, rightly holding every numbered edit, was without it. Rejected: no snapshots while an edit waits,
+  because in a full room a snapshot is what makes space.
 - **What a saved copy brings along is stored like an edit,** as one frame with the whole state, until that is
   acknowledged. It used to travel only as a snapshot, which the relay neither acknowledges nor reports as ignored, and
   the bookkeeping to guess whether it was stored (an empty edit frame first, then an edit sent after it) is gone.
@@ -18740,10 +18744,21 @@ and its mutant rig.
   Rejected: a room id from the relay, which the deployed relay and older ones do not send.
 - **A picture reference is not proof that the picture is there.** `blobs.<key>` said "uploaded once", so after a room
   expired, its data was deleted or the document moved, nobody uploaded again and a copy older than the picture never
-  got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time, one in all on a
-  reconnect) and puts back what is missing, one at a time, with new pictures going first and one that fails not
+  got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time and
+  whenever the room may have been made anew or rolled back, one in all on a plain reconnect) and puts back what is missing, one at a time, with new pictures going first and one that fails not
   holding up the rest; a copy that lacks one asks again, less and less often. This is in the
   kernel session, because the public relay's 30-day expiry has the same hole. Rejected: dropping the references in
   the copy tool, which would help one of the three cases and rewrite synced state.
+- **One picture that is there says nothing about the others in a new room.** Asking for a single known one after every
+  reconnect was wrong as soon as two people put pictures back: the one probed had come from someone else. The
+  transport already forgets what a room holds when it asks for all of it again, and now the pictures are forgotten
+  with it. Rejected: asking for every picture at every reconnect, which on a shaky line is hundreds of requests.
+- **Work is rationed per computer, not only messages.** A message costs what it makes the server do, copies to everyone
+  in the room included, and so does opening a room. Past 20,000 units a second (measured: a fifth to two fifths of the one thread) an
+  address waits; nothing is dropped, so an honest burst is late and not lost. 190 connections to one made-up room kept
+  the server busy for good with tiny frames. Rejected: fewer connections per address, because several people can share
+  one address, and 120 connections were already enough.
+- **The list of removed devices goes with the server's data.** It is only in the room, on the public relay too. The
+  docs say so. Keeping it in the owner's file and sending it again to a new room is a format change and is left for later.
 - **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while
   the server was off gets another hour after the start, and opening its document renews it.

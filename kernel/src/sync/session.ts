@@ -470,6 +470,14 @@ export class SyncSession {
   private forkOwed = 0
   private forkCount = 0
 
+  /** Our edits (`actor:seq`) that no relay has given a number yet. One can be in the
+   *  room all the same: refused, and then part of a snapshot of ours. Nobody who was
+   *  here gets it from there, and the next person's snapshot is without it, so it is
+   *  sent until it has a number of its own. */
+  private unstored = new Set<string>()
+  /** the relay gave these a number */
+  stored(ops: Op[]) { for (const o of ops) this.unstored.delete(`${o.a}:${o.s}`) }
+
   /** The state did not fit in a frame: it would not the next time either. */
   private forkTooLarge = false
 
@@ -552,6 +560,7 @@ export class SyncSession {
     this.restoreWait = { at: 0, n: 0 }
     this.missingHold = { at: 0, n: 0 }
     this.log = []
+    this.unstored.clear()
     this.logChanges++
     this.peersMap.clear()
     this.proofs.reset()
@@ -800,10 +809,12 @@ export class SyncSession {
    * picture shows an empty element, while the copies that have the bytes saw a
    * reference and never sent them again.
    *
-   * One HEAD per picture at the first join of a room. Rooms lose their pictures
-   * all together, so a later rejoin asks for one it had, and for the rest only
-   * when that one is gone. A pass that is interrupted goes on where it was. It
-   * writes nothing to the document: the references stand.
+   * One HEAD per picture at the first join of a room, and again when the room may
+   * have been made anew or restored from a backup (onRelayReady `anew`): others put
+   * their pictures back too, so one that is there says nothing about the rest. A
+   * plain reconnect asks for one, in case only the pictures are gone. A pass that is
+   * interrupted goes on where it was. It writes nothing to the document: the
+   * references stand.
    */
   private async restorePass() {
     if (!this.restoreDue || Date.now() < this.restoreWait.at) return
@@ -820,7 +831,6 @@ export class SyncSession {
     const have = this.restored.keys
     if (this.restoreProbe) {
       this.restoreProbe = false // not after the answer: the relay may be joined again meanwhile
-      // the last one: someone else who is putting them back begins with the first
       const one = [...ours.keys()].filter((key) => have.has(key)).pop()
       if (one) {
         const there = await this.bounded((signal) => hasBlob(creds, one, signal))
@@ -990,6 +1000,7 @@ export class SyncSession {
     void this.offloadAssets()
     if (!ops.length) return
     this.log.push(...ops)
+    for (const o of ops) this.unstored.add(`${o.a}:${o.s}`)
     this.logChanges++
     this.broadcast({ t: 'ops', a: this.actor, ops })
     if (this.showCfg) this.projectToAudience(ops)
@@ -1777,10 +1788,12 @@ export class SyncSession {
    * what is NOT in our log: what a saved copy brought along (forkOwed), or edits this
    * copy only has as part of a state, from a snapshot or a file, and that a room made
    * anew, or restored from an older backup, has lost. Then the whole state is stored.
+   * `anew`: it may be such a room, so none of the pictures is known to be there.
    */
-  onRelayReady(seen: Set<string>, upTo: Record<string, number> = {}): boolean {
+  onRelayReady(seen: Set<string>, upTo: Record<string, number> = {}, anew = false): boolean {
     const lacks = (a: string, s: number) => s > (upTo[a] ?? 0) && !seen.has(`${a}:${s}`)
-    const missing = this.log.filter((o) => lacks(o.a, o.s))
+    const missing = this.log.filter((o) => lacks(o.a, o.s) || this.unstored.has(`${o.a}:${o.s}`))
+    for (const o of missing) this.unstored.add(`${o.a}:${o.s}`)
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
     if (!this.forkOwed && !this.forkTooLarge) {
       const sent = new Set(missing.map((o) => `${o.a}:${o.s}`))
@@ -1789,6 +1802,7 @@ export class SyncSession {
       if (Object.entries(this.state.vv).some(some) || this.state.waiting().some((o) => gone(o.a, o.s))) this.forkOwed = ++this.forkCount
     }
     this.forkPending = false
+    if (anew) this.restored.keys.clear()
     this.restoreDue = this.restoreProbe = true
     this.restoreHold.clear()
     this.restoreWait = { at: 0, n: 0 }

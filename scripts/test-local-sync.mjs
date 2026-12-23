@@ -18,7 +18,7 @@
 //   [floods]   connections, messages and readers that never read are bounded,
 //              and a refused connection leaves no room behind; one computer's
 //              silent connections do not keep another one out, nor do
-//              the new documents it makes
+//              the new documents it makes, nor what it makes the server do
 //   [memory]   who fills it with messages they never finish is dropped, not the
 //              person who types; from one address or from many; a
 //              message in tiny pieces takes no more than it is counted for
@@ -401,6 +401,39 @@ try {
     for (let n = 0; n < 6; n++) await open(`rMORE${n}`, '127.0.0.3')
     const page = statusPage(r.status(true)).html
     ok(r.store.rooms === 25 && heads.at(-1).includes(' 507 ') && page.includes('takes no new documents') && !page.includes('stores no new changes'), 'and when all of them together are too many, the page says so')
+    await stop(r)
+  }
+
+  if (process.platform === 'linux') { // where every 127.x.x.x is this computer
+    // 30 connections to one room, 10 tiny messages each: 8,700 copies to make, for 6 kB
+    const r = await start({ limits: { workPerAddress: 3000 } })
+    const crowd = await Promise.all(Array.from({ length: 30 }, () => raw(r.port, 'rCROWD', { from: '127.0.0.2' })))
+    const me = await join_(r.port, 'rME'), you = await join_(r.port, 'rME')
+    await sleep(1200) // what opening cost is paid off
+    const copies = () => crowd.reduce((n, c) => n + c.frames().filter((f) => f[1].includes('"i":"flood"')).length, 0)
+    const began = Date.now()
+    for (const c of crowd) for (let n = 0; n < 10; n++) c.frame(0x81, JSON.stringify({ i: 'flood', d: String(n) }))
+    let slowest = 0
+    for (let n = 0; n < 8; n++) {
+      const t = Date.now()
+      me.send(op(`mine${n}`))
+      await until(() => you.got.some((f) => f.i === `ivmine${n}`))
+      slowest = Math.max(slowest, Date.now() - t)
+      await sleep(40)
+    }
+    const early = copies()
+    ok(early > 0 && early < 8700 && slowest < 300, `one computer’s messages to a crowded room wait their turn (${early} of 8700 copies made after ${Date.now() - began} ms), and another’s edits do not (${slowest} ms)`)
+    ok(await until(() => copies() === 8700, 9000) && crowd.every((c) => !c.closed), `all of them arrive (${copies()}, after ${Date.now() - began} ms), and nobody is disconnected`)
+    // a room with much in it, opened again and again
+    const fat = await raw(r.port, 'rFAT', { from: '127.0.0.3' })
+    for (let n = 0; n < 4; n++) fat.frame(0x81, JSON.stringify(op(n, 1_800_000)))
+    ok(await until(() => fat.frames().filter((f) => f[1].includes('"ack"')).length === 4, 9000), 'positive control: a room of 7 MB')
+    await sleep(1500)
+    const from = Date.now()
+    await Promise.all(Array.from({ length: 4 }, () => raw(r.port, 'rFAT', { from: '127.0.0.3' })))
+    const took = Date.now() - from
+    const t = Date.now()
+    ok((await join_(r.port, 'rME')).open && Date.now() - t < 500 && took > 1500, `one computer opens it four times at once: one after another (${took} ms), and another computer does not wait (${Date.now() - t} ms)`)
     await stop(r)
   }
 

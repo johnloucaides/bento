@@ -137,6 +137,14 @@ export class SyncSession {
   private forkOwed = 0
   private forkCount = 0
 
+  /** Our edits (`actor:seq`) that no relay has given a number yet. One can be in the
+   *  room all the same: refused, and then part of a snapshot of ours. Nobody who was
+   *  here gets it from there, and the next person's snapshot is without it, so it is
+   *  sent until it has a number of its own. */
+  private unstored = new Set<string>()
+  /** the relay gave these a number */
+  stored(ops: Op[]) { for (const o of ops) this.unstored.delete(`${o.a}:${o.s}`) }
+
   /** The state did not fit in a frame: it would not the next time either. */
   private forkTooLarge = false
 
@@ -202,6 +210,7 @@ export class SyncSession {
     this.forkTooLarge = false
     this.state.adopt(doc)
     this.log = []
+    this.unstored.clear()
     this.peersMap.clear()
     this.emitPeers()
     for (const tr of this.transports) tr.close()
@@ -304,6 +313,7 @@ export class SyncSession {
     const ops = this.state.local(doc, list)
     if (ops.length) {
       this.log.push(...ops)
+      for (const o of ops) this.unstored.add(`${o.a}:${o.s}`)
       this.broadcast({ t: 'ops', a: this.actor, ops })
     }
     return list
@@ -611,7 +621,8 @@ export class SyncSession {
    */
   onRelayReady(seen: Set<string>, upTo: Record<string, number> = {}): boolean {
     const lacks = (a: string, s: number) => s > (upTo[a] ?? 0) && !seen.has(`${a}:${s}`)
-    const missing = this.log.filter((o) => lacks(o.a, o.s))
+    const missing = this.log.filter((o) => lacks(o.a, o.s) || this.unstored.has(`${o.a}:${o.s}`))
+    for (const o of missing) this.unstored.add(`${o.a}:${o.s}`)
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
     if (!this.forkOwed && !this.forkTooLarge) {
       const sent = new Set(missing.map((o) => `${o.a}:${o.s}`))

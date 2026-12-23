@@ -34,6 +34,9 @@ pre-1.0.
   store its own version on the sync server before it had read the newest changes,
   and the server then dropped those. Anyone who opened the deck later did not see
   them.
+- **An edit the sync server refused is sent until it is really stored.** It could be
+  taken for stored when it was not, and be missing for others for good after you
+  closed the file.
 - **A reconnect sends only what the sync server lacks.** It used to send the whole
   session's changes again each time, which could fill the room.
 - **A large picture that could not be sent goes out later by itself,** without

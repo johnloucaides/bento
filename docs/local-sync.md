@@ -106,6 +106,12 @@ and put back what they have and the server lacks. A document over about 1 MB, la
 pictures not counted, is too big to be put back in one piece; the app then says so, and
 you give the others a saved copy.
 
+The server also keeps the list of devices you removed from a document. Deleting the
+folder forgets it, and so does putting back a backup from before the removal, or 30 days
+in which nobody opens the document: a removed device that still has its copy can then
+connect and edit again. Remove it again, or use **Reset access** in the Share menu and
+give out new copies: that changes the document's keys, so it lasts.
+
 A document that nobody opens for 30 days is forgotten by the server, as on the
 public one, and its pictures with it. Opening a copy brings back what that copy
 holds.
@@ -119,7 +125,9 @@ holds.
 - With `--lan`, anyone on the network can connect and take up space, but cannot
   open a document they have no copy of. There are limits on connections, speed,
   memory and disk use, most of them for each computer, so that one cannot quickly
-  lock out the others. One computer can add 300 new documents an hour, and 2 GB of
+  lock out the others. A computer that asks for too much at once waits its turn; that
+  also holds for all documents on it, and for several people behind one address.
+  Several computers together can still slow everyone down. One computer can add 300 new documents an hour, and 2 GB of
   edits and pictures in 24 hours; past that its edits are refused, and nobody else's.
   The computer the server runs on has no such share when its documents use the
   `localhost` address. The limit slows someone down who means harm, and does not stop

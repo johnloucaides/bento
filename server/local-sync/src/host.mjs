@@ -63,6 +63,11 @@ export const LIMITS = {
   picturesPerAddress: 6000,
   /** Messages from one connection in 10 s; the relay itself ignores those over 200. */
   messages: 2000,
+  /** What one address may have done for it in a second. The server does one thing at
+   *  a time, and each message is copied to everyone in its room: 190 connections to
+   *  one room could keep it busy for good with very few bytes. Whoever is past this
+   *  waits (`charge`); nothing is refused or lost. 1 is about 10 µs of work. */
+  workPerAddress: 20_000,
   /** Messages from one connection waiting for the relay. */
   queue: 256,
   queueBytes: 8 * MB,
@@ -237,6 +242,7 @@ export class LocalRelay {
     this.perAddress = new Map() // address → what its connections hold
     this.recent = new Map()
     this.sockets = new Map() // address → how many, of any kind
+    this.owed = new Map() // address → when its work so far is paid off
     this.budget = new Budget(this.limits.memory)
     this.trouble = null // the last disk problem, for the status page
     this.stopping = false
@@ -410,6 +416,15 @@ export class LocalRelay {
     return r.n += more
   }
 
+  /** `ip` had `work` done for it: how many ms it has to wait before the next. Up to a
+   *  second's worth is free, and unused time is not saved up. */
+  charge(ip, work) {
+    const now = Date.now()
+    const paid = Math.max(now, this.owed.get(ip) ?? 0) + (work * 1000) / this.limits.workPerAddress
+    this.owed.set(ip, paid)
+    return Math.max(0, paid - now - 1000)
+  }
+
   /** What `ip` may still add to the disk. Null: this computer, as much as fits. */
   shareOf(ip) {
     if (loopback(ip)) return null
@@ -485,9 +500,19 @@ export class LocalRelay {
     this.perAddress.set(ip, mine)
     mine.count++
     const release = () => { if (--mine.count === 0) this.perAddress.delete(ip) }
+    // One at a time, and each paid for: a full room is 96 MB to read and send.
+    const before = mine.opening
+    let opened
+    mine.opening = new Promise((r) => { opened = r })
+    await before
+    const debt = this.charge(ip, 0)
+    if (debt) await new Promise((r) => setTimeout(r, debt))
+    if (socket.destroyed || this.stopping) { opened(); release(); return socket.destroy() }
     const room = this.roomFor(name)
     let out
     try { out = await worker.fetch(this.relayRequest(req), this.env) } catch { out = { status: 500 } }
+    this.charge(ip, 20 + (out.webSocket?.server.early ?? []).reduce((n, [, text]) => n + (text?.length ?? 0), 0) / 2048)
+    opened()
     if (out.status !== 101) {
       release()
       return refuse(out.status === 500 ? 503 : out.status, out.status === 500 ? 'the room could not be opened' : await out.text())
@@ -507,6 +532,8 @@ export class LocalRelay {
     let waitingBytes = 0
     let since = Date.now()
     let count = 0
+    let turn = false // waiting for it
+    const more = () => { if (!turn && waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume() }
     const conn = new WsConn(socket, {
       maxMessage: this.limits.message, maxBacklog: this.limits.backlog, stallMs: this.limits.stallMs, budget: mine.share,
       on: {
@@ -514,8 +541,16 @@ export class LocalRelay {
           const now = Date.now()
           if (now - since > 10_000) { since = now; count = 0 }
           if (++count > this.limits.messages) return conn.close(1013, 'too many messages')
+          const ping = room.auto && data === room.auto.request
+          // a message is handled by the room, and copied to everyone in it
+          const debt = this.charge(ip, ping ? 2 : 10 + room.sockets.size * (1 + data.length / 16_384))
+          if (debt && !turn) {
+            turn = true
+            conn.pause()
+            setTimeout(() => { turn = false; more() }, debt).unref()
+          }
           // keepalive, answered without waking the room, as on Cloudflare
-          if (room.auto && data === room.auto.request) return conn.send(room.auto.response)
+          if (ping) return conn.send(room.auto.response)
           const size = data.length
           waiting++
           waitingBytes += size
@@ -528,7 +563,7 @@ export class LocalRelay {
             waiting--
             waitingBytes -= size
             conn.queue(-size)
-            if (waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume()
+            more()
           })
         },
         close: () => { this.conns.delete(conn); leave() },
@@ -548,6 +583,7 @@ export class LocalRelay {
       else if (quiet > this.limits.silenceMs / 2) c.ping()
     }
     for (const [ip, r] of this.recent) if (now > r.until) this.recent.delete(ip)
+    for (const [ip, at] of this.owed) if (now > at) this.owed.delete(ip)
     // An edit or a snapshot was refused for want of space, and now there is space for it. A
     // document sends what is missing here when it connects, and only then.
     for (const [c, ip] of this.conns) if (c.wants && this.store.fits(c.wants, this.shareOf(ip))) { c.wants = 0; c.close(1013, 'there is space again') }

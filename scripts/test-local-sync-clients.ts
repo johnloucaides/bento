@@ -22,7 +22,9 @@
 //                      store, and is still there for someone joining later; a
 //                      second person whose copy is older than the picture gets it
 //                      after the data was deleted and after both moved to another
-//                      server, whoever opens first
+//                      server, whoever opens first; two people with different pictures
+//                      put all of them back, after the data was deleted or an older
+//                      backup of it was put in its place
 //   [full]             the server is full: an edit made meanwhile, also one that
 //                      was saved and opened again, and a picture arrive by
 //                      themselves when there is space, for who opens it later too
@@ -40,7 +42,7 @@
 //                      restart, and it ends when the presenter ends it
 
 import { execFileSync, fork, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -90,14 +92,15 @@ async function kill() {
 /** A way to the server that can be cut: one person's Wi-Fi. */
 async function wifi(to = port) {
   const socks = new Set<net.Socket>()
-  let on = true
+  let on = true, pictures = true
   const s = net.createServer((c) => {
     if (!on) { c.destroy(); return }
     const u = net.connect(to, '127.0.0.1')
+    c.on('data', (d) => { if (!pictures && d.subarray(0, 7).toString('latin1') === 'GET /b/') { c.destroy(); u.destroy() } })
     for (const [x, y] of [[c, u], [u, c]]) { socks.add(x); x.pipe(y); x.on('error', () => {}); x.on('close', () => { socks.delete(x); y.destroy() }) }
   })
   await new Promise<void>((r) => { s.listen(0, '127.0.0.1', r) })
-  return { at: `ws://localhost:${(s.address() as net.AddressInfo).port}`, off() { on = false; for (const x of socks) x.destroy() }, on() { on = true }, end() { this.off(); s.close() } }
+  return { at: `ws://localhost:${(s.address() as net.AddressInfo).port}`, off() { on = false; for (const x of socks) x.destroy() }, on() { on = true }, /** false: every download of one fails */ pictures(v: boolean) { pictures = v }, end() { this.off(); s.close() } }
 }
 
 // --- the people ------------------------------------------------------------------
@@ -337,6 +340,42 @@ try {
     await a2.end(); await b2.end()
     second.kill('SIGKILL')
   }
+
+  // Two people hold pictures, and one of them does not have the other's yet: B's
+  // downloads fail until the server has lost them. B is back first, with only its own.
+  await Promise.all(['deleted', 'an older backup'].map(async (what) => {
+    const dir = join(tmp, `two-${what.length}`), pic = (n: number) => 'data:image/png;base64,' + Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString('base64').repeat(n)
+    let relay = await new LocalRelay({ dir, port: 0 }).start()
+    const { port } = relay
+    const linkA = await wifi(port), linkB = await wifi(port)
+    const maker = await peer('slides')
+    const doc = { ...clone(DECK), docId: `local-sync-two-${what.length}`, collab: await maker.mint() }
+    await maker.end()
+    const back = async (from?: string) => { await relay.stop(); if (from) { rmSync(dir, { recursive: true, force: true }); if (existsSync(from)) cpSync(from, dir, { recursive: true }) } relay = await new LocalRelay({ dir, port }).start() }
+    const a = await peer('slides', toHere(clone(doc), linkA.at)), b = await peer('slides', toHere(clone(doc), linkB.at))
+    await isOpen(a); await isOpen(b)
+    const backup = `${dir}-backup`
+    if (what !== 'deleted') { await a.text('e1', 'before the backup'); await sleep(400); await relay.stop(); cpSync(dir, backup, { recursive: true }); await back(); await isOpen(a); await isOpen(b) }
+    linkB.pictures(false)
+    const [ofA, ofB] = [pic(8), pic(4)]
+    const has = async (p: Peer, k: string, v: string) => (await p.doc()).assets?.[k] === v
+    await a.picture('fromA', ofA)
+    await until(async () => (await b.doc()).blobs?.fromA)
+    await b.picture('fromB', ofB)
+    await until(() => has(a, 'fromB', ofB), 20000)
+    linkA.off(); linkA.on() // on this one it learns that both are stored
+    await sleep(300); await isOpen(a); await sleep(1500)
+    ok(await has(a, 'fromB', ofB) && !(await has(b, 'fromA', ofA)) && !!(await b.doc()).blobs?.fromB, `two people add a picture, and one lacks the other’s (then: ${what})`)
+    linkA.off()
+    await back(backup)
+    linkB.pictures(true)
+    await isOpen(b)
+    await sleep(3000) // it puts its own picture back
+    linkA.on()
+    const c = await peer('slides', toHere(clone(doc), `ws://localhost:${port}`))
+    ok(!!(await until(async () => await has(b, 'fromA', ofA) && await has(c, 'fromA', ofA) && await has(c, 'fromB', ofB), 60000)), `the server’s data is ${what}, and the one with fewer pictures is back first: everyone gets both`)
+    await a.end(); await b.end(); await c.end(); linkA.end(); linkB.end(); await relay.stop()
+  }))
 
   console.log('\n[full]')
   for (const [app, how] of Object.entries(APPS)) {

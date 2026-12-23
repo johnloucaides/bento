@@ -20,6 +20,8 @@
 // again, and leave. Each edit has a place of its own, so whether it is there is
 // never a matter of who wrote last. In signed rooms (`w`) and older ones (`r`).
 //
+//   [only in a snapshot] an edit the relay refused, but which is in its author's
+//                       snapshot, is sent again, and outlives the next snapshot
 //   at every snapshot   it holds each edit stored up to its number
 //   at the end          a fresh copy of the first file shows every edit that was
 //                       acknowledged, and those are all that the people still there made
@@ -67,6 +69,8 @@ class Relay {
   links = new Set<Link>();
   /** the relay's own refusal for a frame it could not store */
   full = 0;
+  /** it stores snapshots and no edits */
+  editsFull = false;
   /** a frame of more edits than this is refused as too large */
   most = Infinity;
   key!: CryptoKey;
@@ -87,7 +91,7 @@ class Relay {
   async message(server: Any, text: string) {
     if (text === 'ping') return;
     const f = JSON.parse(text);
-    if ((f.p === 1 || f.snap === 1) && this.rnd() < this.full) return server.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: f.d.length, k: f.k }));
+    if ((f.p === 1 && this.editsFull) || ((f.p === 1 || f.snap === 1) && this.rnd() < this.full)) return server.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: f.d.length, k: f.k }));
     if (f.p === 1 && this.most < Infinity) {
       const frame = await this.open(f);
       if (frame.t === 'ops' && frame.ops.length > this.most) return server.send(JSON.stringify({ ctl: 'refused', code: 'too-large', max: 1, got: text.length, k: f.k }));
@@ -273,6 +277,57 @@ async function story(app: string, kind: 'w' | 'r', seed: number, loses: boolean)
   leave(app, fresh);
   await until(() => !relay.links.size, 500);
   return { told, lost, bad: relay.bad, snaps: relay.snaps, acked: acked.length, edits: relay.edits.length };
+}
+
+/** A's edit is refused, but is in the snapshot A stores. A comes back and sees it there:
+ *  nobody else has it, so unless A sends it again, the next snapshot is without it. */
+async function onlyInASnapshot(app: string, kind: 'w' | 'r') {
+  const A = APPS[app], relay = net = new Relay(() => 1, A.read);
+  slow = () => 0;
+  let collab: Any = await (await import('../kernel/src/sync/online.ts')).mintCollab();
+  collab.room = collab.room.replace(/^wss?:\/\/[^/]+\/d\/w/, `ws://relay.test/d/${kind}`);
+  if (kind === 'r') collab = { room: collab.room, key: collab.key, on: true };
+  relay.key = await crypto.subtle.importKey('raw', dec(collab.key), 'AES-GCM', false, ['decrypt']);
+  const copy = () => JSON.parse(JSON.stringify({ ...A.base(), collab }));
+  const seq = () => (relay.state.store.get('seq') as number) ?? 0;
+  const open = (p: Person) => until(() => p.tr.status === 'open' && !p.tr.inReplay && !p.tr.proofP);
+  const say = (p: Person, slot: number) => { A.edit(p.store, slot, `v${slot}`); p.session.flush?.(); };
+  const a = await join(app, copy());
+  await open(a);
+  const b = await join(app, copy());
+  await open(b);
+  say(b, 1);
+  await until(() => A.read(a.store.doc, 1) === 'v1');
+  relay.editsFull = true;
+  say(a, 2);
+  await until(() => !a.tr.awaitingAck.length && !a.tr.edits.size && !a.tr.building);
+  await a.tr.uploadSnapshot();
+  await until(() => relay.snaps > 0 && (relay.state.store.get('snap') as Any).q === seq());
+  relay.editsFull = false;
+  const refused = seq() === 1 && A.read((await relay.open(relay.state.store.get('snap') as Any)).doc, 2) === 'v2' && A.read(b.store.doc, 2) !== 'v2';
+  a.tr.backoff = 150; a.tr.ws.cut(); // B goes on, and is away when A is back
+  say(b, 3); await until(() => seq() === 2);
+  say(b, 5); await until(() => b.tr.bookmark.at() === 3);
+  b.tr.backoff = 700; b.tr.ws.cut();
+  await sleep(5);
+  await open(a); await sleep(200);
+  leave(app, a);
+  await open(b); await sleep(50);
+  await b.tr.uploadSnapshot();
+  await sleep(100);
+  leave(app, b);
+  await relay.queue;
+  const fresh = await join(app, copy());
+  const good = await until(() => [1, 2, 3, 5].every((n) => A.read(fresh.store.doc, n) === `v${n}`), 1500);
+  leave(app, fresh);
+  await until(() => !relay.links.size, 500);
+  return { refused, good };
+}
+for (const app of ['slides', 'dash']) for (const kind of ['w', 'r'] as const) {
+  const { refused, good } = await onlyInASnapshot(app, kind);
+  ok(refused, `${app}, ${kind}: positive control: the edit was refused, and is only in the snapshot`);
+  ok(good, `${app}, ${kind}: an edit that was only in its author's snapshot is sent again when the author is back`);
+  console.log(`  ${refused && good ? 'ok  ' : 'FAIL'}  ${app}, ${kind} rooms: an edit that was refused, and got into a snapshot, is still sent`);
 }
 
 const from = process.env.SEED ? +process.env.SEED : 1, seeds = +(process.env.SEEDS ?? (process.env.SEED ? 1 : 6));

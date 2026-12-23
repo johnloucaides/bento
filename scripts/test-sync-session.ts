@@ -794,6 +794,12 @@ H('pictures the relay lost are put back by a copy that has them, and fetched by 
   await settle(300);
   ok(keys.every((k) => relay.stored.has(k)), `a reconnect to a room that lost them sends them all (${count()})`);
 
+  // two people put theirs back, and the other one, who lacks the first, was here before us
+  relay.stored.delete(keys[0]); relay.stored.delete(keys[1]);
+  a.sess.onRelayReady(new Set(), {}, true);
+  await settle(300);
+  ok(keys.every((k) => relay.stored.has(k)), `a room made anew that has the last picture from someone else gets the others too (${count()})`);
+
   // a different picture stands under the name: the reference's own is not ours to give
   relay.stored.clear();
   const c = open([0]);

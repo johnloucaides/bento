@@ -315,6 +315,8 @@ export class OnlineTransport implements Transport {
     /** the room holds these (actor,seq) pairs, and each actor's up to `upTo`;
      *  return true if it lacks something the log cannot give it (storeFork) */
     onReady: (seen: Set<string>, seq: number, upTo: Record<string, number>) => boolean
+    /** the room gave these edits a number */
+    onStored?: (ops: Op[]) => void
     /** what to call once the state as it is now is stored, or is too large to be (storeFork) */
     onSnapshot?: () => (tooLarge?: boolean) => void
     /** `opts.snapshot`: the refused frame was the whole workbook, not an edit */
@@ -735,7 +737,7 @@ export class OnlineTransport implements Transport {
       const acked = env.ctl === 'ack' ? this.awaitingAck.shift() : undefined
       if (env.ctl === 'ack') {
         if (acked && this.ackExact) {
-          for (const o of acked.ops!) this.roomHas.add(`${o.a}:${o.s}`)
+          this.numbered(acked.ops!)
           acked.stored?.()
         }
         this.stopAckWait()
@@ -813,11 +815,16 @@ export class OnlineTransport implements Transport {
     // its stamp. Same rule and same reasons as the kernel transport.
     if ((frame.t === 'ops' || frame.t === 'snap') && !this.vouched(env)) return
     if (typeof env.q === 'number' && frame.t === 'ops') {
-      for (const op of frame.ops) this.roomHas.add(`${op.a}:${op.s}`)
+      this.numbered(frame.ops)
     }
     this.onFrame(frame) // may throw, and then the frame is not counted
     if (typeof env.q === 'number' && frame.t === 'snap') this.roomHolds(frame.state)
     have()
+  }
+
+  private numbered(ops: Op[]) {
+    for (const o of ops) this.roomHas.add(`${o.a}:${o.s}`)
+    this.hooks.onStored?.(ops)
   }
 
   private forgetRoom() { this.roomHas = new Set(); this.roomVV = {} }
@@ -1022,6 +1029,7 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
       getSnapshot: () => session.snapshot(),
       onOpen: () => session.hello(),
       onReady: (seen, _q, upTo) => session.onRelayReady(seen, upTo),
+      onStored: (ops) => session.stored(ops),
       onSnapshot: () => session.snapshotCovers(),
       onRefused: (code, ops, opts) => session.refused(code, ops, opts),
     }, auth)
