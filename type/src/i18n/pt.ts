@@ -489,4 +489,6 @@ export const pt: Catalog = {
   "History kept on the signer’s copy": "O histórico fica na cópia de quem assinou",
   "The history has changed since you signed — a Snapshot or a trim does this": "O histórico mudou desde que você assinou — um instantâneo ou um corte faz isso",
   "The history you signed is missing from this document": "O histórico que você assinou não está neste documento",
+  "This is jlbento. Updates come from {site}.": "Este é o jlbento. As atualizações vêm de {site}.",
+  "This is a preview. The file format may still change, so keep important writing elsewhere too.": "Esta é uma versão prévia. O formato do arquivo ainda pode mudar, então guarde textos importantes também em outro lugar.",
 }

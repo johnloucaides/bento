@@ -99,6 +99,23 @@ console.log('\nthe table\'s own sheet is still reachable by name')
   ok(v !== undefined && v !== null, `=Sales!A1 still resolves through the table's own sheet (got ${JSON.stringify(v)})`)
 }
 
+console.log('\na min or max total over more rows than a call has arguments')
+{
+  // One argument per row overflowed the stack, during boot: the file never opened.
+  const n = 200_000
+  const big = {
+    id: 'big', name: 'Big', kind: 'table', rids: [[1, n]], nextRid: n + 1, steps: [], placed: { on: 'g', r: 0, c: 0 },
+    columns: [{ id: 'a', name: 'A', type: 'number' }, { id: 'b', name: 'B', type: 'number' }],
+    data: { a: { enc: 'raw', v: Array.from({ length: n }, (_, i) => i - 5) }, b: { enc: 'raw', v: Array.from({ length: n }, (_, i) => i - 5) } },
+    totals: { a: 'min', b: 'max' },
+  }
+  const read = (a1: string): unknown => {
+    try { return value(doc(grid('g', { D1: `=${a1}` }), big), 'D1') } catch (e) { return String(e) }
+  }
+  ok(read(`A${n + 2}`) === -5, `the min of ${n} rows (${read(`A${n + 2}`)})`)
+  ok(read(`B${n + 2}`) === n - 6, `the max of ${n} rows (${read(`B${n + 2}`)})`)
+}
+
 console.log('\na merged overlap reads the EARLIER table, like the grid draws it')
 {
   const other = { ...sales({ on: 'g', r: 2, c: 2 }), id: 'other', name: 'Other', data: { amount: { enc: 'raw', v: [7, 7, 7] }, qty: { enc: 'raw', v: [7, 7, 7] }, total: { enc: 'raw', v: [null, null, null] } } }

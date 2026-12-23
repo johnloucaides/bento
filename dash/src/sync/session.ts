@@ -258,7 +258,12 @@ export class SyncSession {
   private localPatches(patches: Patch[]): Patch[] {
     if (this.applying) return patches // remote application, not a local edit
     const doc = this.store.doc
-    const list = patches.filter((p) => committable(doc, p))
+    const added = new Map<string, Set<number>>()
+    const list = patches.filter((p) => {
+      if (!committable(doc, p, added)) return false
+      if (p.op === 'insertRows') added.set(p.sheet, new Set([...(added.get(p.sheet) ?? []), ...p.rids]))
+      return true
+    })
     if (list.length !== patches.length) {
       this.emitNotice({ code: 'patch-refused', permanent: true, ops: patches.length - list.length })
     }
@@ -567,7 +572,12 @@ export class SyncSession {
 
   private send(frame: Frame) {
     const stamped = { ...frame, pv: SYNC_V }
-    for (const tr of this.transports) tr.send(stamped)
+    for (const tr of this.transports) {
+      // Ops are sent from inside `store.commit`, BEFORE the document changes,
+      // so a throw here (a frame too big to post) lost the user's own edit. The
+      // ops stay in the log, and a peer that notices the gap asks for them.
+      try { tr.send(stamped) } catch (e) { console.warn(`[bento-sync] ${tr.kind} send failed`, e) }
+    }
   }
 
   private broadcast(frame: Frame) {

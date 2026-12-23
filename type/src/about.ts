@@ -16,6 +16,7 @@
 // two precedents. Sections in the same order, so the three dialogs read as one
 // product.
 
+import { releaseHost } from '../../kernel/src/channel.ts';
 import { checkForUpdates, applyUpdate, APP_VERSION, type ReleaseInfo } from '../../kernel/src/update.ts';
 import { canWriteInPlace, openedFileName, isBodySealed } from '../../kernel/src/save.ts';
 import { setTheme, themeChoice, type ThemeChoice } from '../../kernel/src/theme.ts';
@@ -112,6 +113,8 @@ export function openAbout({ store, pages, onReplaceDoc, onRestoreDoc }: AboutHoo
 
   // ---- updates ------------------------------------------------------------
   card.append(h(t('Updates')));
+  card.append(p(t('This is jlbento. Updates come from {site}.', { site: releaseHost('type') }), 't-note'));
+  card.append(p(t('This is a preview. The file format may still change, so keep important writing elsewhere too.'), 't-note'));
   const upStatus = p('', 't-about-val');
   const upRow = document.createElement('div');
   upRow.className = 't-row';

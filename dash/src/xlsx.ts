@@ -177,12 +177,12 @@ const NAMED_ENT: Record<string, string> = {
  * XML text back to a string.
  *
  * `_xHHHH_` is Excel's own escape for characters XML cannot carry, and it is
- * decoded ONLY for control characters (< 0x20). The escape is ambiguous with
- * ordinary text — a product code literally called `_x0041_` exists — and Excel
- * resolves that by escaping the underscore too (`_x005F_x0041_`), which we
- * would have to unwind in the right order to get right. Limiting the decode to
- * control characters keeps the case that actually occurs (`_x000D_`, a carriage
- * return inside a shared string) and cannot corrupt a product code.
+ * decoded ONLY for control characters (< 0x20) and for the underscore itself.
+ * The escape is ambiguous with ordinary text — a product code literally called
+ * `_x0041_` exists — and Excel resolves that by escaping the underscore
+ * (`_x005F_x0041_`), as `escapeXml` does. One left-to-right pass unwinds it:
+ * the `_` that `_x005F_` leaves behind is never read as the start of another
+ * escape. A bare `_x0041_` from a writer that did not escape stays as it is.
  */
 export function unescapeXml(s: string): string {
   if (!s) return s
@@ -193,7 +193,7 @@ export function unescapeXml(s: string): string {
       .replace(/&(amp|lt|gt|quot|apos);/g, (_, n: string) => NAMED_ENT[n])
   }
   if (out.includes('_x00')) {
-    out = out.replace(/_x00([01][0-9A-Fa-f])_/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    out = out.replace(/_x00([01][0-9A-Fa-f]|5[Ff])_/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
   }
   return out
 }
@@ -206,6 +206,10 @@ export function unescapeXml(s: string): string {
  * corrupt — the "we found a problem with some content" dialog, which is the
  * exact outcome this whole exporter is judged on. Tab, newline and carriage
  * return are legal and stay.
+ *
+ * Text that already LOOKS like Excel's `_xHHHH_` escape has its underscore
+ * escaped, so a cell reading `code_x000D_0` does not come back holding a
+ * carriage return.
  */
 export function escapeXml(s: string): string {
   let out = ''
@@ -216,7 +220,7 @@ export function escapeXml(s: string): string {
     out += ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;'
       : ch === '"' ? '&quot;' : ch
   }
-  return out
+  return out.includes('_x') ? out.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_') : out
 }
 
 // --- dates --------------------------------------------------------------------

@@ -615,10 +615,13 @@ export class Grid {
   onAddColumn?: () => void
   /**
    * Something the grid did that the reader has to be told about, in the words
-   * the grid chose. Appending a row is the whole of it today: what happened to
-   * the formulas in that row is a fact only `appendRows` knows.
+   * the grid chose: what happened to the formulas in an appended row (only
+   * `appendRow` knows), and what part of a paste had nowhere to go.
+   *
+   * Hands back a way to take the message down, which does nothing once
+   * something else (an import's findings, say) is showing in its place.
    */
-  onNotice?: (messages: string[]) => void
+  onNotice?: (messages: string[]) => (() => void) | void
   /**
    * A footer cell was clicked — the totals row is the CONTROL now.
    *
@@ -672,7 +675,7 @@ export class Grid {
       // A structural edit invalidates the order VECTOR: it holds row indices,
       // and insert/delete renumber the rows underneath them. Leaving it alone
       // left the grid drawing blanks and rows in an order matching nothing.
-      if (this.store.lastTouched.structural || this.store.lastTouched.all) this.applyView()
+      if (this.store.lastTouched.structural || this.store.lastTouched.all) this.applyView(this.pasteAdded)
       this.sel.resize(this.selRows(), cols(this.sheet).length)
       this.mistyped.clear()   // counts are a fact about the document; re-derive after any change
       this.paint()
@@ -1201,7 +1204,7 @@ export class Grid {
    * produce an op. Formula columns are read through `computed`, so you can
    * sort by a calculated column that is nowhere in the document.
    */
-  applyView(): void {
+  applyView(added = 0): void {
     // A CANVAS SHEET HAS NO VIEW VECTOR, and must not be given one. Filtering
     // and sorting reorder ROWS OF A DATASET; on a sheet where a formula names
     // `B4` by position, permuting the rows underneath the addresses would make
@@ -1220,9 +1223,15 @@ export class Grid {
       const comp = this.computed.get(col)
       return comp ? comp[row] : readCell(s.data[col], row)
     }
-    const order = this.filters.length || this.sorts.length
-      ? buildOrder(n, get, this.filters, this.sorts)
-      : undefined
+    // ROWS A PASTE JUST ADDED stay where they were pasted, below the rest.
+    // Re-sorting here would scatter the block, and a filter could hide it, the
+    // instant it landed; the next sort or filter places them.
+    const was = added ? this.store.order[s.id] : undefined
+    const order = was?.length === n - added
+      ? [...was, ...Array.from({ length: added }, (_, i) => n - added + i)]
+      : this.filters.length || this.sorts.length
+        ? buildOrder(n, get, this.filters, this.sorts)
+        : undefined
     this.store.view(() => { this.store.order[s.id] = order })
     // EVERY view change ends here — a sort, a filter, a clear, a sheet switch,
     // a structural edit that renumbered the rows — so this is the one place
@@ -1294,25 +1303,26 @@ export class Grid {
   }
 
   /**
-   * Make the appender real: `count` rows on the end of the DATA, one commit.
+   * Make the appender real: one row on the end of the DATA, one commit.
    *
-   * Returns the view index the first new row occupies, or -1 if nothing was
+   * Returns the view index the new row occupies, or -1 if nothing was
    * appended. It is the old view length in both orderings — unsorted the row
    * goes last, and under a sort `buildOrder` sinks blanks to the end in both
    * directions — so the cursor is already on it and does not have to be moved.
    */
-  private appendRows(count = 1, carry = false): number {
+  private appendRow(): number {
     const at = this.frontier()
     if (at < 0) return -1
     const s = this.sheet
-    const patches = insertRowsAt(s, rowCount(s), count)
+    const patches = insertRowsAt(s, rowCount(s), 1)
     if (!patches.length) return -1
-    // ONLY WHEN A PERSON IS ADDING ONE ROW. A paste that appends rows is about
-    // to write every one of those cells itself, and a formula carried in
-    // underneath it would be a second author of the same cell — the value
-    // lands, the formula wins the paint, and the paste looks like it failed.
+    // This is the "add a person" gesture, and finding 11 is about the row it
+    // makes. ONLY HERE, never in a paste (`rowsForPaste`): a paste writes those
+    // cells itself, and a formula carried in underneath it would be a second
+    // author of the same cell — the value lands, the formula wins the paint,
+    // and the paste looks like it failed.
     const rid = (patches[0] as { rids?: number[] }).rids?.[0]
-    const carried = carry && count === 1 && rid !== undefined
+    const carried = rid !== undefined
       ? this.carryFormulas(rid, rowCount(s) - 1)
       : { patches: [] as Patch[], messages: [] as string[] }
     this.store.commit([...patches, ...carried.patches])
@@ -1411,9 +1421,7 @@ export class Grid {
    */
   private materialiseCursorRow(): boolean {
     if (!this.isFrontier(this.sel.cursor.row)) return true
-    // `carry: true` — this is the "add a person" gesture, and finding 11 is
-    // about the row it makes. See `carryFormulas`.
-    return this.appendRows(1, true) >= 0
+    return this.appendRow() >= 0
   }
 
   paint(): void {
@@ -1882,7 +1890,7 @@ export class Grid {
   }
 
   /** Write a block of values starting at a visible position. One undo step. */
-  private writeBlock(row: number, ci: number, block: unknown[][], extra: Patch[] = []): void {
+  private writeBlock(row: number, ci: number, block: unknown[][], extra: Patch[] = [], added: number[] = []): void {
     if (this.canvas) { this.writeCanvasBlock(row, ci, block); return }
     const s = this.sheet
     const vis = cols(s)
@@ -1892,7 +1900,7 @@ export class Grid {
       line.forEach((val, dc) => {
         const c = vis[ci + dc]
         if (!c || c.formula) return          // a computed column is defined by
-        const rid = ridAt(this.store, s, row + dr)  // its expression, not by a paste
+        const rid = this.pasteRid(row + dr, added)  // its expression, not by a paste
         if (rid < 0) return
         const e = byCol.get(c.id) ?? { rids: [], v: [] }
         e.rids.push(rid); e.v.push(val)
@@ -1900,7 +1908,92 @@ export class Grid {
       })
     })
     for (const [col, e] of byCol) patches.push({ op: 'setCells', sheet: s.id, col, rids: e.rids, v: e.v })
-    if (patches.length) this.store.commit(patches)
+    this.commitPaste(patches, added.length)
+  }
+
+  /** How many rows the commit in flight is adding under a paste — see `applyView`. */
+  private pasteAdded = 0
+
+  private commitPaste(patches: Patch[], added: number): void {
+    if (!patches.length) return
+    this.pasteAdded = added
+    try { this.store.commit(patches) } finally { this.pasteAdded = 0 }
+  }
+
+  /** The rid under a visible row, counting the rows this paste is adding. */
+  private pasteRid(row: number, added: number[]): number {
+    const s = this.sheet
+    const rid = ridAt(this.store, s, row)
+    return rid >= 0 || !added.length ? rid : added[row - (this.store.order[s.id]?.length ?? rowCount(s))] ?? -1
+  }
+
+  /**
+   * The rows a pasted block needs below the last one, and a sentence for every
+   * part of it that has nowhere to go.
+   *
+   * THE SHEET GROWS WHEREVER THE APPENDER EXISTS, not only when the cursor is
+   * on it: a paste over the last rows used to write what fitted and drop the
+   * rest without a word. Where there is no appender (rows filtered out, or a
+   * packed column that cannot take a row) it does not grow, and says so.
+   *
+   * The patch is returned, not committed, so the rows and their values are ONE
+   * undo step. Only the paste paths call this, and not `writeBlock`, because
+   * `clearSelection` also goes through `writeBlock` and a Delete over the
+   * appender must not grow the sheet.
+   *
+   * Trailing blank lines add no rows: a whole column copied from another
+   * spreadsheet can carry a thousand of them.
+   */
+  private rowsForPaste(
+    row: number, ci: number, block: unknown[][], blank: (cell: never) => boolean,
+  ): { patches: Patch[]; rids: number[] } {
+    let lines = 0
+    let wide = 0
+    let cells = 0
+    const maxCols = this.canvas ? CANVAS_MAX_COLS - ci : cols(this.sheet).length - ci
+    const maxRows = this.canvas ? CANVAS_MAX_ROWS - row : Infinity
+    block.forEach((line, dr) => {
+      line.forEach((cell, dc) => {
+        if (blank(cell as never)) return
+        lines = dr + 1
+        if (dc + 1 > wide) wide = dc + 1
+        if (dr >= maxRows || dc >= maxCols) cells++
+      })
+    })
+    const nowhere = (n: number): string =>
+      t('{n} cell(s) had nowhere to land and were not pasted.').replace('{n}', String(n))
+    if (this.canvas) {
+      this.sayPaste(cells ? [nowhere(cells)] : [])
+      return { patches: [], rids: [] }
+    }
+    const s = this.sheet
+    const notes: string[] = []
+    const shown = this.store.order[s.id]?.length ?? rowCount(s)
+    const over = Math.max(0, row + lines - shown)
+    const packed = Object.values(s.data).some((d) => d.enc === 'pack')
+    let patches: Patch[] = []
+    if (over && this.frontier() >= 0 && !packed) patches = insertRowsAt(s, rowCount(s), over)
+    else if (over && shown < rowCount(s)) {
+      notes.push(t('{n} row(s) were not pasted because a filter is hiding rows. Clear the filter and paste again.')
+        .replace('{n}', String(over)))
+    } else if (over && maxCols > 0) {
+      notes.push(nowhere(block.slice(lines - over, lines).flat().filter((c) => !blank(c as never)).length))
+    }
+    if (wide > maxCols) {
+      notes.push(t('{n} column(s) did not fit and were not pasted. Add columns on the right and paste again.')
+        .replace('{n}', String(wide - maxCols)))
+    }
+    this.sayPaste(notes)
+    return { patches, rids: (patches[0] as { rids?: number[] } | undefined)?.rids ?? [] }
+  }
+
+  /** A paste's own message comes down with the next paste that fits, or
+   *  pasting again as it asks would leave it saying the paste failed. */
+  private unsayPaste: (() => void) | void = undefined
+
+  private sayPaste(notes: string[]): void {
+    this.unsayPaste?.()
+    this.unsayPaste = notes.length ? this.onNotice?.(notes) : undefined
   }
 
   /** Clear every selected cell — one undo step, formula COLUMNS untouched. */
@@ -2121,29 +2214,21 @@ export class Grid {
   }
 
   pasteTsv(text: string): void {
+    if (this.store.readOnly) return
     const cur = this.sel.cursor
-    // A PASTE ONTO THE APPENDER APPENDS. Without this the write would find no
-    // rid under any of its lines and land nowhere — a paste that silently does
-    // nothing, which is the same class of failure the appender exists to fix.
-    // The rows go in first, in their own commit, so the values have somewhere
-    // to go; only `pasteTsv` does this, and not `writeBlock`, because
-    // `clearSelection` also goes through `writeBlock` and a Delete over the
-    // appender must not grow the sheet.
-    if (this.isFrontier(cur.row)) {
-      const lines = this.clip && this.clip.tsv === text
-        ? this.clip.block.length : parseTsv(text).length
-      if (lines > 0) this.appendRows(lines)
-    }
     // our own clip, still intact on the system clipboard? then formulas ride
     // along, TRANSLATED by how far the block moved
     if (this.clip && this.clip.tsv === text) {
+      const grow = this.rowsForPaste(cur.row, cur.col, this.clip.block,
+        (c: { v: unknown; f?: string }) => c.f === undefined && (c.v == null || c.v === ''))
       if (this.canvas) this.writeCanvasClip(cur.row, cur.col, this.clip.block)
-      else this.writeClip(cur.row, cur.col, this.clip.block)
+      else this.writeClip(cur.row, cur.col, this.clip.block, grow)
       return
     }
     const grid = parseTsv(text)
     if (!grid.length) return
-    this.writeBlock(cur.row, cur.col, grid)
+    const grow = this.rowsForPaste(cur.row, cur.col, grid, (c: string) => c === '')
+    this.writeBlock(cur.row, cur.col, grid, grow.patches, grow.rids)
   }
 
   /**
@@ -2156,13 +2241,14 @@ export class Grid {
    */
   private writeClip(
     row: number, ci: number, block: Array<Array<{ v: unknown; f?: string }>>,
+    grow: { patches: Patch[]; rids: number[] },
   ): void {
     const s = this.sheet
     const vis = cols(s)
     const srcTop = this.clipTop ?? row
     const srcLeft = this.clipLeft ?? ci
     const cut = this.clip?.cut === true
-    const patches: Patch[] = []
+    const patches: Patch[] = [...grow.patches]
     const byCol = new Map<string, { rids: number[]; v: unknown[] }>()
     const keys: string[] = []
     const overs: Array<Record<string, unknown> | null> = []
@@ -2170,7 +2256,7 @@ export class Grid {
       line.forEach((cellv, dc) => {
         const c = vis[ci + dc]
         if (!c || c.formula) return
-        const rid = ridAt(this.store, s, row + dr)
+        const rid = this.pasteRid(row + dr, grow.rids)
         if (rid < 0) return
         const key = `${c.id}:${rid}`
         if (cellv.f !== undefined) {
@@ -2184,7 +2270,10 @@ export class Grid {
           // NOT DONE, and a real limitation: formulas ELSEWHERE that referenced
           // the cut cells should follow them to the new location. They do not —
           // they keep pointing at the old, now-empty positions.
-          const dRow = cut ? 0 : dataRow(s, rid) - (srcTop + dr)
+          // A row this paste adds is not in the sheet yet, and rows are only
+          // added when every row is shown, so its data row IS the visible one.
+          const at = dataRow(s, rid)
+          const dRow = cut ? 0 : (at < 0 ? row + dr : at) - (srcTop + dr)
           const dColIdx = cut ? 0 : s.columns.findIndex((x) => x.id === c.id) - (srcLeft + dc)
           keys.push(key)
           overs.push({ ...(s.cells?.[key] ?? {}), f: translateCellFormula(cellv.f, dRow, dColIdx) })
@@ -2206,7 +2295,7 @@ export class Grid {
     if (keys.length) {
       patches.push({ op: 'setOverrides', sheet: s.id, keys, v: overs as never, dropEmpty: true })
     }
-    if (patches.length) this.store.commit(patches)
+    this.commitPaste(patches, grow.rids.length)
   }
 
   /**
