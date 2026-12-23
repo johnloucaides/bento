@@ -585,11 +585,9 @@ export class SyncSession {
    */
   stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET) {
     const c = doc.collab as CollabBlock | undefined
-    // Always, also with sharing off (the kernel's twin leaves a file that never
-    // had a state clean): workbooks saved before dash stamped at all have none,
-    // and an edit saved without one can never be merged.
+    // Always, also with sharing off: an edit saved without a state can never be merged.
     if (!c) return
-    const state = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
+    const state = this.state.toFile()
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {
       delete c.sync

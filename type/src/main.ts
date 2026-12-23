@@ -1018,6 +1018,7 @@ async function save(forcePicker = false) {
   // Embeds leave this file without their sharing keys even if one reached the
   // live document by a path parseDoc never saw (a peer's sync op). The
   // document's OWN collab is kept — it is this file's.
+  stamping.now(); // without it a document saved before its first edit, or right after one, has no history
   const result = await saveFile(withoutEmbeddedCaps(store.doc), forcePicker);
   if (result === 'cancelled') return;
   // Clear the dot only for a save of THIS file. 'copied' ("Save a copy…") wrote a
@@ -1146,5 +1147,5 @@ if (window.innerWidth < 1566) document.querySelector('.t-main')!.classList.add('
 for (const f of readyFns()) f(featureCtx);
 // Live collaboration (bento-sync) — dormant unless the doc carries collab
 // creds or the user opts in via the Share button; see src/collab.ts.
-import { initCollab } from './collab.ts';
+import { initCollab, stamping } from './collab.ts';
 initCollab(store, editor);

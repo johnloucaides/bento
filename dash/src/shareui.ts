@@ -32,7 +32,7 @@ import type { SyncSession, Peer } from './sync/session.ts'
 import { sharingOn, onlineTransport, joinFromDoc, startSharing, stopSharing, rotateKeys, collabOf, setServer, dropServer } from './sync/online.ts'
 import '../../kernel/src/ui/dialog.css'
 import '../../kernel/src/ui/server.css'
-import { openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts'
+import { openServerDialog, sayMoveNotSaved, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts'
 import { serverOf } from '../../kernel/src/sync/server.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
@@ -362,17 +362,19 @@ export class ShareUi {
     return serverOf(collabOf(this.host.store.doc)?.room)
   }
 
+  /** After crash recovery: a move to another server was lost with the window. */
+  restored(): void { void sayMoveNotSaved(this.serverHost()) }
+
   /** What the shared server row and dialog (kernel ui/server.ts) need here. */
   private serverHost(): ServerUiHost {
     const { session, store, toast } = this.host
     return {
       docId: () => store.doc.docId,
       server: () => this.server(),
+      room: () => collabOf(store.doc)?.room,
+      untracked: () => session.state.untracked,
       owner: () => isOwner(store.doc),
       known: () => session.shareEligible(),
-      copies: () => session.state.untracked
-        ? t('Some changes in this workbook were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.')
-        : undefined,
       move: (server) => setServer(session, store, server),
       drop: () => dropServer(session, store),
       changed: () => { this.watchStatus(); this.sync(); if (this.wrap.classList.contains('open')) this.render() },

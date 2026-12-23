@@ -361,14 +361,16 @@ class Replica {
 }
 
 // mutation menu — every entry is a patch the editor really commits
-function randomMutation(r: Replica, rnd: () => number): Patch[] {
+type Thread = { id: string; author: string; at: string; text: string; resolved?: boolean; replies?: Array<{ id: string; author: string; at: string; text: string }>; anchor: { kind: 'sheet' } }
+const commentsOf = (s: unknown): Thread[] => ((s as { comments?: Thread[] }).comments ?? [])
+
+function randomMutation(r: Replica, rnd: () => number, kind = Math.floor(rnd() * 18)): Patch[] {
   const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)]
   const doc = r.doc
   const sheets = tables(doc)
   if (!sheets.length) return []
   const sh = pick(sheets)
   const rids = ridsOf(sh)
-  const kind = Math.floor(rnd() * 13)
   switch (kind) {
     case 0:
       return [{ op: 'setTitle', title: `Workbook ${Math.floor(rnd() * 1000)}` }]
@@ -472,6 +474,49 @@ function randomMutation(r: Replica, rnd: () => number): Patch[] {
       const [m] = order.splice(i, 1)
       order.splice(Math.floor(rnd() * (order.length + 1)), 0, m)
       return [{ op: 'reorderColumns', sheet: sh.id, order }]
+    }
+    case 11:
+    case 12:
+    case 13: {
+      // the same objects the comments panel commits: a thread at a time
+      const list = commentsOf(sh)
+      const author = r.actor
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, Math.floor(rnd() * 30))).toISOString()
+      const roll = rnd()
+      if (!list.length || roll < 0.35) {
+        const id = `${r.actor}k${r.counter++}`
+        return [{ op: 'setComment', sheet: sh.id, id, comment: { id, author, at, text: 'x', anchor: { kind: 'sheet' } } }]
+      }
+      const c = pick(list)
+      if (roll < 0.45) return [{ op: 'setComment', sheet: sh.id, id: c.id }]
+      if (roll < 0.6) return [{ op: 'setComment', sheet: sh.id, id: c.id, comment: { ...c, resolved: true } }]
+      const reply = { id: `${r.actor}r${r.counter++}`, author, at, text: 'y' }
+      if (roll < 0.9) return [{ op: 'setComment', sheet: sh.id, id: c.id, comment: { ...c, replies: [...(c.replies ?? []), reply] } }]
+      // and what a script does: the whole list
+      return [{ op: 'setSheetProps', sheet: sh.id, props: { comments: list.filter((x) => x !== c) } } as Patch]
+    }
+    case 14: {
+      const views = r.doc.views ?? []
+      if (!views.length || rnd() < 0.5) {
+        const id = `${r.actor}v${r.counter++}`
+        return [{ op: 'setView', id, view: { id, name: id, tiles: [] } as never, at: Math.floor(rnd() * (views.length + 1)) }]
+      }
+      const v = pick(views)
+      return rnd() < 0.4 ? [{ op: 'setView', id: v.id }] : [{ op: 'setView', id: v.id, view: { ...v, name: `V${Math.floor(rnd() * 99)}` } }]
+    }
+    case 15: {
+      const names = { ...((r.doc as { names?: Record<string, string> }).names ?? {}) }
+      const k = pick(['Rate', 'Base', 'Top'])
+      if (rnd() < 0.3) delete names[k]
+      else names[k] = `s1!A${Math.floor(rnd() * 9)}`
+      return [{ op: 'setDocProps', props: Object.keys(names).length ? { names } : {}, ...(Object.keys(names).length ? {} : { drop: ['names'] }) } as Patch]
+    }
+    case 16: {
+      const order = doc.sheets.map((s) => s.id)
+      if (order.length < 2) return []
+      const [m] = order.splice(Math.floor(rnd() * order.length), 1)
+      order.splice(Math.floor(rnd() * (order.length + 1)), 0, m)
+      return [{ op: 'reorderSheets', order }]
     }
     default:
       return []
@@ -963,6 +1008,123 @@ const cellAt = (r: Replica, col: string, rid: number): unknown => {
   const C = new Replica('C', 3000)
   C.state.mergeSnapshot(C.doc, clone(A.doc), clone(A.state.toJSON()))
   ok(C.fingerprint() === A.fingerprint(), 'late joiner converged from a snapshot')
+}
+{
+  // Every way the parts of a workbook reach another copy: live, and by snapshot
+  // to somebody who was not there. An older dash writes a list without `ids`.
+  const thread = (id: string, at = '1', replies?: Thread['replies']): Thread =>
+    ({ id, author: 'x', at, text: `text of ${id}`, anchor: { kind: 'sheet' }, ...(replies ? { replies } : {}) })
+  const put = (c: Thread): Patch => ({ op: 'setComment', sheet: 's1', id: c.id, comment: c })
+  const reply = (id: string, at = '5') => ({ id, author: 'y', at, text: `text of ${id}` })
+  const view = (id: string): Patch => ({ op: 'setView', id, view: { id, name: id, tiles: [] } as never })
+  const same = (...rs: Replica[]) => rs.every((r) => r.fingerprint() === rs[0].fingerprint() && r.stateFingerprint() === rs[0].stateFingerprint())
+  const two = () => [new Replica('A', 1000), new Replica('B', 2000)]
+  const show = (r: Replica) => commentsOf(r.doc.sheets[0]).map((c) => `${c.id}(${(c.replies ?? []).map((x) => x.id)})`).join()
+  const late = (from: Replica) => { const L = new Replica('L', 9000); L.state.mergeSnapshot(L.doc, clone(from.doc), clone(from.state.toJSON())); return L }
+
+  console.log('comments, dashboards, names and sheet order reach the others and whoever joins later…')
+  {
+    const [A, B] = two() // s1, s2
+    const patches: Patch[] = [put(thread('c1')), view('v1'), view('v2'), { op: 'reorderSheets', order: ['s2', 's1'] }, { op: 'setDocProps', props: { names: { Rate: 's1!A1' }, story: [{ id: 'p' }] } } as never]
+    for (const p of patches) {
+      const ops = A.commit([p])
+      ok(ops.length > 0 && !A.state.unsynced, `${p.op} mints an op`)
+      B.receive(ops)
+    }
+    for (const [r, who] of [[B, 'live'], [late(A), 'joining later']] as const) {
+      const d = r.doc as unknown as { views?: Array<{ id: string }>; names?: Record<string, string>; story?: unknown[] }
+      ok((r.doc.sheets.find((s) => s.id === 's1') as unknown as { comments?: unknown[] }).comments?.length === 1, `${who}: the comment`)
+      ok((d.views ?? []).map((v) => v.id).join() === 'v1,v2', `${who}: the dashboards`)
+      ok(r.doc.sheets.map((s) => s.id).join() === 's2,s1', `${who}: the sheet order`)
+      ok(d.names?.Rate === 's1!A1' && d.story?.length === 1, `${who}: names and story`)
+    }
+    ok(same(A, B), 'and they are one workbook')
+  }
+  console.log('two people commenting at once keep both, and an undo takes back only its own…')
+  {
+    const [A, B] = two()
+    const a = A.commit([put(thread('ca', '2'))]), b = B.commit([put(thread('cb', '1'))])
+    A.receive(b); B.receive(a)
+    ok(show(A) === 'cb(),ca()' && same(A, B), `both comments, oldest first (${show(A)})`)
+    const ra = A.commit([put({ ...commentsOf(A.doc.sheets[0])[0], replies: [reply('ra')] })])
+    const rb = B.commit([put({ ...commentsOf(B.doc.sheets[0])[0], replies: [reply('rb')] })])
+    A.receive(rb); B.receive(ra)
+    ok(show(A) === 'cb(ra,rb),ca()' && same(A, B), `both replies (${show(A)})`)
+    // forks: the same by snapshot
+    const [F, G] = two()
+    F.commit([put(thread('f'))]); G.commit([put(thread('g'))])
+    F.state.mergeSnapshot(F.doc, clone(G.doc), clone(G.state.toJSON()))
+    ok(show(F) === 'f(),g()', `and two copies apart (${show(F)})`)
+    B.undo(); B.receive(A.undo())
+  }
+  console.log('a reply to a comment somebody deletes comes back with it…')
+  {
+    const [A, B] = two()
+    B.receive(A.commit([put(thread('c'))]))
+    const del = A.commit([{ op: 'setComment', sheet: 's1', id: 'c' }])
+    const rep = B.commit([put(thread('c', '1', [reply('r')]))])
+    A.receive(rep); B.receive(del)
+    ok(show(A) === '' && same(A, B), `the delete stands (${show(A)} / ${show(B)})`)
+    ok(!JSON.stringify([B.doc, B.state.toFile()]).includes('text of r'), 'and the reply is not in a saved file')
+    const back = A.undo(); B.receive(back)
+    ok(show(A) === 'c(r)' && same(A, B), `undo brings back both (${show(A)} / ${show(B)})`)
+  }
+  console.log('forks with comments, dashboards, names and sheet order merge both ways, from the live state and from the file…')
+  for (let seed = 1; seed <= 300; seed++) {
+    const rnd = mulberry32(seed * 31)
+    const [A, B] = two()
+    const step = (r: Replica) => (rnd() < 0.15 ? r.undo() : r.commit(randomMutation(r, rnd, 11 + Math.floor(rnd() * 6))))
+    for (let i = 0; i < 8; i++) { B.receive(step(A)); A.receive(step(B)) }
+    for (let i = 0; i < 10; i++) { step(A); step(B) }
+    if (seed % 2) for (const r of [A, B]) { r.state = DashSync.fromJSON(`${r.actor}2`, r.state.toFile()); r.state.adopt(r.doc) }
+    const [d, s] = [clone(A.doc), clone(A.state.toJSON())]
+    A.state.mergeSnapshot(A.doc, clone(B.doc), clone(B.state.toJSON()))
+    B.state.mergeSnapshot(B.doc, d, s)
+    ok(A.fingerprint() === B.fingerprint(), `fork seed ${seed}`)
+  }
+  console.log('an older dash writes the whole list, and hears the whole list…')
+  {
+    const [A, B] = two()
+    B.receive(A.commit([put(thread('c1'))]))
+    const op = B.commit([put(thread('c2', '2'))]).find((o) => o.op === 'set') as unknown as { v: Thread[]; ids?: string[] }
+    ok(op.v.map((c) => c.id).join() === 'c1,c2' && op.ids?.join() === 'c2', 'a write carries the list, and what it claims')
+    delete op.ids
+    A.receive([op as never])
+    ok(show(A) === 'c1(),c2()', `a write without the claim still lands (${show(A)})`)
+  }
+  console.log('which chart panel is open stays in its own window…')
+  {
+    const [A] = two()
+    ok(A.commit([{ op: 'setDocProps', props: { chart: { kind: 'bar' } } } as never]).length === 0 && !A.state.unsynced && !A.state.untracked, 'nothing is sent')
+  }
+}
+{
+  console.log('a saved file does not hold what was deleted…')
+  const A = new Replica('A', 1000)
+  const B = new Replica('B', 2000)
+  const col = dataCols(tables(A.doc)[0])[1]
+  B.receive(A.commit([{ op: 'addColumn', sheet: 's1', at: 0, column: { id: 'gone', name: 'g', type: 'number' }, data: { enc: 'raw', v: ridsOf(tables(A.doc)[0]).map(() => 0) } } as Patch]))
+  const [r1, r2] = ridsOf(tables(A.doc)[0])
+  B.receive(A.commit([{ op: 'setCells', sheet: 's1', col, rids: [r1], v: [83917465] }]))
+  B.receive(A.commit([{ op: 'setCells', sheet: 's1', col: 'gone', rids: [r2], v: ['secret-word'] }]))
+  B.receive(A.commit([{ op: 'setOverrides', sheet: 's1', keys: [`${col}:${r1}`], v: [{ note: 'secret-note' }] }]))
+  const before = A.fingerprint()
+  B.receive(A.commit([{ op: 'removeColumn', sheet: 's1', col: 'gone' }]))
+  B.receive(A.commit([{ op: 'setOverrides', sheet: 's1', keys: [`${col}:${r1}`], v: [null], dropEmpty: true }]))
+  B.receive(A.commit([{ op: 'deleteRows', sheet: 's1', rids: [r1] }]))
+  const holds = (x: unknown) => ['83917465', 'secret-word', 'secret-note'].filter((w) => JSON.stringify(x).includes(w)).join()
+  ok(holds(A.state.toJSON()) !== '', 'the live copy keeps it, for an undo')
+  ok(holds([A.doc, A.state.toFile()]) === '', `the file of the one who deleted it has none (${holds([A.doc, A.state.toFile()])})`)
+  ok(holds([B.doc, B.state.toFile()]) === '', `nor has the other's (${holds([B.doc, B.state.toFile()])})`)
+  // a third copy opened from that file, which never knew the values
+  const C = new Replica('C', 3000)
+  C.doc = clone(B.doc); C.state = DashSync.fromJSON('C', B.state.toFile()); C.state.adopt(C.doc)
+  const back = [...A.undo(), ...A.undo(), ...A.undo()]
+  B.receive(back)
+  ok(A.fingerprint() === before && B.fingerprint() === before, 'undo still brings everything back, for both')
+  C.receive(back)
+  C.state.mergeSnapshot(C.doc, clone(A.doc), clone(A.state.toJSON()))
+  ok(C.fingerprint() === before, 'and for a copy opened from the file')
 }
 {
   console.log('unsupported patches raise the snapshot flag rather than vanishing…')

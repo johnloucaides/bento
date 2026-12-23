@@ -828,6 +828,7 @@ async function offerRecovery(doc: SpacesDoc, store: Store, editor: Editor): Prom
       // is reconciled (trail unioned by day) rather than kept from the file.
       if (!recoverInto(store, snap)) { editor.status(t('That version could not be read')); return }
       editor.repaint()
+      editor.restored()
     },
     discard: () => { void clearRecovery(doc.docId) },
     // a clock-skewed "older" must never cost work: the entry stays

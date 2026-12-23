@@ -74,8 +74,9 @@ import { dryRun, applyCompress, type DryRun } from './compressdeck'
 import { createDialog } from '../../../kernel/src/ui/dialog.ts'
 import '../../../kernel/src/ui/dialog.css'
 import '../../../kernel/src/ui/server.css'
-import { mayShareFrom, openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../../kernel/src/ui/server.ts'
+import { mayShareFrom, openServerDialog, sayMoveNotSaved, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../../kernel/src/ui/server.ts'
 import { serverOf } from '../../../kernel/src/sync/server.ts'
+import { SyncState } from '../sync/crdt.ts'
 import { PresenceToasts } from './presencetoasts'
 import { BOOL_OPS, boolBlocked, boolOperands, boolUi, combine, flatten, release } from './booleans'
 import { align, distribute, flip } from './inspector/arrange'
@@ -1682,6 +1683,7 @@ export class Editor {
     // none), and live only if this one is
     const was = this.store.doc.collab
     clone.collab = { ...await mintCollab(was?.room ? serverOf(was.room) : undefined), on: sharingOn(this.store) }
+    clone.collab.sync = new SyncState('').toJSON() // no copy of it is older than its history
     if (was?.key) (await rekeyBlobs(clone, was.key, clone.collab.key))()
     this.store.replaceDoc(clone)
     this.toast(t('This is now a new deck — save it under a new name'))
@@ -1992,6 +1994,8 @@ export class Editor {
     return {
       docId: () => store.doc.docId,
       server: () => serverOf(store.doc.collab?.room),
+      room: () => store.doc.collab?.room,
+      untracked: () => !!session?.state.untracked,
       owner: () => !!store.doc.collab?.ownerPriv,
       known: () => !!session?.shareEligible(),
       audience: () => !!store.doc.collab?.audience,
@@ -3784,6 +3788,7 @@ export class Editor {
       this.canvas.render()
       bar.remove()
       this.toast(t('Restored your unsaved changes'))
+      void sayMoveNotSaved(this.serverHost())
     })
     if (older) {
       const keep = document.createElement('button')

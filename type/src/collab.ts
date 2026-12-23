@@ -33,8 +33,9 @@
 import './collab.css';
 import '../../kernel/src/ui/dialog.css';
 import '../../kernel/src/ui/server.css';
-import { mayShareFrom, openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts';
+import { mayShareFrom, openServerDialog, sayMoveNotSaved, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts';
 import { serverOf } from '../../kernel/src/sync/server.ts';
+import { afterRestore } from './autosave.ts';
 import { inviteCopy, readerCopy } from './share.ts';
 import { serializeAuto, writeUpdatedFileAs } from '../../kernel/src/save.ts';
 import { lsGet, lsSet } from '../../kernel/src/storage.ts';
@@ -95,6 +96,9 @@ function blockLabel(doc: TypeDoc, blockId: string): string {
 
 // ───────────────────────────────────────────────────────────────── the wire
 
+/** Put the edit history into the document that is about to be written. */
+export const stamping = { now: (): void => {} };
+
 export function initCollab(store: Store, editor: Editor): void {
   const paper = document.getElementById('paper');
 
@@ -125,15 +129,12 @@ export function initCollab(store: Store, editor: Editor): void {
 
   // Sharing sends the CRDT state along with every saved copy (doc.collab.sync)
   // so an offline-edited copy can rejoin as a true fork later (PLATFORM §5).
-  // Debounced rather than hooked to the Save button: this module owns no part
-  // of main.ts's save() beyond the one initialisation call it was given, and
-  // a stamp that is at most a beat stale is exactly as good as one taken at
-  // the instant of the click — the state itself is already flushed/diffed.
+  // Taken by main.ts's save() itself, and kept a beat behind the edits for
+  // whatever else writes the document out.
+  stamping.now = () => session.stampInto(store.doc);
   let stampT: number | undefined;
   store.on(() => {
-    // …and while no server is chosen: a copy sent now may meet this one later;
-    // and once the file has a state, stampInto keeps it up to date
-    if (!sharingOn(hostStore(store)) && server() && !store.doc.collab?.sync) return;
+    // …and while sharing is off: a copy sent now may meet this one later
     clearTimeout(stampT);
     stampT = setTimeout(() => session.stampInto(store.doc), 500) as unknown as number;
   });
@@ -265,6 +266,8 @@ export function initCollab(store: Store, editor: Editor): void {
   const serverHost: ServerUiHost = {
     docId: () => store.doc.docId,
     server: () => server(),
+    room: () => store.doc.collab?.room,
+    untracked: () => session.state.untracked,
     owner: () => !!store.doc.collab?.ownerPriv,
     known: () => session.shareEligible(),
     move: (to) => setServer(session, hostStore(store), to),
@@ -273,6 +276,8 @@ export function initCollab(store: Store, editor: Editor): void {
     toast,
     buttons: ['t-btn', 't-btn t-primary'],
   };
+
+  afterRestore.say = () => void sayMoveNotSaved(serverHost);
 
   /**
    * The one step before an invite of a document that has version history: say

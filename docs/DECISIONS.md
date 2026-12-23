@@ -18715,6 +18715,17 @@ and its mutant rig.
   remembers that there are some (`untracked`) and the dialog says to send new copies. The same mark is set when content
   is replaced under the same id (a restored version, edited JSON), which mints no operations. A reopened workbook
   introduces itself with a snapshot; one over the relay's frame limit is not sent, and dash says so.
+- **Every app stamps every save, whatever the sharing state.** The kernel made an exception for a document with a
+  server, sharing off and no history. An edit saved in that state could never merge, and the others' older text won.
+  `untracked` is in the kernel state too now, and all four dialogs say it. A view-only copy gets no history.
+- **A saved file holds no deleted values.** The state keeps what stood in deleted rows and columns so that a later undo
+  agrees everywhere; `DashSync.toFile()` leaves that out of files, with its registers (docs/dash-collab.md §6.12). Live
+  copies still exchange it, end-to-end encrypted.
+- **dash: comments and dashboards merge by id,** inside the `set` op older versions already understand
+  (docs/dash-collab.md §6.11). Document properties and the open chart panel are not sent.
+- **An unsaved move is reported after Restore, not redone.** Recovery snapshots carry no credentials and no address, on
+  purpose. The browser notes only that the room was moved, as two digests that nobody without the room id can read, so
+  the message cannot name the new address and the person enters it again.
 - **A second window is warned about, not told.** Two windows of one file share a browser channel, but on file:// any
   other local file can post to it, so no address is taken from it. The dialog asks to close the other window.
 - **A file without credentials.** Every copy makes its own room on opening, so the same address does not bring them

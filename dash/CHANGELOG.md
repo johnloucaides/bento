@@ -26,8 +26,19 @@ status is the authority. The first published version will say so here.
   keep the edit history in the file. If two people changed their copies, saved,
   closed them and then went live together, each saw "Live" and neither got the
   other's cells; the same after Stop sharing. Every save now keeps the history.
+  Values in rows, columns and sheets you deleted are left out of it.
   A workbook saved by an earlier version has none for its older changes, so the
   server dialog asks you to send everyone a new copy.
+- **Comments, dashboards, names, the story and the order of sheets reach
+  everyone,** also someone who opens their copy later. Before, a reordered tab, a
+  new name or a dashboard reached nobody or only the people connected. Two people
+  who comment or reply at the same moment now both keep what they wrote, and
+  undoing a comment no longer removes comments others added after it. Not sent:
+  Document properties in About, and which chart panel is open.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the workbook was saved, Restore brings your changes back, but the
+  file still names the old server. dash now says so and lets you enter the new
+  address again. It does not switch on its own.
 - **dash says when a workbook is too large to send live in one piece.** It was
   refused without a message.
 - **The server dialog says when the same address is not enough.** That is so for

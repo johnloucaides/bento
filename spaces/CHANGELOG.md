@@ -29,7 +29,13 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   says that it follows the live session.
 - **Changes made after Stop sharing are kept.** If you stopped sharing, changed
   the space, saved it and later went live again, the others' older text could
-  replace yours without a message.
+  replace yours without a message. Every save now keeps the edit history that
+  merging needs. A space saved without it by an earlier version cannot get it
+  back, so the server dialog asks you to send everyone a new copy.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the space was saved, Restore brings your changes back, but the
+  file still names the old server. spaces now says so and lets you enter the new
+  address again. It does not switch on its own.
 - **Pictures come back after a live session has expired.** A copy that holds a
   picture the server no longer has now sends it again when it is opened.
 

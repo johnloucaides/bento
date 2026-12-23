@@ -181,6 +181,9 @@ export function recoveryBanner(snap: Snapshot, doc: TypeDoc): { older: boolean; 
   return { older, defaultAction: older ? 'keep' : 'restore' };
 }
 
+/** After the banner's Restore; collab.ts says when a move was lost. */
+export const afterRestore = { say: (): void => {} };
+
 function showRecoveryBanner(ctx: FeatureContext, snap: Snapshot): void {
   ensureStyle();
   document.querySelector('.t-recover')?.remove();
@@ -213,6 +216,7 @@ function showRecoveryBanner(ctx: FeatureContext, snap: Snapshot): void {
     ctx.refresh();
     bar.remove();
     ctx.toast(t('Restored your unsaved changes'));
+    afterRestore.say();
   });
   const dismiss = document.createElement('button');
   dismiss.className = plan.older ? 't-btn t-primary' : 't-btn';

@@ -17,6 +17,9 @@
  * Each app: a file that arrived without credentials says that copies of it do
  * not meet; the dialog warns about a second window; a view-only copy without a
  * server does not claim to follow a session.
+ * The same for a file whose server was set and sharing stopped before its first
+ * save; and changes restored after a crash say that the move to another server
+ * was not in the file.
  * slides: a duplicate of a deck that is not live is not live.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -35,10 +38,10 @@ const until = async (fn, ms = 6000) => { const end = Date.now() + ms; while (Dat
 
 const SERVER = 'ws://192.168.1.20:8787'
 const APPS = {
-  slides: { shell: 'slides/dist-single/Bento_Slides.bento.html', share: '.ed-btn-share', panel: '.ed-share-pop' },
-  dash: { shell: 'dash/dist-single/Bento_Dash.bento.html', share: '.dx-share', panel: '.dx-share-pop' },
-  spaces: { shell: 'spaces/dist-single/Bento_Spaces.bento.html', share: '.sp-live', panel: '.sp-people' },
-  type: { shell: 'type/dist-single/Bento_Type.bento.html', share: '.tc-share-btn', panel: '.tc-pop' },
+  slides: { title: '.ed-title', shell: 'slides/dist-single/Bento_Slides.bento.html', share: '.ed-btn-share', panel: '.ed-share-pop' },
+  dash: { title: '.dx-title', shell: 'dash/dist-single/Bento_Dash.bento.html', share: '.dx-share', panel: '.dx-share-pop' },
+  spaces: { title: '.sp-doctitle', shell: 'spaces/dist-single/Bento_Spaces.bento.html', share: '.sp-live', panel: '.sp-people' },
+  type: { title: '#doctitle', shell: 'type/dist-single/Bento_Type.bento.html', share: '.tc-share-btn', panel: '.tc-pop' },
 }
 const relay = relayWorld({ origin: SERVER })
 const dir = mkdtempSync(join(tmpdir(), 'bento-sync-copies-'))
@@ -68,6 +71,9 @@ async function open(file, tag, { disk = false } = {}) {
   await ctx.route(/^https?:/, (r) => r.abort())
   await relay.attach(ctx, tag)
   await relay.attachBlobs(ctx, tag)
+  return start(ctx, file)
+}
+async function start(ctx, file) {
   const p = await ctx.newPage()
   p.on('dialog', (d) => void d.accept())
   await p.goto(pathToFileURL(file).href)
@@ -117,6 +123,58 @@ try {
     ok(/everyone enters the same address/.test(said) && /open in another window, close that window first/.test(said), 'a saved one is, and about a second window that would put the old server back')
     await close(saved)
 
+    {
+      let p = await open(first, name)
+      await setServer(p, app)
+      await (await panel(p, app)).getByText('Stop sharing', { exact: true }).click()
+      await until(() => p.evaluate(() => window.bento.doc.collab.on === false))
+      await p.keyboard.press('Escape')
+      const stopped = docOf(await save(p))
+      await close(p)
+      ok(stopped.collab.on === false && !!stopped.collab.sync, 'saved with sharing stopped, a file keeps the history that merging needs')
+      delete stopped.collab.sync // as saved by an earlier version
+      p = await open(fileWith(app, stopped), name)
+      const why = await (await dialog(p, app)).innerText()
+      ok(/without the record that merging needs.*Send everyone a new copy/s.test(why) && !/everyone enters the same address/.test(why), 'one saved without it says to send new copies')
+      await p.keyboard.press('Escape')
+      const resaved = docOf(await save(p))
+      ok(!!resaved.collab.sync?.untracked, 'the next save keeps a history, and remembers that')
+      await close(p)
+    }
+    {
+      const p = await open(first, name)
+      await setServer(p, app)
+      await p.keyboard.press('Escape')
+      await p.locator(app.title).first().fill('After the move')
+      await p.evaluate(() => document.activeElement.blur())
+      await sleep(4500) // the crash-recovery copy
+      const ctx = p.context()
+      await p.close()
+      const again = await start(ctx, first)
+      const n = relay.log.sockets.length
+      await again.getByRole('button', { name: 'Restore', exact: true }).first().click({ timeout: 8000 })
+      const card = again.locator('.bkd-card')
+      await card.waitFor({ timeout: 4000 }).catch(() => {})
+      const note = await card.count() ? await card.innerText() : ''
+      ok(/was changed on this computer, but the change was not saved/.test(note) && /still has no server/.test(note), `restoring what was written after an unsaved move says so (${note.replace(/\s+/g, ' ').slice(0, 90)})`)
+      ok(await again.evaluate(() => window.bento.doc.title) === 'After the move' && await again.evaluate(() => window.bento.doc.collab.room[0]) === '/' && relay.log.sockets.length === n, 'the changes are back, the address is not, and nothing is called')
+      const kept = await again.evaluate(async () => {
+        const all = { ...localStorage }
+        for (const { name } of await indexedDB.databases()) {
+          const db = await new Promise((ok) => { const r = indexedDB.open(name); r.onsuccess = () => ok(r.result) })
+          for (const s of db.objectStoreNames) all[`${name}/${s}`] = await new Promise((ok) => { const r = db.transaction(s).objectStore(s).getAll(); r.onsuccess = () => ok(r.result) })
+          db.close()
+        }
+        return JSON.stringify(all)
+      })
+      ok(kept.includes('bento-moved-') && !kept.includes('192.168.1.20'), 'the browser kept no address')
+      if (note) {
+        await card.getByRole('button', { name: 'Set server…' }).click()
+        ok(await until(async () => await again.locator('.bkd-card input').inputValue() === ''), 'and the server can be set from there')
+      }
+      await close(again)
+    }
+
     const { collab, ...bare } = doc
     const keyless = await open(fileWith(app, bare), name)
     const told = await (await dialog(keyless, app)).innerText()
@@ -139,10 +197,14 @@ try {
       const copy = p.waitForEvent('download', { timeout: 8000 }).catch(() => null)
       await p.evaluate(() => document.querySelector('.ed-split-caret').click())
       await p.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Duplicate as new deck'))?.click())
-      await copy
+      const made = await copy
       ok(await until(() => p.evaluate((id) => window.bento.doc.docId !== id, d.docId)), 'a deck with sharing stopped is duplicated')
       await sleep(700)
       ok(await p.evaluate(() => window.bento.doc.collab.on) === false && relay.log.sockets.length === n, `and the duplicate is not live (${relay.log.sockets.length - n} sockets)`)
+      const f = join(dir, 'duplicate.bento.html')
+      await made?.saveAs(f)
+      const { sync } = made ? docOf(f).collab : {}
+      ok(!!sync && !sync.untracked, 'its file holds the history that merging needs')
       await close(p)
     }
 

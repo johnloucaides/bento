@@ -3544,6 +3544,8 @@ export class Editor {
   }
 
   private collab: import('./collabui.ts').CollabUi | null = null
+  /** the recovery banner's Restore was used */
+  restored(): void { this.collab?.restored() }
   /** the live session, once main.ts has handed it over (connectSync) */
   private session: import('./sync/session.ts').SyncSession | null = null
   private liveSlot!: HTMLElement

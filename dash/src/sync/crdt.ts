@@ -224,7 +224,7 @@ function hasUnsafeKeys(v: unknown): boolean {
 export function isUnsafeOp(op: Op): boolean {
   const o = op as unknown as Record<string, unknown>
   for (const f of ['a', 'n', 'k', 'sh', 'col']) if (isUnsafeKey(o[f])) return true
-  if (Array.isArray(o.keys) && o.keys.some(isUnsafeKey)) return true
+  for (const f of ['keys', 'ids']) if (Array.isArray(o[f]) && (o[f] as unknown[]).some(isUnsafeKey)) return true
   // payload objects: their keys are written onto nodes and maps
   for (const f of ['v', 'node', 'vals']) if (hasUnsafeKeys(o[f])) return true
   return false
@@ -291,6 +291,59 @@ const cvZKey = (axis: 'w' | 'h', k: string): string => `${axis}${NS}${k}`
 const isCvKey = (k: string): boolean =>
   k[1] === NS && (k[0] === 'g' || k[0] === 'p' || k[0] === 'w' || k[0] === 'h')
 const cvAddr = (k: string): string => k.slice(2)
+
+/* --- comments and dashboards: lists of things with an id -------------------
+ *
+ * `Sheet.comments` (on the sheet node) and `doc.views` (on the document node)
+ * are arrays in the file. One register for the whole array would keep one of two
+ * comments written at the same moment, so there is one per PART: `k␟<id>` is a
+ * comment without its replies, or a dashboard, and `k␟<id>␟<reply>` one reply.
+ *
+ * ON THE WIRE it is a `set` of the whole array, plus `ids`: the parts this write
+ * claims. A dash older than this reads the `set` it has always read; one that
+ * knows `ids` takes those parts and leaves the rest. The register under the
+ * array's own name is only there for the older one. A write without `ids` comes
+ * from it, and claims whatever it holds.
+ *
+ * The ORDER is a function of the content: comments and replies by time and id,
+ * dashboards by an order key (`v␟<id>`), as sheets have. */
+type ListKey = 'comments' | 'views'
+type Bag = Record<string, unknown>
+const listKeyOf = (node: string): ListKey | undefined =>
+  node === DOC_NODE ? 'views' : node[0] === 's' ? 'comments' : undefined
+const partKey = (id: string): string => `k${NS}${id}`
+const isPartKey = (k: string): boolean => k[0] === 'k' && k[1] === NS
+const partId = (k: string): string => k.slice(2)
+/** the comment a reply's part belongs to, '' for anything else */
+const threadOf = (id: string): string => { const i = id.indexOf(NS); return i < 0 ? '' : id.slice(0, i) }
+const viewNode = (id: string): string => `v${NS}${id}`
+
+const items = (v: unknown): Array<Bag & { id: string }> => (Array.isArray(v) ? v : [])
+  .filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && x.id && !x.id.includes(NS))
+
+/** part id → what the list says it is */
+function listParts(list: unknown): Map<string, Bag> {
+  const out = new Map<string, Bag>()
+  for (const { replies, ...body } of items(list)) {
+    if (out.has(body.id)) continue
+    out.set(body.id, body)
+    for (const r of items(replies)) out.set(`${body.id}${NS}${r.id}`, r)
+  }
+  return out
+}
+
+/** a list by time, then id; the same array when it is in order already */
+function byTime(list: unknown[]): unknown[] {
+  const of = (x: unknown, k: string): string => String((x as Bag | null)?.[k] ?? '')
+  const cmp = (x: unknown, y: unknown): number => {
+    for (const k of ['at', 'id']) if (of(x, k) !== of(y, k)) return of(x, k) < of(y, k) ? -1 : 1
+    return 0
+  }
+  return list.some((x, i) => i > 0 && cmp(list[i - 1], x) > 0) ? [...list].sort(cmp) : list
+}
+
+/** Doc-level fields that are maps: one register per entry. */
+const DOC_MAPS: ReadonlySet<string> = new Set(['measures', 'assets', 'blobs', 'names'])
 
 /**
  * A cell's presentation fields.
@@ -526,7 +579,12 @@ export interface OpBase {
  *  delete the key — the one spelling of a delete, because `JSON.stringify`
  *  erases `{k: undefined}` and a delete that evaporates on the wire lands on
  *  one replica only (rowcol.ts met this hazard twice and says so). */
-export interface SetOp extends OpBase { op: 'set'; n?: string; k: string; v?: unknown }
+export interface SetOp extends OpBase {
+  op: 'set'; n?: string; k: string; v?: unknown
+  /** `k` is a list (comments, views): the parts of `v` this write claims. A claimed
+   *  part that is not in `v` was removed. */
+  ids?: string[]
+}
 
 /** cell VALUES for one column: per-(row, column) LWW. Many rids per op because
  *  a paste or a fill-down is one gesture and must be one undo step, one op. */
@@ -777,6 +835,38 @@ export class DashSync {
     }
   }
 
+  /**
+   * The state as a saved file carries it: without what was deleted.
+   *
+   * `stash` holds the values of rows, columns, sheets and replies that are gone,
+   * so that the live copies agree if somebody's undo brings them back. In a file
+   * they are words and numbers the person deleted, readable by whoever gets it.
+   * So they stay in memory and between live copies.
+   *
+   * The register that dated such a value goes with it. Without the value it would
+   * tell another copy "I know a newer one" and blank the cell there; without
+   * both, this copy has not heard of that write, and a copy that has it can still
+   * pass it on. An entry waiting for something that has not arrived was not
+   * deleted, and stays.
+   */
+  toFile(): SyncStateJSON {
+    const j = clone(this.toJSON())
+    for (const [node, st] of Object.entries(j.stash)) {
+      const sh = node === DOC_NODE ? '' : nodeSheet(node)
+      const gone = this.dead(node) || (!!sh && this.dead(shNode(sh)))
+      for (const [k, ent] of Object.entries(st)) {
+        if (!gone && !(node[0] === 'r' ? this.dead(colNode(sh, keyCol(k)))
+          : isPartKey(k) && this.reg(node, partKey(threadOf(partId(k)))))) continue
+        delete st[k]
+        const r = j.regs[node]?.[k]
+        if (r && cmpReg(r, ent.r) === 0) delete j.regs[node][k]
+      }
+      if (!Object.keys(st).length) delete j.stash[node]
+      if (j.regs[node] && !Object.keys(j.regs[node]).length) delete j.regs[node]
+    }
+    return j
+  }
+
   static fromJSON(actor: string, j: SyncStateJSON): DashSync {
     const s = new DashSync(actor)
     if (!j || j.v !== SYNC_V) return s // unreadable state: rejoin as a fresh adopt
@@ -817,6 +907,8 @@ export class DashSync {
       this.base[s.id] ??= clone(s.rids)
       this.seedColumnPos(s)
     })
+    const views = items(doc.views)
+    views.forEach((v, i) => { this.pos[viewNode(v.id)] ??= { p: DOC_NODE, o: spreadKey(i, views.length), r: [0, ''] } })
     this.snapRids(doc)
   }
 
@@ -855,7 +947,19 @@ export class DashSync {
    */
   private snapRids(doc: DashDoc): void {
     const seen = new Set<string>()
+    if (doc.views && !doc.views.length) delete doc.views
+    if (doc.names && !Object.keys(doc.names).length) delete doc.names
     for (const s of doc.sheets) {
+      if (Array.isArray(s.comments)) {
+        if (!s.comments.length) delete s.comments
+        else if (this.reg(shNode(s.id), 'comments')) {
+          s.comments = byTime(s.comments.map((c) => {
+            const was = (c as Bag | null)?.replies
+            const now = Array.isArray(was) ? byTime(was) : was
+            return now === was ? c : { ...c, replies: now }
+          })) as typeof s.comments
+        }
+      }
       if (s.kind !== 'table') continue
       seen.add(s.id)
       if (s.cells && !Object.keys(s.cells).length) delete s.cells
@@ -1160,11 +1264,15 @@ export class DashSync {
       }
       case 'setSheetProps': {
         const n = shNode(p.sheet)
+        const was = doc.sheets.find((s) => s.id === p.sheet)?.comments
+        if ('comments' in p.props || p.drop?.includes('comments')) this.mintList(n, 'comments', was, p.props.comments, push)
         for (const [k, v] of Object.entries(p.props)) {
+          if (k === 'comments') continue
           const o = push<SetOp>({ ...this.stamp(), op: 'set', n, k, v: clone(v) })
           this.setReg(n, k, [o.l, o.a])
         }
         for (const k of p.drop ?? []) {
+          if (k === 'comments') continue
           const o = push<SetOp>({ ...this.stamp(), op: 'set', n, k })
           this.setReg(n, k, [o.l, o.a])
         }
@@ -1204,20 +1312,161 @@ export class DashSync {
         const next = p.sheet as unknown as Record<string, unknown>
         const moved = [...new Set([...Object.keys(was ?? {}), ...Object.keys(next)])]
           .filter((k) => JSON.stringify(was?.[k]) !== JSON.stringify(next[k]))
-        if (!was || moved.some((k) => (SHEET_STRUCTURAL as readonly string[]).includes(k))) { this.unsynced = true; break }
+        if (!was || moved.some((k) => (SHEET_STRUCTURAL as readonly string[]).includes(k))) { this.unsynced = this.untracked = true; break }
         for (const k of moved) {
+          if (k === 'comments') { this.mintList(shNode(p.id), k, was.comments, next.comments, push); continue }
           const o = push<SetOp>({ ...this.stamp(), op: 'set', n: shNode(p.id), k, ...(next[k] === undefined ? {} : { v: clone(next[k]) }) })
           this.setReg(shNode(p.id), k, [o.l, o.a])
+        }
+        break
+      }
+      case 'reorderSheets': {
+        const nodes = p.order.map(shNode)
+        // a sheet too large for an op got no key (setSheet, above)
+        for (const n of nodes) this.pos[n] ??= { p: DOC_NODE, o: '', r: [0, ''] }
+        this.diffOrder(nodes, DOC_NODE, push)
+        break
+      }
+      case 'setComment': {
+        const was = doc.sheets.find((s) => s.id === p.sheet)?.comments
+        this.mintList(shNode(p.sheet), 'comments', was, withItem(was, p.id, p.comment, p.at), push)
+        break
+      }
+      case 'setView':
+        this.mintList(DOC_NODE, 'views', doc.views, withItem(doc.views, p.id, p.view, p.at), push)
+        break
+      case 'setDocProps': {
+        const bag = doc as unknown as Bag
+        for (const k of [...Object.keys(p.props), ...(p.drop ?? [])]) {
+          // Which chart panel this window has open. Every window writes its own
+          // back on each repaint, so two live copies would answer each other for
+          // ever. It is in the file, and stays there.
+          if (k === 'chart') continue
+          if (k === 'views') { this.mintList(DOC_NODE, k, doc.views, p.props.views, push); continue }
+          const set = (key: string, v: unknown): void => {
+            const o = push<SetOp>({ ...this.stamp(), op: 'set', k: key, ...(v === undefined ? {} : { v: clone(v) }) })
+            this.setReg(DOC_NODE, key, [o.l, o.a])
+          }
+          if (!DOC_MAPS.has(k)) { set(k, p.props[k]); continue }
+          const was = (bag[k] ?? {}) as Bag, next = (p.props[k] ?? {}) as Bag
+          for (const e of new Set([...Object.keys(was), ...Object.keys(next)])) {
+            if (JSON.stringify(was[e]) !== JSON.stringify(next[e])) set(`${k}.${e}`, next[e])
+          }
         }
         break
       }
       default:
         // applySteps / refreshBinding (the store refuses both today), or a
         // patch op a future build minted. Never silently dropped: the session
-        // ships a whole-state snapshot, which is slower and always correct.
-        this.unsynced = true
+        // ships a whole-state snapshot. That carries only what has a register,
+        // so this edit may reach nobody, and the server dialog says so.
+        this.unsynced = this.untracked = true
         break
     }
+  }
+
+  /** One write to a list: a register for each part it changed. */
+  private mintList(n: string, k: ListKey, was: unknown, next: unknown, push: <T extends Op>(o: T) => T): void {
+    const a = listParts(was), b = listParts(next)
+    const ids = [...new Set([...a.keys(), ...b.keys()])].filter((id) => JSON.stringify(a.get(id)) !== JSON.stringify(b.get(id)))
+    if (ids.length) {
+      const o = push<SetOp>({
+        ...this.stamp(), op: 'set', ...(n === DOC_NODE ? {} : { n }), k,
+        ...(Array.isArray(next) && next.length ? { v: clone(next) } : {}), ids,
+      })
+      for (const key of [k, ...ids.map(partKey)]) this.setReg(n, key, [o.l, o.a])
+    }
+    if (k !== 'views') return
+    const nodes = items(next).map((v) => viewNode(v.id))
+    // back after a delete, it may stand somewhere else: only new ones get a key here
+    nodes.forEach((v, i) => {
+      if (this.pos[v]) return
+      const o = push<OrdOp>({ ...this.stamp(), op: 'ord', n: v, ord: this.keyAround(DOC_NODE, nodes, i) })
+      this.pos[v] = { p: DOC_NODE, o: o.ord, r: [o.l, o.a] }
+    })
+    this.diffOrder(nodes, DOC_NODE, push)
+  }
+
+  /** Write one part (undefined = removed) into the list of `bag`. New objects
+   *  throughout: the undo history holds the old ones. */
+  private putPart(bag: Bag, node: string, k: ListKey, id: string, v: unknown): void {
+    const list = Array.isArray(bag[k]) ? [...bag[k] as unknown[]] : []
+    const thread = threadOf(id)
+    const at = list.findIndex((x) => (x as Bag | null)?.id === (thread || id))
+    const old = list[at] as Bag | undefined
+    if (thread) {
+      const key = partKey(id)
+      const r = this.reg(node, key)
+      if (!old) {
+        // the comment is gone, or has not arrived: reconcileLists puts it back
+        if (v !== undefined && r) (this.stash[node] ??= {})[key] = { v: clone(v), r: clone(r) }
+        else if (this.stash[node]) delete this.stash[node][key]
+        return
+      }
+      const replies = (Array.isArray(old.replies) ? old.replies : []).filter((x) => (x as Bag | null)?.id !== id.slice(thread.length + 1))
+      if (v !== undefined) replies.push(clone(v))
+      const { replies: _was, ...body } = old
+      list[at] = replies.length ? { ...body, replies: byTime(replies) } : body
+    } else if (v !== undefined) {
+      const next = { ...clone(v) as Bag, ...(old?.replies ? { replies: old.replies } : {}) }
+      if (old) list[at] = next
+      else list.push(next)
+    } else if (old) {
+      // whoever removed it had not seen a reply that is still here
+      for (const r of items(old.replies)) {
+        const key = partKey(`${id}${NS}${r.id}`), reg = this.reg(node, key)
+        if (reg) (this.stash[node] ??= {})[key] = { v: clone(r), r: clone(reg) }
+      }
+      list.splice(at, 1)
+    }
+    if (list.length) bag[k] = list
+    else delete bag[k]
+  }
+
+  /** Replies whose comment is there again. */
+  private reconcileLists(doc: DashDoc): void {
+    for (const s of doc.sheets) {
+      const node = shNode(s.id), st = this.stash[node]
+      if (!st) continue
+      for (const [key, ent] of Object.entries(st)) {
+        const id = partId(key), thread = isPartKey(key) && threadOf(id)
+        if (!thread || !items(s.comments).some((c) => c.id === thread)) continue
+        delete st[key]
+        const r = this.reg(node, key)
+        if (r && cmpReg(r, ent.r) === 0) this.putPart(s as unknown as Bag, node, 'comments', id, ent.v)
+      }
+      if (!Object.keys(st).length) delete this.stash[node]
+    }
+  }
+
+  private applyList(doc: DashDoc, op: SetOp, node: string, k: ListKey, res: ApplyResult): void {
+    const sheet = node === DOC_NODE ? undefined : doc.sheets.find((s) => s.id === nodeSheet(node))
+    const dead = node !== DOC_NODE && this.dead(node)
+    if (node !== DOC_NODE && !sheet && !dead) { this.pend(node, op); return }
+    const r: Reg = [op.l, op.a]
+    if (regNewer(r, this.reg(node, k))) this.setReg(node, k, r)
+    const parts = listParts(op.v)
+    const ids = Array.isArray(op.ids) ? op.ids.filter((x) => typeof x === 'string') : [...parts.keys()]
+    const birth = this.births[node]
+    for (const id of ids) {
+      const key = partKey(id)
+      if (older(op.l, op.a, this.reg(node, key))) continue
+      this.setReg(node, key, r)
+      if (birth && !regNewer(r, birth)) continue
+      if (dead) { (this.stash[node] ??= {})[key] = { v: clone(parts.get(id)), r: clone(r) }; continue }
+      this.putPart((sheet ?? doc) as unknown as Bag, node, k, id, parts.get(id))
+      res.changed = true
+      if (k === 'views') res.structure = true
+    }
+  }
+
+  /** One part during a snapshot merge: the remote's register for it won. */
+  private mergePart(doc: DashDoc, rdoc: DashDoc, rstate: SyncStateJSON, node: string, k: ListKey, id: string, rr: Reg): void {
+    const key = partKey(id)
+    const v = listParts(remoteNode(rdoc, node)?.[k]).get(id) ?? rstate.stash?.[node]?.[key]?.v
+    if (node !== DOC_NODE && this.dead(node)) { (this.stash[node] ??= {})[key] = { v: clone(v), r: clone(rr) }; return }
+    const dst = localNode(doc, node)
+    if (dst) this.putPart(dst, node, k, id, v)
   }
 
   /** A whole new sheet. `ids` is the sheet list with it in its place, which
@@ -1283,6 +1532,14 @@ export class DashSync {
       const o = push<OrdOp>({ ...this.stamp(), op: 'ord', n: nodes[i], ord })
       this.pos[nodes[i]] = { p: parent, o: ord, r: [o.l, o.a] }
     }
+    // Two people who inserted at one place can hold the same key, and nothing
+    // fits between those two. Then every one gets a new key.
+    const at = (i: number): string => this.pos[nodes[i]].o + ' ' + nodes[i]
+    if (!nodes.some((_, i) => i > 0 && at(i - 1) > at(i))) return
+    nodes.forEach((n, i) => {
+      const o = push<OrdOp>({ ...this.stamp(), op: 'ord', n, ord: spreadKey(i, nodes.length) })
+      this.pos[n] = { p: parent, o: o.ord, r: [o.l, o.a] }
+    })
   }
 
   // --- applying remote ops -------------------------------------------------
@@ -1435,6 +1692,9 @@ export class DashSync {
     // state free of registers nothing may ever write; mergeSnapshot refuses
     // the same keys, so a stray register would be inert either way.
     if (node === DOC_NODE && isLocalOnlyDocKey(op.k)) return
+    const list = listKeyOf(node)
+    if (list && isPartKey(op.k)) return // claimed through `ids`, never written by name
+    if (list === op.k) { this.applyList(doc, op, node, list, res); return }
     if (older(op.l, op.a, this.reg(node, op.k))) return
     if (node === DOC_NODE) {
       this.setReg(node, op.k, [op.l, op.a])
@@ -2307,7 +2567,7 @@ export class DashSync {
   private applyOrd(_doc: DashDoc, op: OrdOp, res: ApplyResult): void {
     const cur = this.pos[op.n]
     if (cur && !newer(op.l, op.a, cur.r)) return
-    const parent = op.n[0] === 's' ? DOC_NODE : shNode(nodeSheet(op.n))
+    const parent = op.n[0] === 's' || op.n[0] === 'v' ? DOC_NODE : shNode(nodeSheet(op.n))
     this.pos[op.n] = { p: parent, o: op.ord, r: [op.l, op.a] }
     // a move never resurrects, and rematerialize (run once per apply batch)
     // is what turns the pos registers back into array order
@@ -2324,8 +2584,15 @@ export class DashSync {
    * resurrection convergent.
    */
   private assignNode(node: Record<string, unknown>, payload: Record<string, unknown>, id: string, birth: Reg, skip: readonly string[]): void {
+    const list = listKeyOf(id)
+    if (list) {
+      const mine = listParts(node[list])
+      writeKey(node, list, payload[list] === undefined ? undefined : clone(payload[list]))
+      for (const [k, r] of Object.entries(this.regs[id] ?? {}))
+        if (isPartKey(k) && regNewer(r, birth)) this.putPart(node, id, list, partId(k), mine.get(partId(k)))
+    }
     for (const k of new Set([...Object.keys(node), ...Object.keys(payload)])) {
-      if (skip.includes(k)) continue
+      if (skip.includes(k) || k === list) continue
       const r = this.reg(id, k)
       if (r && regNewer(r, birth)) continue // a newer set beats the assignment
       writeKey(node, k, payload[k] === undefined ? undefined : clone(payload[k]))
@@ -2338,13 +2605,17 @@ export class DashSync {
     const keys = this.regs[id]
     if (!keys) return
     const st = (this.stash[id] ??= {})
+    const list = listKeyOf(id)
+    const parts = listParts(list && node[list])
     for (const [k, r] of Object.entries(keys)) {
+      if (k === list) continue
       // Spreadsheet cells are not node PROPERTIES: `node['g␟B7']` is not where
       // the value lives, and replayStash would write that key onto the sheet
       // object as junk. They travel in the sheet payload instead (§6.3).
       if (isCvKey(k)) continue
       if (!(k in st) || cmpReg(st[k].r, r) !== 0) {
-        st[k] = node[k] === undefined ? { r: clone(r) } : { v: clone(node[k]), r: clone(r) }
+        const v = isPartKey(k) ? parts.get(partId(k)) : node[k]
+        st[k] = v === undefined ? { r: clone(r) } : { v: clone(v), r: clone(r) }
       }
     }
   }
@@ -2353,14 +2624,16 @@ export class DashSync {
   private replayStash(node: Record<string, unknown>, id: string, birth: Reg): void {
     const st = this.stash[id]
     if (!st) return
+    delete this.stash[id]
+    const list = listKeyOf(id)
     for (const [k, ent] of Object.entries(st)) {
-      if (isCvKey(k)) continue // not a property of the node — see stashNode
+      if (isCvKey(k) || k === list) continue // not a property of the node — see stashNode
       const r = this.reg(id, k)
       if (!r || !regNewer(r, birth)) continue
       if (cmpReg(ent.r, r) !== 0) continue
-      writeKey(node, k, 'v' in ent ? clone(ent.v) : undefined)
+      if (list && isPartKey(k)) this.putPart(node, id, list, partId(k), ent.v)
+      else writeKey(node, k, 'v' in ent ? clone(ent.v) : undefined)
     }
-    delete this.stash[id]
   }
 
   /**
@@ -2378,6 +2651,7 @@ export class DashSync {
    * entries are consumed — never O(rows).
    */
   private reconcileParked(doc: DashDoc): void {
+    this.reconcileLists(doc)
     for (const node of Object.keys(this.stash)) {
       if (node[0] !== 'r') continue // sheet/column property stashes settle on rebirth
       const sh = nodeSheet(node)
@@ -2473,6 +2747,7 @@ export class DashSync {
       if (s.kind !== 'table') continue
       s.columns.sort((c1, c2) => cmp(colNode(s.id, c1.id), colNode(s.id, c2.id)))
     }
+    if (Array.isArray(doc.views)) doc.views = [...doc.views].sort((v1, v2) => cmp(viewNode(String(v1?.id)), viewNode(String(v2?.id))))
   }
 
   // --- state-based merge (file forks, late joiners, catch-up beyond the log) -
@@ -2585,6 +2860,24 @@ export class DashSync {
         // `"g␟B7": …` at the top level of the sheet and every reader of the
         // file would have to explain it.
         if (node[0] === 's' && isCvKey(key)) { this.mergeCvReg(doc, rdoc, node, key); continue }
+        const list = listKeyOf(node)
+        if (list && isPartKey(key)) {
+          this.mergePart(doc, rdoc, rstate, node, list, partId(key), rr)
+          res.changed = true
+          if (node === DOC_NODE) res.structure = true
+          continue
+        }
+        if (key === list) {
+          // its parts say what they are; one written by an older version has none
+          if (Object.entries(keys).some(([k, r]) => isPartKey(k) && cmpReg(r, rr) === 0)) continue
+          for (const id of listParts(remoteNode(rdoc, node)?.[list]).keys()) {
+            if (!regNewer(rr, this.reg(node, partKey(id)))) continue
+            this.setReg(node, partKey(id), clone(rr))
+            this.mergePart(doc, rdoc, rstate, node, list, id, rr)
+            res.changed = true
+          }
+          continue
+        }
         if (node !== DOC_NODE && this.dead(node)) {
           const src = remoteNode(rdoc, node)
           const rstash = rstate.stash?.[node]?.[key]
@@ -2772,6 +3065,16 @@ function dropRowOverrides(doc: DashDoc, sheet: TableSheet, rids: number[]): void
   applyPatch(doc, { op: 'setOverrides', sheet: sheet.id, keys, v: keys.map(() => null), dropEmpty: true })
 }
 
+/** `list` after a setComment or setView patch, as the store will leave it. */
+function withItem(list: unknown, id: string, item: unknown, at?: number): unknown[] {
+  const out = Array.isArray(list) ? [...list] : []
+  const i = out.findIndex((x) => x?.id === id)
+  if (item === undefined) { if (i >= 0) out.splice(i, 1) }
+  else if (i >= 0) out[i] = item
+  else out.splice(typeof at === 'number' && at >= 0 && at <= out.length ? at : out.length, 0, item)
+  return out
+}
+
 function writeKey(target: Record<string, unknown>, k: string, v: unknown): void {
   if (v === undefined) delete target[k]
   else target[k] = v
@@ -2782,7 +3085,7 @@ function writeKey(target: Record<string, unknown>, k: string, v: unknown): void 
 function writeDocKey(doc: DashDoc, k: string, v: unknown): void {
   const dot = k.indexOf('.')
   const field = dot > 0 ? k.slice(0, dot) : ''
-  if (field === 'measures' || field === 'assets' || field === 'blobs' || field === 'names') {
+  if (DOC_MAPS.has(field)) {
     const map = ((doc as unknown as Record<string, Record<string, unknown>>)[field] ??= {})
     const key = k.slice(dot + 1)
     if (v === undefined) delete map[key]
@@ -2795,7 +3098,7 @@ function writeDocKey(doc: DashDoc, k: string, v: unknown): void {
 function readDocKey(doc: DashDoc, k: string): unknown {
   const dot = k.indexOf('.')
   const field = dot > 0 ? k.slice(0, dot) : ''
-  if (field === 'measures' || field === 'assets' || field === 'blobs' || field === 'names') {
+  if (DOC_MAPS.has(field)) {
     return (doc as unknown as Record<string, Record<string, unknown> | undefined>)[field]?.[k.slice(dot + 1)]
   }
   return (doc as unknown as Record<string, unknown>)[k]
@@ -3031,6 +3334,7 @@ export function committable(doc: DashDoc, p: Patch, added?: Map<string, Set<numb
     // remotely, which is worse than the throw it was mirroring. The question
     // this gate asks is "is the target still there?", and for a sheet-level op
     // the target is a sheet.
+    case 'setComment':
     case 'setSheetProps': return doc.sheets.some((s) => s.id === p.sheet)
     // `applyPatch` REFUSES a `reorderSheets` that is not a permutation of the
     // current list, and it is right to — an id left out would delete a sheet.

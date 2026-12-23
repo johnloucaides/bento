@@ -28,7 +28,13 @@ pre-1.0.
   says that it follows the live session.
 - **Changes made after Stop sharing are kept.** If you stopped sharing, changed
   the deck, saved it and later went live again, the others' older text could
-  replace yours without a message.
+  replace yours without a message. Every save now keeps the edit history that
+  merging needs. A deck saved without it by an earlier version cannot get it
+  back, so the server dialog asks you to send everyone a new copy.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the deck was saved, Restore brings your changes back, but the
+  file still names the old server. slides now says so and lets you enter the new
+  address again. It does not switch on its own.
 - **Pictures come back after a live session has expired.** If the sync server no
   longer had a large picture, because nobody opened the deck for 30 days or the
   deck moved to another server, someone whose copy was older than the picture saw

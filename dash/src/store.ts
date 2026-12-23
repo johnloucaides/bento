@@ -818,7 +818,6 @@ export function applyPatch(doc: DashDoc, p: Patch): { inverse: Patch; touched: T
       const sheet = doc.sheets.find((sh) => sh.id === p.sheet) as
         (Sheet & { comments?: Comment[] }) | undefined
       if (!sheet) throw new Error(`no sheet "${p.sheet}"`)
-      const existed = sheet.comments !== undefined
       sheet.comments ??= []
       const at = sheet.comments.findIndex((c) => c.id === p.id)
       const was = at < 0 ? undefined : sheet.comments[at]
@@ -829,7 +828,7 @@ export function applyPatch(doc: DashDoc, p: Patch): { inverse: Patch; touched: T
       } else sheet.comments.push(p.comment)
       // add-then-remove must not leave `comments: []` behind — a round trip
       // that changes the file is a diff every other reader has to explain
-      if (!existed && sheet.comments.length === 0) delete sheet.comments
+      if (sheet.comments.length === 0) delete sheet.comments
       return {
         inverse: { op: 'setComment', sheet: p.sheet, id: p.id, comment: was, at: at < 0 ? undefined : at },
         touched: { sheet: p.sheet },

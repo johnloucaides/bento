@@ -1800,7 +1800,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       document.title = tabTitle(next.title)
     },
   }
-  void mountRecovery(openHost)
+  void mountRecovery(openHost, () => share.restored())
   mountDropOpen({
     ...openHost,
     importText: (text: string, source: string) => applyImport(store, findingsEl, grid, text, source),

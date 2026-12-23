@@ -302,6 +302,19 @@ async function savedThenMet() {
     b.close(); close(a)
   }
 
+  H('what a person deleted is not in the file')
+  {
+    const x = await born()
+    commit(x, { op: 'setCells', sheet: 'list', col: 'amount', rids: [2], v: [83917465] })
+    ok(JSON.stringify(await save(x)).includes('83917465'), 'control: the value is, while its row is there')
+    commit(x, { op: 'deleteRows', sheet: 'list', rids: [2] })
+    const file = await save(x); close(x)
+    ok(!JSON.stringify(file).includes('83917465'), 'not after the row was deleted')
+    const again = dash.open(clone(file))
+    ok(!JSON.stringify(await save(again)).includes('83917465') && amount(again).join() === '1', 'nor after it was opened and saved again')
+    close(again)
+  }
+
   H('changes nobody can merge are known')
   {
     const x = await born()
@@ -375,6 +388,39 @@ for (const app of [slides, dash]) {
   ok(online.syncHost() === '', 'and is ignored on file://')
   a.session.stampInto(a.store.doc)
   ok(!!c().sync, 'a copy saved now can merge later: its edit history goes with it')
+
+  H('sharing stopped before the first save: the copies still merge')
+  {
+    const rly = relay('192.168.1.70:8787')
+    const born = app.open(clone({ ...a.store.doc, docId: `stopped-${Math.random()}`, collab: undefined }))
+    await until(() => !!born.store.doc.collab)
+    ok(!born.session.state.untracked, 'no copy of a new document can differ')
+    born.store.doc.collab!.room = withServer(born.store.doc.collab!.room, 'ws://192.168.1.70:8787')
+    const write = (x: ReturnType<App['open']>) => { x.session.stampInto(x.store.doc); return clone(x.store.doc) }
+    const sent = write(born); born.session.stop?.()
+    ok(!!sent.collab!.sync, 'its file holds its edit history')
+    let mine = app.open(clone(sent)); mine.title('Changed while stopped'); await wait(200)
+    const file = write(mine); mine.session.stop?.()
+    const theirs = clone(sent); theirs.collab!.on = true
+    const other = peer(app, theirs); other.note('Theirs')
+    mine = app.open(file)
+    ok(!mine.session.state.untracked, 'a file with a history can merge')
+    mine.session.enableSharing()
+    await online.startSharing(mine.session, mine.store as never)
+    ok(await until(() => other.store.doc.title === 'Changed while stopped' && mine.noteOf() === 'Theirs', 3000), `both have both (${other.store.doc.title} / ${mine.noteOf()})`)
+    other.close(); online.stopSharing(mine.session, mine.store as never); mine.session.stop?.()
+    delete file.collab!.sync
+    const old = app.open(clone(file))
+    ok(old.session.state.untracked, 'a file saved without one says that its copies may differ')
+    ok(app.open(write(old)).session.state.untracked, 'also after the next save')
+    await online.rotateKeys(old.session, old.store as never)
+    ok(!old.session.state.untracked, 'until Reset access cuts them off')
+    const reader = app.open({ ...clone(file), collab: { ...file.collab!, role: 'reader' } as never })
+    reader.session.stampInto(reader.store.doc)
+    ok(!reader.session.state.untracked, 'a view-only copy has nothing to merge')
+    if (app === slides) ok(!reader.store.doc.collab!.sync, 'and gets no history')
+    void rly
+  }
 
   H('choosing a server: copies made before it meet there, and a late one too')
   const one = relay('localhost:8787')

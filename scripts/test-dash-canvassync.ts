@@ -574,8 +574,8 @@ const cell = (r: Replica, a1: string, sheet = 'c1'): CanvasCell | undefined => c
   // and narrowing it must never remove it.
   console.log('an unmapped patch still raises the snapshot flag…')
   const A = new Replica('A')
-  const ops = A.state.local(A.doc, [{ op: 'setView', id: 'v9' } as unknown as Patch])
-  ok(ops.length === 0 && A.state.unsynced, 'setView — which no arm handles — flags a whole-state snapshot')
+  const ops = A.state.local(A.doc, [{ op: 'applySteps', sheet: 't1', steps: [] } as unknown as Patch])
+  ok(ops.length === 0 && A.state.unsynced && A.state.untracked, 'applySteps, which no arm handles, flags a whole-state snapshot, and that copies may differ')
   A.state.unsynced = false
   A.state.local(A.doc, [{ op: 'setSheet', id: 'c1', sheet: { ...A.doc.sheets.find((s) => s.id === 'c1')!, cells: {} } } as unknown as Patch])
   ok(A.state.unsynced, 'and so does replacing what is in a sheet: only its settings have ops')
