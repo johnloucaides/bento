@@ -345,8 +345,9 @@ for (const [label, input, err] of [
   const san = read('sanitize.ts')
   ok(/export function inertBody/.test(san), 'sanitize.ts exports inertBody()')
   ok(/new DOMParser\(\)\.parseFromString/.test(san), 'inertBody parses into an inert document')
-  ok(/el\.before\(' '\)/.test(san) && !/\bdocument\.create/.test(san.slice(san.indexOf('export function sanitizeInline'))),
-    'the unwrap gap node comes from the parsed document, not the live one')
+  const clean = san.slice(san.indexOf('export function sanitizeInline')).split('\n  return host.innerHTML\n}\n')[0]
+  ok(/const doc = body\.ownerDocument\n/.test(clean) && /const host = make\(doc, /.test(clean) && !/\bdocument\.create|new Text\(|(?:innerHTML|outerHTML|insertAdjacentHTML|cloneNode|importNode|adoptNode)\b/.test(clean),
+    'the sanitized html is built in the parsed document, not the live one, and out of nothing parsed')
   ok(!/const host = document\.createElement/.test(san),
     'sanitizeInline does not host untrusted html in a live element')
 

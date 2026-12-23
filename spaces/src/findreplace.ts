@@ -30,7 +30,8 @@ function decode(ent: string): string {
     const code = n[1] ? parseInt(n[1], 16) : Number(n[2])
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd'
   }
-  return typeof document === 'undefined' ? ent : inertBody(ent).textContent ?? ent
+  // a parse each, so asked once per name
+  return ENTITY[ent] = typeof document === 'undefined' ? ent : inertBody(ent).textContent ?? ent
 }
 
 /** Where the tag or comment that starts at `i` ends. One that never closes ends

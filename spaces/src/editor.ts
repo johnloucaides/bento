@@ -3539,7 +3539,7 @@ export class Editor {
           const b = s.block(id)
           if (!b) return
           const t = tableOf(b)
-          if (!t.rows[r]) return
+          if (t.rows[r]?.[c] === undefined) return
           t.rows[r][c] = readInline(td)
           writeTable(b, t)
         })
@@ -3550,8 +3550,13 @@ export class Editor {
         const b = s.block(id)
         if (!b) return
         const t = tableOf(b)
-        const clean = canonicalize(t.rows[r]?.[c] ?? '')
-        if (clean === t.rows[r]?.[c]) return
+        // THE CELL MAY BE GONE: removing its row or column (or undoing the one
+        // that added it) repaints, and a repaint blurs the cell the caret was
+        // in. Written to anyway, one row grew a column nobody else had.
+        const was = t.rows[r]?.[c]
+        if (was === undefined) return
+        const clean = canonicalize(was)
+        if (clean === was) return
         t.rows[r][c] = clean
         writeTable(b, t)
         td.innerHTML = clean

@@ -112,117 +112,132 @@ export const joinsLine = (tag: string): boolean =>
  * in a form, `form.childNodes` is that input, so a walk cleans the input and
  * never sees the `<img onerror>` beside it; with `<form name=body>`,
  * `document.body` is the form (by the standard; Chromium spares a document
- * nobody is looking at). So the body is read by the prototype's getter,
- * and each form becomes a `<div>`, moved with calls no name can stand in for.
- * Every other element's properties are its own.
+ * nobody is looking at). So the body is read by the prototype's getter, and
+ * where there is a form, what comes back is a COPY with a `<div>` in its place,
+ * read with calls no name can stand in for. Every other element's properties
+ * are its own.
+ *
+ * A copy, one node at a time from the top, and not the forms' contents moved:
+ * forms nest (`<form><div></form>` over and over), and a move costs the whole
+ * of what is moved, so 36 KB of them held the page for a minute.
  */
 export function inertBody(html: string): HTMLElement {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const body = Object.getOwnPropertyDescriptor(Document.prototype, 'body')!.get!.call(doc) as HTMLElement
-  for (const form of body.querySelectorAll('form')) {
-    const div = make(doc, 'div')
-    const all = new Range()
-    all.selectNodeContents(form)
-    div.append(all.extractContents())
-    Element.prototype.replaceWith.call(form, div)
+  if (!body.querySelector('form')) return body
+  const out = make(doc, 'body')
+  // a list that grows, not recursion: badly closed marks nest without limit
+  const todo: Array<[Node, Node]> = [[body, out]]
+  for (const [from, to] of todo) {
+    for (const child of childrenOf(from)) {
+      // (a form in `<math>` is not one that names can shadow, and goes the same way)
+      const form = child instanceof HTMLFormElement || child.nodeName.toLowerCase() === 'form'
+      const twin = form ? make(doc, 'div') : child.cloneNode(false)
+      to.appendChild(twin)
+      todo.push([child, twin])
+    }
   }
-  return body
+  return out
 }
 
 /** `createElement`, whatever the document's own names say (inertBody). */
 const make = (doc: Document, tag: string): HTMLElement => Document.prototype.createElement.call(doc, tag)
-
-/** Is there text right beside `el`, with no space or line break between? Looked
- *  for past the edges of the inline marks around it: in `x<b><p>y</p></b>` the
- *  `<p>` is its parent's first child and still touches the `x`. */
-function touches(el: Node, host: Node, side: 'previousSibling' | 'nextSibling'): boolean {
-  for (let n: Node | null = el; n && n !== host; n = n.parentNode) {
-    for (let s = n[side]; s; s = s[side]) {
-      if (s.nodeName === 'BR') return false
-      if (s.nodeType === Node.COMMENT_NODE) continue
-      const text = s.textContent ?? ''
-      if (text) return !/\s/.test(side === 'previousSibling' ? text[text.length - 1] : text[0])
-    }
-  }
-  return false
-}
+/** `childNodes`, whatever the form's own names say. */
+const childrenOf = (node: Node): NodeListOf<ChildNode> =>
+  Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')!.get!.call(node) as NodeListOf<ChildNode>
 
 /**
- * Strip everything outside the allowlist, in place.
+ * Inline html holding nothing but the allowlist.
  *
  * Structure-carrying tags are UNWRAPPED (their text survives) rather than
  * deleted — losing a paragraph's words because it arrived wrapped in a `<p>`
  * would be the worst possible reading of "inline only".
+ *
+ * BUILT, NOT CUT DOWN: every element in the result is made here, by name, and
+ * given only the attributes named here. Nothing parsed is carried over but
+ * text. It is also one pass, whatever the nesting: unwrapping in place moved
+ * the same nodes once per level, and looked for a neighbour from each of them.
  */
 export function sanitizeInline(html: string): string {
   if (typeof document === 'undefined') return stripAllTags(html)
-  const host = inertBody(html)
+  const body = inertBody(html)
+  const doc = body.ownerDocument
+  const host = make(doc, 'div')
 
-  const walk = (node: Node) => {
-    for (const child of [...node.childNodes]) {
-      if (child.nodeType === Node.TEXT_NODE) continue
-      if (child.nodeType !== Node.ELEMENT_NODE) { child.remove(); continue }
-      const el = child as HTMLElement
-      const tag = el.tagName
-
-      if (!ALLOWED.has(tag)) {
-        walk(el)
-        if (STRUCK.has(tag)) {
-          const s = make(el.ownerDocument, 's')
-          while (el.firstChild) s.append(el.firstChild)
-          el.replaceWith(s)
-          continue
-        }
-        // (`<o:p>`, `<my-thing>`: a name nobody defined is a wrapper round words)
-        if (UNWRAP.has(tag) || /[-:]/.test(tag)) {
-          // a block boundary inside inline content becomes a space, not a join,
-          // on BOTH sides: "a<p>b</p>c" must not become "ab c"
-          const block = BLOCK_TAGS.has(tag)
-          const text = el.textContent ?? ''
-          // a string, so the text node is made in the inert document the host
-          // lives in, and not by a method that document's names can hide
-          if (block && !/^\s/.test(text) && touches(el, host, 'previousSibling')) el.before(' ')
-          if (block && /\S$/.test(text) && touches(el, host, 'nextSibling')) el.after(' ')
-          while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el)
-        }
-        el.remove()
-        continue
-      }
-
-      for (const attr of [...el.attributes]) {
-        if (tag === 'A' && attr.name === 'href' && HREF_OK.test(attr.value)) continue
-        // THE SECOND ATTRIBUTE THIS FORMAT HAS: a palette class on SPAN or
-        // MARK, and only a name matching CLASS_OK (marks.ts). Filtered per
-        // TOKEN, so `class="sp-fg-red onclick-bait"` keeps the first and drops
-        // the second rather than failing whole and losing the colour.
-        //
-        // A CLASS, NOT A `style`. A style attribute would make this function a
-        // CSS parser — and CSS is a language with `url()` in it — while a class
-        // name can only ever select a rule in OUR stylesheet or select nothing.
-        if (tag === 'SPAN' || tag === 'MARK') {
-          if (attr.name === 'class') {
-            const kept = keepClasses(attr.value)
-            if (kept) { el.setAttribute('class', kept); continue }
-          }
-        }
-        el.removeAttribute(attr.name)
-      }
-      // an <a> that lost its href is no longer a link — unwrap it
-      if (tag === 'A' && !el.getAttribute('href')) {
-        walk(el)
-        while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el)
-        el.remove()
-        continue
-      }
-      // external links open away from the document; internal ones must not
-      if (tag === 'A') {
-        const href = el.getAttribute('href')!
-        if (!href.startsWith('#')) { el.setAttribute('rel', 'noopener noreferrer'); el.setAttribute('target', '_blank') }
-      }
-      walk(el)
-    }
+  // A block boundary inside inline content becomes a space, not a join, on BOTH
+  // sides: "a<p>b</p>c" must not become "ab c". Whether one is owed is known at
+  // the next text, however many tags and comments come between, so the place
+  // is held by an empty text node until then.
+  let before = ''
+  let gap = null as Text | null
+  const edge = (to: HTMLElement) => {
+    if (gap || !/\S/.test(before)) return
+    to.append('')
+    gap = to.lastChild as Text
   }
-  walk(host)
+
+  // the elements being read, innermost last, and where the words of each go
+  const open: Array<{ kids: Iterator<ChildNode>; to: HTMLElement; block: boolean }> = []
+  const enter = (node: Node, to: HTMLElement, block = false) => { open.push({ kids: childrenOf(node).values(), to, block }) }
+  enter(body, host)
+  while (open.length) {
+    const { kids, to, block: ends } = open[open.length - 1]
+    const into = (tag: string): HTMLElement => { const el = make(doc, tag); to.append(el); return el }
+    const { value: child, done } = kids.next()
+    if (done) {
+      open.pop()
+      if (ends) edge(to)
+      continue
+    }
+    if (child.nodeType === Node.TEXT_NODE) {
+      const text = child.nodeValue ?? ''
+      if (!text) continue
+      if (gap && !/^\s/.test(text)) gap.data = ' '
+      gap = null
+      before = text[text.length - 1]
+      to.append(text)
+      continue
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue
+    const el = child as HTMLElement
+    const tag = el.tagName
+
+    if (!ALLOWED.has(tag)) {
+      const block = BLOCK_TAGS.has(tag)
+      if (block) edge(to)
+      if (STRUCK.has(tag)) enter(el, into('s'))
+      // (`<o:p>`, `<my-thing>`: a name nobody defined is a wrapper round words)
+      else if (UNWRAP.has(tag) || /[-:]/.test(tag)) enter(el, to, block)
+      continue
+    }
+
+    if (tag === 'A') {
+      const href = el.getAttribute('href')
+      // an <a> without an href we keep is not a link — unwrap it
+      if (!href || !HREF_OK.test(href)) { enter(el, to); continue }
+      const a = into(tag)
+      a.setAttribute('href', href)
+      // external links open away from the document; internal ones must not
+      if (!href.startsWith('#')) { a.setAttribute('rel', 'noopener noreferrer'); a.setAttribute('target', '_blank') }
+      enter(el, a)
+      continue
+    }
+    if (tag === 'BR') { before = ''; gap = null }
+    const kept = into(tag)
+    // THE SECOND ATTRIBUTE THIS FORMAT HAS: a palette class on SPAN or
+    // MARK, and only a name matching CLASS_OK (marks.ts). Filtered per
+    // TOKEN, so `class="sp-fg-red onclick-bait"` keeps the first and drops
+    // the second rather than failing whole and losing the colour.
+    //
+    // A CLASS, NOT A `style`. A style attribute would make this function a
+    // CSS parser — and CSS is a language with `url()` in it — while a class
+    // name can only ever select a rule in OUR stylesheet or select nothing.
+    if (tag === 'SPAN' || tag === 'MARK') {
+      const names = keepClasses(el.getAttribute('class') ?? '')
+      if (names) kept.setAttribute('class', names)
+    }
+    enter(el, kept)
+  }
   return host.innerHTML
 }
 

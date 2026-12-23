@@ -148,8 +148,18 @@ export function blocksFromText(text: string, resolve: (title: string) => string 
 /** Never text on a page, whatever is inside them. */
 const SKIP = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'TITLE', 'META', 'LINK', 'HEAD', 'SVG', 'IFRAME',
   'OBJECT', 'VIDEO', 'AUDIO', 'CANVAS', 'SELECT', 'TEXTAREA', 'COL', 'COLGROUP', 'INPUT', 'BUTTON'])
-/** An element holding one of these is walked into rather than kept as a mark. */
-const HOLDS_BLOCKS = [...BLOCK_TAGS, 'IMG', 'HR'].join(',').toLowerCase()
+const BLOCKS = [...BLOCK_TAGS, 'IMG', 'HR'].join(',').toLowerCase()
+
+/** The elements with a block somewhere in them, which are walked into rather
+ *  than kept as a mark. Found once: asked of each element in turn, marks inside
+ *  marks would each read all that is inside them. */
+function holdersOf(root: HTMLElement): Set<Element> {
+  const out = new Set<Element>()
+  for (const b of root.querySelectorAll(BLOCKS)) {
+    for (let p = b.parentElement; p && p !== root && !out.has(p); p = p.parentElement) out.add(p)
+  }
+  return out
+}
 
 interface Ctx {
   /** what a line of text becomes */
@@ -175,6 +185,7 @@ export function blocksFromHtml(html: string): Block[] {
 
 function readNode(root: HTMLElement, start: Ctx): Block[] {
   const out: Block[] = []
+  const holders = holdersOf(root)
   let run = ''
 
   const flush = (ctx: Ctx): void => {
@@ -271,7 +282,7 @@ function readNode(root: HTMLElement, start: Ctx): Block[] {
       if (!BLOCK_TAGS.has(tag)) {
         // a mark is kept whole; a wrapper round blocks (`<b>` round a whole
         // Google Docs clipboard, a linked card) is walked into
-        if (!el.querySelector(HOLDS_BLOCKS)) { run += el.outerHTML; continue }
+        if (!holders.has(el)) { run += el.outerHTML; continue }
         const href = tag === 'A' ? el.getAttribute('href') : null
         if (href === null) walk(el, ctx)
         else { flush(ctx); const c = { ...ctx, href: href.replace(/"/g, '%22') }; walk(el, c); flush(c) }

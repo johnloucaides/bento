@@ -11,7 +11,10 @@
 //      by the first keystroke in it, by an added row and by a column drag;
 //   2. pasted lines ran together and a pasted table vanished at the first blur;
 //   3. Replace all rewrote entities (`&` to `and` left `andamp;`), put markup in
-//      from the replacement text, and reported table cells it never changed.
+//      from the replacement text, and reported table cells it never changed;
+//   4. html made of nested forms held the page for a minute (36 KB of it);
+//   5. taking away a table's last column, with the caret in it, left an empty
+//      cell behind in that row, and so an empty column in the whole table.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -160,6 +163,26 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(5000, 3), html: 'x' }),
   same([rows.length, rows[5000], rows[4600][2]], [5001, ['new', '', ''], 'r4600c2'], '…and the file has every row, with the new one last')
 })
 
+// The page is redrawn while the caret is still in a cell that has just gone.
+await scene(onePage({ id: 't', type: 'table', rows: grid(5, 3), html: 'x' }), 'the last column and row', async (page) => {
+  const tool = async (n) => { await page.locator('.sp-b-table').hover(); await page.locator('.sp-tb-tools button').nth(n).click(); await page.waitForTimeout(200) }
+  const widths = async () => [blocksOf(await saved(page))[0].rows.map((r) => r.length), await page.locator('.sp-tb tr').first().locator('.sp-tb-cell').count()]
+  await page.locator(cell(4, 2)).click()
+  await tool(1)
+  same(await widths(), [[4, 4, 4, 4, 4], 4], 'a column added after the last one is in every row')
+  await page.locator(cell(4, 3)).click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.waitForTimeout(250)
+  same(await widths(), [[3, 3, 3, 3, 3], 3], '…and undone with the caret in it, it is gone from every row')
+  await page.locator(cell(4, 2)).click()
+  await tool(3)
+  same(await widths(), [[2, 2, 2, 2, 2], 2], 'the last column, removed with the caret in it, is gone from every row')
+  await page.locator(cell(4, 1)).click()
+  await tool(2)
+  same([await widths(), blocksOf(await saved(page))[0].rows.at(-1)], [[[2, 2, 2, 2], 2], ['r3c0', 'r3c1']], 'the last row too')
+  same(errors.splice(0), [], '…with no error on the page')
+})
+
 console.log('paste')
 const THREE = 'Alpha one\nBeta two\nGamma three'
 for (const [name, block, clip, want] of [
@@ -268,6 +291,23 @@ for (const [name, html, want] of [
 await scene(onePage({ id: 'a', type: 'p', html: 'x<img name=createTextNode><img name=createElement><div>y</div><form>z</form>' }), 'a file that hides the document’s methods', async (page) => {
   const said = await page.locator('[data-edit="a"]').innerText()
   ok(said.trim() === 'x y z', 'pictures named after the document’s methods do not stop the file from opening', said)
+})
+// Reading html must cost what its length costs, however it is nested. Each of
+// these took the square of it or worse. Eight times the html, timed twice and the
+// quicker taken: about 8 times as long now, 60 times or far more before.
+for (const [name, n, unit, tail] of [
+  ['nested forms', 75, '<form><div></form>', ''],
+  ['forms round many marks', 25, '<form><div></form>', '<i></i>'],
+  ['empty paragraphs between empty marks', 2500, '<i></i><p></p>', ''],
+]) await scene(onePage({ id: 'a', type: 'p', html: '' }), name, async (page) => {
+  const time = (n) => page.evaluate(({ unit, tail, n }) => {
+    const html = unit.repeat(n) + tail.repeat(n) + 'hi'
+    const once = () => { const t = performance.now(); window.bento.updateBlock('a', { html }); return performance.now() - t }
+    return Math.round(Math.min(once(), once()))
+  }, { unit, tail, n })
+  const [small, big] = [await time(n), await time(n * 8)]
+  ok(big < small * 20 + 300, `${name}: eight times the html does not take many times as long`, `${small} ms, then ${big} ms`)
+  ok((await page.locator('[data-edit="a"]').innerText()).trim() === 'hi', '…and its words are shown')
 })
 // markup that gets in another way (a script, an older build's file)
 await scene(onePage(

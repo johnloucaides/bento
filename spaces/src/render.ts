@@ -720,9 +720,6 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
       td.dataset.c = String(c)
       if (head) td.setAttribute('scope', 'col')
       if (shape.colAlign[c]) td.style.textAlign = shape.colAlign[c]
-      // per cell, for the reason text blocks carry it: a table of Arabic terms
-      // beside English ones must lay each column out by what is IN it
-      td.dir = 'auto'
       if (opts.editable) {
         td.contentEditable = 'true'
         // NOT `data-edit`: that name means "this element's html IS the block's
@@ -736,6 +733,10 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
       td.innerHTML = opts.editable || !opts.footnotes
         ? cleanCell
         : markRefs(cleanCell, opts.footnotes, opts.footnoteScope ?? '')
+      // per cell, for the reason text blocks carry it: a table of Arabic terms
+      // beside English ones must lay each column out by what is IN it (and
+      // after it is in, as in inlineHost)
+      td.dir = 'auto'
       decorateTags(td)
       tr.appendChild(td)
     })
@@ -916,9 +917,6 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
   const inner = document.createElement('span')
   inner.className = 'sp-text'
   inner.dataset.edit = b.id
-  // direction is per-block from the CONTENT, inside a container pinned by the
-  // document's theme.dir — PLATFORM §8's two-layer rule
-  inner.dir = 'auto'
   if (opts.editable) inner.contentEditable = 'true'
   // MARKERS ARE DRAWN ONLY WHERE THEY CANNOT BE TYPED INTO. `host.innerHTML`
   // is written straight to `Block.html` on every `input` event, so a `<sup>`
@@ -931,6 +929,10 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
   inner.innerHTML = opts.editable || !opts.footnotes
     ? clean
     : markRefs(clean, opts.footnotes, opts.footnoteScope ?? '')
+  // direction is per-block from the CONTENT, inside a container pinned by the
+  // document's theme.dir — PLATFORM §8's two-layer rule. AFTER the content: set
+  // before, the browser looks for the first letter again at every node put in.
+  inner.dir = 'auto'
   // TAG CHIPS GO ON AFTER the footnote either/or above, never before: that
   // `innerHTML =` replaces the host's children, so chips drawn first were
   // wiped (the September integration bug). Chips skip <a>, so a footnote
@@ -1304,10 +1306,10 @@ function renderFootnotes(page: Page, doc: SpacesDoc, opts: RenderOpts): HTMLElem
 
     const body = document.createElement('span')
     body.className = 'sp-fnbody'
-    body.dir = 'auto'
     // The note came out of a file somebody mailed you, exactly like a block's
     // html, and goes through the same allowlist.
     body.innerHTML = sanitizeInline(noteOf(doc, label) ?? '')
+    body.dir = 'auto'
     if (opts.editable) {
       body.contentEditable = 'true'
       body.dataset.editNote = label
