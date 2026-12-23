@@ -20,6 +20,8 @@
 //   7. the same came back when many small tables asked for blanks together, when
 //      "Show all" was pressed on such a table, and when each column was measured
 //      in turn: every limit here is on the whole page or paste, not on one table.
+//   8. undoing a restored version brought back a picture's place and not the
+//      picture, and any restore took the first indent off a code block.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -509,6 +511,72 @@ await scene([{ id: 'p0', title: 'Page', blocks: [
   same([page.asked.map((m) => Number(/\d+/.exec(m)?.[0])), await count('Two'), await count('Dos')], [[1], 'none', '3 found'], 'one title is changed, and every card for it with it')
   const doc = await saved(page)
   same([doc.pages[1].title, ...doc.pages[0].blocks.slice(1, 3).map((b) => b.html)], ['Dos', '<a href="#p/p1">Dos</a>', '<a href="#p/p1">Dos</a>'], '…and so is what an older version shows for them')
+})
+
+console.log('splitting a block before a space')
+await scene(onePage({ id: 'a', type: 'p', html: 'hello world' }), 'split and join', async (page) => {
+  const blocks = () => page.evaluate(() => window.bento.doc.pages[0].blocks.map((b) => b.html))
+  await page.locator('[data-edit="a"]').click()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(300)
+  same(await blocks(), ['hello', 'world', 'other'], 'Enter before a space leaves none at the start of the new block')
+  await page.keyboard.press('Backspace')
+  await page.waitForTimeout(300)
+  same(await blocks(), ['helloworld', 'other'], '…and Backspace joins the two again')
+})
+
+console.log('restoring an earlier version')
+await scene(onePage({ id: 'a', type: 'p', html: 'first' }, { id: 'c', type: 'code', html: '\n    def f(x):\n        return x' }), 'a restored version', async (page) => {
+  const state = async () => page.evaluate(() => ({
+    kept: Object.keys(window.bento.doc.assets ?? {}).length,
+    used: window.bento.doc.pages[0].blocks.filter((b) => b.type === 'image').length,
+    shown: [...document.querySelectorAll('.sp-b-image img')].filter((i) => i.naturalWidth > 0).length,
+  }))
+  await page.locator('[data-edit="a"]').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' one')
+  await saved(page)
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas')
+    c.width = c.height = 80
+    c.getContext('2d').fillRect(0, 0, 40, 40)
+    const png = await new Promise((r) => c.toBlob(r))
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+  })
+  await page.keyboard.press('ControlOrMeta+v')
+  await page.waitForSelector('.sp-b-image img')
+  await page.waitForTimeout(300)
+  await saved(page)
+  same(await state(), { kept: 1, used: 1, shown: 1 }, 'control: a picture is pasted, kept and shown')
+
+  for (const button of await page.locator('button[aria-haspopup]').filter({ visible: true }).all()) {
+    await button.click()
+    const item = page.getByText('Version history…').filter({ visible: true })
+    if (await item.count()) { await item.first().click(); break }
+    await page.keyboard.press('Escape')
+  }
+  await page.locator('.sp-ab-version').last().click()
+  await page.waitForTimeout(400)
+  same((await state()).used, 0, 'the version from before it has no picture')
+  const code = () => page.evaluate(() => window.bento.doc.pages[0].blocks.find((b) => b.id === 'c').html)
+  const want = '\n    def f(x):\n        return x'
+  same(await code(), want, 'a restored code block keeps its first line’s indent and the blank line above it')
+  same(await page.locator('[data-block-id="c"] code').textContent(), want, '…and shows them')
+
+  await page.evaluate(() => document.activeElement?.blur())
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.waitForTimeout(400)
+  same(await state(), { kept: 1, used: 1, shown: 1 }, '⌘Z brings the picture back, not only the place it was in')
+  const doc = await saved(page)
+  same(Object.keys(doc.assets ?? {}).length, 1, '…and the file saved after it holds the picture')
+
+  await page.locator('[data-block-id="c"] code').click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type('1')
+  await leave(page)
+  same(blocksOf(await saved(page)).find((b) => b.id === 'c').html, `${want}1`, 'typing at the end of a code block keeps how it starts')
 })
 
 same(errors, [], 'no errors on the page')

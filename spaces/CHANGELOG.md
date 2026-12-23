@@ -52,6 +52,15 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   `<` and `>` in the space, and a `<` in the new words became markup. A page
   renamed this way is renamed on the cards and embeds that point at it.
 
+- **Undoing a restored version brings its pictures back.** Restoring an earlier
+  version, or a recovered copy, and then pressing Undo brought back the place of
+  every picture that version did not have, but not the picture. The next save
+  wrote the space without them. Replace from JSON did the same. Undo and Redo
+  now put back the pictures too, and in a space of more than 24 MB as well.
+- **A code block keeps how it starts.** Its first line lost its indent, and blank
+  lines above it were lost, on the page, when a version was restored and when
+  the block was next edited. Files that were only opened and saved kept them.
+
 ## [0.1.2] — 2026-12-21
 
 Released as the jlbento workspace only (docs/jlbento-workspace.md): this app
