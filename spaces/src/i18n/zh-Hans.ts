@@ -11,6 +11,11 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hans: Catalog = {
+  "Showing rows {from} to {to} of {total}.": "显示第 {from} 至 {to} 行，共 {total} 行。",
+  "Showing {n} of {total} columns.": "显示 {total} 列中的 {n} 列。",
+  "Show all": "全部显示",
+  "Show more": "显示更多",
+  "That text comes from another page or field — change it there": "这段文字来自其他页面或字段，请在那里修改",
   "A card for an address you type": "为你输入的网址生成的卡片",
   "A card that opens a page": "打开某个页面的卡片",
   "A daily entry can be saved as a template too — its date is not saved with it.": "每日条目也可以保存为模板——它的日期不会一起保存。",
@@ -838,6 +843,7 @@ export const zh_Hans: Catalog = {
   "A callout kept its words and its kind, in a plain panel.": "标注保留了文字和类型，放在一个朴素的面板里。",
   "A canvas became a slide; the card sizes were chosen here.": "画布变成了一张幻灯片；卡片大小由这里决定。",
   "A table was too tall for one slide and continues on the next.": "表格一张幻灯片放不下，接续到了下一张。",
+  "A table was too big to split; the rest of its rows are all on its last slide.": "表格太大，无法继续拆分；其余各行都在它的最后一张幻灯片上。",
   "A board became a table of the rows it stood for.": "看板变成了它所代表的那些行的表格。",
   "A block this build does not know became its text.": "此版本不认识的块变成了它的文字。",
   "A block with nothing in it was left out.": "空无内容的块被略去了。",

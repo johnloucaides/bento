@@ -34,7 +34,9 @@ import {
   commentsOn, unresolvedOn,
   type SpacesDoc,
 } from '../spaces/src/model.ts'
+import * as modelNow from '../spaces/src/model.ts'
 import nodeFs from 'node:fs'
+import * as findNow from '../spaces/src/findreplace.ts'
 import { countOutsideTags, replaceOutsideTags } from '../spaces/src/findreplace.ts'
 import {
   DEFAULT_FIELDS, fieldsOf, fieldByKey, optionOf, propHtml, propBlock,
@@ -343,8 +345,9 @@ for (const [label, input, err] of [
   const san = read('sanitize.ts')
   ok(/export function inertBody/.test(san), 'sanitize.ts exports inertBody()')
   ok(/new DOMParser\(\)\.parseFromString/.test(san), 'inertBody parses into an inert document')
-  ok(/el\.ownerDocument\.createTextNode/.test(san),
-    'the unwrap gap node comes from the parsed document, not the live one')
+  const clean = san.slice(san.indexOf('export function sanitizeInline')).split('\n  return host.innerHTML\n}\n')[0]
+  ok(/const doc = body\.ownerDocument\n/.test(clean) && /const host = make\(doc, /.test(clean) && !/\bdocument\.create|new Text\(|(?:innerHTML|outerHTML|insertAdjacentHTML|cloneNode|importNode|adoptNode)\b/.test(clean),
+    'the sanitized html is built in the parsed document, not the live one, and out of nothing parsed')
   ok(!/const host = document\.createElement/.test(san),
     'sanitizeInline does not host untrusted html in a live element')
 
@@ -894,18 +897,20 @@ for (const [label, input, err] of [
 // readout, the count in the confirmation and the count of things that change
 // must be one number. They were three: the readout counted matching BLOCKS
 // ("2 found"), the dialog quoted that as "2 occurrences", and the sweep then
-// changed 4. Counting from `textOf()` would have been wrong in the other
-// direction — a needle split across markup reads as one word but cannot be
-// replaced, so it would promise a change that never happens.
+// changed 4. A needle split across marks (`wid<b>get</b>`) reads as one word,
+// so it is found AND replaced: the new words go where the first letter was.
 //
-// Both functions now share one traversal, and this pins them together.
+// Both functions share one traversal, and this pins them together.
 {
   const cases: Array<[string, number]> = [
     ['Widget and widget and WIDGET', 3],       // case-insensitive
     ['a <b>widget</b> inside markup', 1],      // inside a tag's content
-    ['wid<b>get</b> split across tags', 0],    // NOT replaceable, so not counted
+    ['wid<b>get</b> split across tags', 1],    // one word to a reader
+    ['wid<br>get on two lines', 0],            // two words to a reader
+    ['\u0130\u0130 widget', 1],                // a letter whose lowercase is longer
     ['<b>widget</b><i>widget</i>', 2],
     ['nothing here', 0],
+    ['<kbd>wid</kbd>get and wid<del>g</del>et', 2], // tags a line runs on through
     ['widgetwidget', 2],                       // adjacent, no overlap-skipping
     ['<a href="https://widget.example">x</a>', 0],  // an attribute is not text
   ]
@@ -925,6 +930,59 @@ for (const [label, input, err] of [
   // markup must survive the sweep untouched
   ok(replaceOutsideTags('a <b class="x">widget</b>!', 'widget', 'gadget') === 'a <b class="x">gadget</b>!',
     'tags and their attributes are preserved verbatim')
+
+  // WHAT IS SEARCHED IS WHAT IS SHOWN. The html spells `&` as `&amp;`, and a
+  // sweep over that spelling turned "R&D" into "Randamp;D".
+  const swap = (html: string, needle: string, to: string) => `${countOutsideTags(html, needle)} ${replaceOutsideTags(html, needle, to)}`
+  const rows: Array<[string, string, string, string]> = [
+    ['R&amp;D', '&', 'and', '1 RandD'],
+    ['R&amp;D', 'amp', 'x', '0 R&amp;D'],
+    ['a &lt; b', '<', 'under', '1 a under b'],
+    ['5&nbsp;km', '5 km', '8 km', '1 8 km'],
+    ['one', 'one', '<b>two</b> & <img src=x>', '1 &lt;b&gt;two&lt;/b&gt; &amp; &lt;img src=x&gt;'],
+    ['\u0130\u0130\u0130 target now', 'target', 'goal', '1 \u0130\u0130\u0130 goal now'],
+    ['one', 'one', '$& $1', '1 $&amp; $1'],
+  ]
+  for (const [html, needle, to, want] of rows) {
+    const got = swap(html, needle, to)
+    ok(got === want, `"${needle}" to "${to}" in ${html} → ${got} (expected ${want})`)
+  }
+
+  // …and every block's words, wherever the block keeps them
+  // a file's broken markup must cost one pass, not one per tag: 20,000 of these
+  // took 2 s for every letter typed in Find
+  for (const bad of ['<a"', '<!--', '<a x="', '&amp']) {
+    const t0 = performance.now()
+    countOutsideTags(bad.repeat(20000), 'zz')
+    const ms = Math.round(performance.now() - t0)
+    ok(ms < 600, `Find over 20,000 unclosed ${bad} takes one pass (${ms} ms)`)
+  }
+  ok(countOutsideTags('a <b title="x>widget">widget</b>', 'widget') === 1, 'a `>` in a quoted attribute does not end the tag')
+
+  type Hit = { r?: number; c?: number; locked?: boolean }
+  const find = (b: Block, needle: string): Hit[] => (findNow as Record<string, unknown> as { findInBlock?: (b: Block, n: string) => Hit[] }).findInBlock?.(b, needle) ?? []
+  const put = (b: Block, needle: string, to: string): number => (findNow as Record<string, unknown> as { replaceInBlock?: (b: Block, n: string, t: string) => number }).replaceInBlock?.(b, needle, to) ?? -1
+  const table: Block = { id: 't', type: 'table', html: '' }
+  writeTable(table, { rows: [['Q&amp;A', 'b'], ['c', '<b>old</b> old']], cols: [1, 1], colAlign: ['', ''], header: true })
+  const at = find(table, 'old')
+  ok(at.length === 2 && at.every((h) => h.r === 1 && h.c === 1), 'a hit in a table says which cell')
+  ok(put(table, 'old', 'new') === 2 && (table.rows as string[][])[1][1] === '<b>new</b> new' && table.html === 'Q&amp;A · b<br>c · <b>new</b> new',
+    'replacing in a table changes its cells, and the fallback html with them')
+  {
+    type Of = (id: string) => string | undefined
+    const now = findNow as Record<string, unknown> as { findInBlock?: (b: Block, n: string, t: Of) => Hit[]; replaceInBlock?: (b: Block, n: string, w: string, t: Of, r: Set<string>) => number }
+    const card: Block = { id: 'l', type: 'pagelink', page: 'p1', html: '<a href="#p/p1">Two</a>' }
+    const title: Of = (id) => (id === 'p1' ? 'Dos & co' : undefined)
+    ok(now.findInBlock?.(card, 'Two', title).length === 0 && now.findInBlock?.(card, 'Dos', title)[0]?.locked === true,
+      'a page card is found by the title it shows, not by its fallback')
+    now.replaceInBlock?.(card, 'Two', 'Dos & co', title, new Set(['p1']))
+    ok(card.html === '<a href="#p/p1">Dos &amp; co</a>', '…and its fallback follows the page it names')
+  }
+  const status = propBlock(fieldByKey(DEFAULT_FIELDS, 'status')!, 'doing', 'x')
+  const word = 'progress'
+  const was = JSON.stringify(status)
+  ok(find(status, word).every((h) => h.locked) && find(status, word).length > 0 && put(status, word, 'zzz') === 0 && JSON.stringify(status) === was,
+    'a status is found and never rewritten: its words are drawn from the field')
 }
 
 // ---- every topbar action stays reachable at every width --------------------
@@ -1302,9 +1360,66 @@ for (const [label, input, err] of [
     'an alignment this build does not know reads as none, and the known one survives')
   ok(t({}).header === true && t({ header: false }).header === false,
     'ABSENT header means TRUE — a pipe table always has one, so that is the case with no field')
-  ok(t({ rows: Array.from({ length: 500 }, () => ['a']) }).h === TABLE_MAX_ROWS,
-    'a generated file cannot ask the renderer for an unbounded number of rows')
-  ok(t({ rows: [Array.from({ length: 80 }, () => 'a')] }).w === TABLE_MAX_COLS, '…or columns')
+  // THE CAPS ARE FOR DRAWING, NEVER FOR DATA. tableOf used to clip to them, and
+  // every edit writes back what tableOf read, so one keystroke in a 1,000-row
+  // table deleted 600 rows.
+  const big = t({ rows: Array.from({ length: 1000 }, (_, r) => Array.from({ length: 80 }, (_, c) => `${r}.${c}`)) })
+  ok(big.h === 1000 && big.w === 80 && big.rows[999]?.[79] === '999.79' && big.cols.length === 80,
+    'a table past the drawing caps reads back whole: every row, every column')
+  {
+    const b: Block = { id: 'x', type: 'table' }
+    writeTable(b, big)
+    ok((b.rows as string[][]).length === 1000 && String(b.html).endsWith('999.79'), '…and so it is written whole')
+    ok(spec.toMd!({ ...b } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).length >= 1001, '…and exported whole')
+  }
+  // …BUT NOT SQUARED WHATEVER IT TAKES. Filling every row out to the widest is
+  // width times height: 200 KB of one wide row over empty ones was a billion
+  // cells, on every paint, and the tab died opening the file.
+  {
+    const held = (rows: string[][]) => rows.reduce((n, r) => n + r.length, 0)
+    const rows = [['a', ...Array<string>(3998).fill(''), 'z'], ...Array.from({ length: 4000 }, () => ['b'])]
+    const s = t({ rows })
+    ok(held(s.rows) < 300_000, 'one wide row over thousands of short ones is not filled out to a square')
+    ok(s.w === 4000 && s.h === 4001 && s.cols.length === 4000 && s.rows[0][3999] === 'z' && s.rows[4000][0] === 'b', '…its size is still the true one, and every cell is there')
+    const text = spec.toMd!({ id: 'x', type: 'table', rows } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).join('\n')
+    ok(text.length < 1_000_000, '…nor is it squared by an export')
+    const back = parseNote(text, '').blocks[0].rows as string[][]
+    ok(back.length === 4001 && back[0].length === 4000 && back[4000][0] === 'b' && held(back) < 300_000, '…or by reading that export back')
+  }
+  type Size = { rows: number; cols: number; top?: number }
+  const drawn = (w: number, h: number, want?: Size) => (modelNow as Record<string, unknown> as { tableDrawn?: (t: { w: number; h: number }, want?: Size) => Size }).tableDrawn?.({ w, h }, want) ?? { rows: -1, cols: -1 }
+  ok(drawn(80, 1000).rows === TABLE_MAX_ROWS && drawn(80, 1000).cols === TABLE_MAX_COLS,
+    'a generated file cannot ask the renderer for an unbounded number of rows or columns')
+  ok(drawn(80, 1000, { rows: 800, cols: 32 }).rows === 800 && drawn(2, 3, { rows: Infinity, cols: Infinity }).rows === 3,
+    '…until somebody asks for more of it, and never past its end')
+  ok(drawn(2, 1000, { rows: 400, cols: 32, top: 990 }).top === 600 && drawn(2, 1000, { rows: 400, cols: 32, top: -5 }).top === 0 && drawn(2, 1000).top === 0,
+    'the rows drawn can start further down, and stay inside the table')
+
+  // THE BUTTON UNDER A TABLE draws all of it, or a bounded step of a very big one
+  // that still gets to the end.
+  {
+    const more = (modelNow as Record<string, unknown> as { drawMore?: (t: { w: number; h: number }, now: Size) => Size }).drawMore ?? (() => ({ rows: Infinity, cols: Infinity }))
+    ok(more({ w: 100, h: 1000 }, drawn(100, 1000)).rows === Infinity, 'a table of 100 columns by 1,000 rows is drawn whole by one press')
+    for (const [w, h] of [[10_000, 10_000], [1, 1_000_000], [1_000_000, 1], [50, 20_000], [33_333, 2]]) {
+      let now = drawn(w, h), presses = 0, most = 0, back = false
+      while ((now.rows < h || now.cols < w) && presses < 2000) {
+        const next = drawn(w, h, more({ w, h }, now))
+        most = Math.max(most, next.rows * next.cols - now.rows * now.cols)
+        back ||= next.rows < now.rows || next.cols < now.cols
+        now = next
+        presses++
+      }
+      ok(most <= 100_000 && !back && now.rows === h && now.cols === w, `${w} columns by ${h} rows: no press adds over 100,000 cells or takes any away, and pressing on gets to all of it`)
+    }
+  }
+  // MANY TABLES IN ONE NOTE share the blanks made up to square them
+  {
+    const one = `|${' a |'.repeat(440)}\n|${'---|'.repeat(440)}\n${'| b |\n'.repeat(440)}`
+    const tables = parseNote(`${one}\n`.repeat(8), '').blocks.filter((b) => b.type === 'table')
+    const cells = tables.flatMap((b) => (b.rows as string[][]).flat())
+    ok(cells.length < 250_000, '8 tables with one wide row each: a note is not squared table by table')
+    ok(tables.length === 8 && cells.filter((c) => c === 'b').length === 8 * 440, '…and every cell of them is read')
+  }
 
   // THE FALLBACK IS THE WHOLE OF ADDITIVITY FOR A NEW BLOCK TYPE. A build that
   // predates this one has no 'table' case, so it renders `html` — and if there
@@ -5204,6 +5319,21 @@ function fsTable(f: string): string {
       { id: '2', type: 'divider' },
       { id: '3', type: 'p', html: 'b' },
     ]).length === 2, 'a divider starts a second, untitled slide')
+  }
+
+  // --- 3b. a table that goes on over many slides repeats its columns and header
+  // on each. Two of these were 750 slides of 3,000 columns: bounded for the page.
+  {
+    const big = (id: string) => ({ id, type: 'table', rows: [Array.from({ length: 3000 }, (_, i) => `h${i}`), ...Array.from({ length: 3000 }, (_, i) => [`r${i}`])] })
+    const out = pageToDeck(deckDoc([page([big('a'), big('b'), { id: 'c', type: 'table', rows: Array.from({ length: 40 }, (_, i) => [`s${i}`, 'x']) }])]), 'p1', { docId: 'd', now: '' })
+    const tables = out.doc.slides.flatMap((s) => s.elements).filter((e) => e.type === 'table') as unknown as Array<{ columns: unknown[]; rows: Array<{ cells: Array<{ html: string }> }> }>
+    const held = tables.reduce((n, x) => n + x.columns.length + x.rows.reduce((m, r) => m + r.cells.length, 0), 0)
+    ok(held < 300_000, 'big tables do not repeat a wide header over hundreds of slides')
+    const words = new Map<string, number>()
+    for (const x of tables) for (const r of x.rows) for (const c of r.cells) words.set(c.html, (words.get(c.html) ?? 0) + 1)
+    ok(Array.from({ length: 3000 }, (_, i) => words.get(`r${i}`)).every((n) => n === 2), '…every row of them is in the deck once')
+    ok(out.notes.some((n) => (n.code as string) === 'table-long' && n.n === 2), '…and the export says that the last slide holds the rest')
+    ok(tables.filter((x) => x.rows.some((r) => /^s\d/.test(r.cells[0].html))).length > 1, '…while an ordinary long table after them is still split')
   }
 
   // --- 4. NO NETWORK (PLATFORM §1). Nothing the deck carries may be fetchable.

@@ -869,6 +869,9 @@ button.sp-callout-chip:hover { text-decoration: underline; text-underline-offset
 .sp-tb-cell::after { content: ''; display: inline-block; width: 0; height: 1.5em; vertical-align: text-bottom; }
 .sp-tb-cell:focus { outline: 2px solid var(--blue); outline-offset: -2px; }
 
+/* "Showing 400 of 1000 rows." under a table that is not all drawn */
+.sp-tb-more { margin: 6px 0 0; font-size: 13px; color: var(--muted); position: sticky; inset-inline-start: 0; }
+
 /* the tools ride over the block like .sp-imgtools, and appear on hover/focus */
 .sp-tb-tools {
   position: absolute; inset-block-start: -13px; inset-inline-end: 0;
@@ -1290,7 +1293,7 @@ a.sp-embed-src:hover { color: var(--ink); text-decoration: underline; }
     color-scheme: only light !important;
   }
   .sp-bar, .bkp, .sp-side, .sp-insp, .sp-banner, .sp-gutter, .sp-scrim, .sp-langchip { display: none !important; }
-  .sp-tb-tools, .sp-tb-grip { display: none !important; }
+  .sp-tb-tools, .sp-tb-grip, .sp-tb-more button { display: none !important; }
   .sp-main { overflow: visible; --sp-pad-x: 0px; --sp-pad-y: 0px; padding: 0; background: #fff; }
   .sp-toggle-body[hidden] { display: block !important; }  /* toggles print OPEN */
   .sp-b-h1, .sp-b-h2, .sp-b-h3, .sp-title { break-after: avoid; }
@@ -1623,7 +1626,7 @@ a.sp-embed-src:hover { color: var(--ink); text-decoration: underline; }
 }
 .sp-findbar .sp-find { width: 190px; }
 .sp-findcount { font-size: 12px; color: var(--muted); min-width: 68px; text-align: center; }
-.sp-b.sp-hit { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 4px; transition: background .5s; }
+.sp-b.sp-hit, .sp-tb-cell.sp-hit, .sp-title.sp-hit { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 4px; transition: background .5s; }
 
 /* ————— reading view ————— */
 .sp-app.sp-reading .sp-main { --sp-pad-y: 56px; padding-top: var(--sp-pad-y); }
