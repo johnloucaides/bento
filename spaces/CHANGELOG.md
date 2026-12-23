@@ -14,6 +14,30 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **Big tables, pastes, undo and Replace no longer lose what you wrote.** Four
+  ways this app could drop words with nothing said, all fixed; the file format
+  is unchanged.
+
+  *Tables.* A table past 400 rows or 32 columns was cut down to that size by the
+  first character typed in it, and by export. Those numbers now limit only what
+  is DRAWN. The page says "Showing 400 of 1000 rows." with a **Show all**
+  button, printing draws everything, and every edit and export works on the
+  whole table. An older version still cuts such a table if you edit it there.
+
+  *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
+  kinds, in one undo step. Before, they ran together into one paragraph when you
+  clicked away, and a pasted table vanished. Markdown is read as markdown; cells
+  copied from a spreadsheet become a table, or fill the table you paste them in.
+  Pasting a single line works as it did.
+
+  *Undo.* The last change can always be undone. In a space whose text and
+  embedded apps passed 24 MB, Undo was greyed out for good. An embedded app's
+  own document is no longer copied into every step.
+
+  *Find & replace.* Both now work on the words you see, in page titles, table
+  cells and link cards too. Replacing `&` or `amp` used to damage every `&`,
+  `<` and `>` in the space, and a `<` in the new words became markup.
+
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start
   date to its due date, with today marked and overdue work outlined; `workload`

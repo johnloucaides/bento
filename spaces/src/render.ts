@@ -9,7 +9,7 @@
 // story, native ⌘F, print fidelity and lossless markdown export at once, from
 // one decision.
 
-import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, linkCard, coverSrc } from './model'
+import { type SpacesDoc, type Page, type Block, loadsRemotely, assetValue, tableOf, tableDrawn, type TableDrawn, type TableShape, linkCard, coverSrc } from './model'
 import { proceduralCoverSvg, proceduralCoverFor } from './procedural'
 import { sanitizeInline, inertBody, esc } from './sanitize'
 import { decorateTags } from './tags.ts'
@@ -65,6 +65,11 @@ export interface RenderOpts {
    * it would travel to the next person the file is mailed to.
    */
   allowRemote?: (src: string) => boolean
+  /**
+   * How much of this table to draw, when it is more than the caps
+   * (model.ts `tableDrawn`). View state, never a document field.
+   */
+  tableDrawn?: (blockId: string) => TableDrawn | undefined
   /**
    * The pages already open above this render, host page first — the embed
    * cycle and depth guard (embed.ts `viewEmbed`).
@@ -680,7 +685,9 @@ export function renderBlock(b: Block, doc: SpacesDoc, opts: RenderOpts = {}, cal
  * that swallows the click.
  */
 function renderTable(b: Block, opts: RenderOpts): HTMLElement {
-  const t = tableOf(b)
+  const shape = tableOf(b)
+  const drawn = tableDrawn(shape, opts.tableDrawn?.(b.id))
+  const cols = shape.cols.slice(0, drawn.cols)
   const wrap = document.createElement('div')
   // A wide table SCROLLS rather than widening the prose column: the measure is
   // the document's, and a five-column table must not push the paragraph above
@@ -688,9 +695,10 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   wrap.className = 'sp-tb-wrap'
   const table = document.createElement('table')
   table.className = 'sp-tb'
-  const total = t.cols.reduce((s, n) => s + n, 0) || t.w
+  // over the columns DRAWN, so they fill the table's width
+  const total = cols.reduce((s, n) => s + n, 0) || drawn.cols
   const group = document.createElement('colgroup')
-  for (const w of t.cols) {
+  for (const w of cols) {
     const col = document.createElement('col')
     col.style.width = `${((w / total) * 100).toFixed(3)}%`
     group.appendChild(col)
@@ -698,16 +706,16 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   table.appendChild(group)
 
   const body = document.createElement('tbody')
-  t.rows.forEach((row, r) => {
-    const head = t.header && r === 0
+  shape.rows.slice(0, drawn.rows).forEach((row, r) => {
+    const head = shape.header && r === 0
     const tr = document.createElement('tr')
-    row.forEach((cell, c) => {
+    row.slice(0, drawn.cols).forEach((cell, c) => {
       const td = document.createElement(head ? 'th' : 'td')
       td.className = 'sp-tb-cell'
       td.dataset.r = String(r)
       td.dataset.c = String(c)
       if (head) td.setAttribute('scope', 'col')
-      if (t.colAlign[c]) td.style.textAlign = t.colAlign[c]
+      if (shape.colAlign[c]) td.style.textAlign = shape.colAlign[c]
       // per cell, for the reason text blocks carry it: a table of Arabic terms
       // beside English ones must lay each column out by what is IN it
       td.dir = 'auto'
@@ -735,7 +743,29 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   })
   table.appendChild(body)
   wrap.appendChild(table)
+  if (drawn.rows < shape.h || drawn.cols < shape.w) wrap.appendChild(tableMore(b, shape, drawn, opts))
   return wrap
+}
+
+/** What the drawing left out, with the true count. Said on every surface, and
+ *  with a button that draws the rest where there is an app to press it in. */
+function tableMore(b: Block, shape: TableShape, drawn: TableDrawn, opts: RenderOpts): HTMLElement {
+  const p = document.createElement('p')
+  p.className = 'sp-tb-more'
+  p.contentEditable = 'false'
+  const said: string[] = []
+  if (drawn.rows < shape.h) said.push(t('Showing {n} of {total} rows.', { n: drawn.rows, total: shape.h }))
+  if (drawn.cols < shape.w) said.push(t('Showing {n} of {total} columns.', { n: drawn.cols, total: shape.w }))
+  p.append(said.join(' '))
+  if (!opts.printing) {
+    const all = document.createElement('button')
+    all.type = 'button'
+    all.className = 'sp-btn'
+    all.dataset.tableAll = b.id
+    all.textContent = t('Show all')
+    p.append(' ', all)
+  }
+  return p
 }
 
 /**

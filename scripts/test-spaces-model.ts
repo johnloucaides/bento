@@ -34,7 +34,9 @@ import {
   commentsOn, unresolvedOn,
   type SpacesDoc,
 } from '../spaces/src/model.ts'
+import * as modelNow from '../spaces/src/model.ts'
 import nodeFs from 'node:fs'
+import * as findNow from '../spaces/src/findreplace.ts'
 import { countOutsideTags, replaceOutsideTags } from '../spaces/src/findreplace.ts'
 import {
   DEFAULT_FIELDS, fieldsOf, fieldByKey, optionOf, propHtml, propBlock,
@@ -894,16 +896,17 @@ for (const [label, input, err] of [
 // readout, the count in the confirmation and the count of things that change
 // must be one number. They were three: the readout counted matching BLOCKS
 // ("2 found"), the dialog quoted that as "2 occurrences", and the sweep then
-// changed 4. Counting from `textOf()` would have been wrong in the other
-// direction — a needle split across markup reads as one word but cannot be
-// replaced, so it would promise a change that never happens.
+// changed 4. A needle split across marks (`wid<b>get</b>`) reads as one word,
+// so it is found AND replaced: the new words go where the first letter was.
 //
-// Both functions now share one traversal, and this pins them together.
+// Both functions share one traversal, and this pins them together.
 {
   const cases: Array<[string, number]> = [
     ['Widget and widget and WIDGET', 3],       // case-insensitive
     ['a <b>widget</b> inside markup', 1],      // inside a tag's content
-    ['wid<b>get</b> split across tags', 0],    // NOT replaceable, so not counted
+    ['wid<b>get</b> split across tags', 1],    // one word to a reader
+    ['wid<br>get on two lines', 0],            // two words to a reader
+    ['\u0130\u0130 widget', 1],                // a letter whose lowercase is longer
     ['<b>widget</b><i>widget</i>', 2],
     ['nothing here', 0],
     ['widgetwidget', 2],                       // adjacent, no overlap-skipping
@@ -925,6 +928,39 @@ for (const [label, input, err] of [
   // markup must survive the sweep untouched
   ok(replaceOutsideTags('a <b class="x">widget</b>!', 'widget', 'gadget') === 'a <b class="x">gadget</b>!',
     'tags and their attributes are preserved verbatim')
+
+  // WHAT IS SEARCHED IS WHAT IS SHOWN. The html spells `&` as `&amp;`, and a
+  // sweep over that spelling turned "R&D" into "Randamp;D".
+  const swap = (html: string, needle: string, to: string) => `${countOutsideTags(html, needle)} ${replaceOutsideTags(html, needle, to)}`
+  const rows: Array<[string, string, string, string]> = [
+    ['R&amp;D', '&', 'and', '1 RandD'],
+    ['R&amp;D', 'amp', 'x', '0 R&amp;D'],
+    ['a &lt; b', '<', 'under', '1 a under b'],
+    ['5&nbsp;km', '5 km', '8 km', '1 8 km'],
+    ['one', 'one', '<b>two</b> & <img src=x>', '1 &lt;b&gt;two&lt;/b&gt; &amp; &lt;img src=x&gt;'],
+    ['\u0130\u0130\u0130 target now', 'target', 'goal', '1 \u0130\u0130\u0130 goal now'],
+    ['one', 'one', '$& $1', '1 $&amp; $1'],
+  ]
+  for (const [html, needle, to, want] of rows) {
+    const got = swap(html, needle, to)
+    ok(got === want, `"${needle}" to "${to}" in ${html} → ${got} (expected ${want})`)
+  }
+
+  // …and every block's words, wherever the block keeps them
+  type Hit = { r?: number; c?: number; locked?: boolean }
+  const find = (b: Block, needle: string): Hit[] => (findNow as Record<string, unknown> as { findInBlock?: (b: Block, n: string) => Hit[] }).findInBlock?.(b, needle) ?? []
+  const put = (b: Block, needle: string, to: string): number => (findNow as Record<string, unknown> as { replaceInBlock?: (b: Block, n: string, t: string) => number }).replaceInBlock?.(b, needle, to) ?? -1
+  const table: Block = { id: 't', type: 'table', html: '' }
+  writeTable(table, { rows: [['Q&amp;A', 'b'], ['c', '<b>old</b> old']], cols: [1, 1], colAlign: ['', ''], header: true })
+  const at = find(table, 'old')
+  ok(at.length === 2 && at.every((h) => h.r === 1 && h.c === 1), 'a hit in a table says which cell')
+  ok(put(table, 'old', 'new') === 2 && (table.rows as string[][])[1][1] === '<b>new</b> new' && table.html === 'Q&amp;A · b<br>c · <b>new</b> new',
+    'replacing in a table changes its cells, and the fallback html with them')
+  const status = propBlock(fieldByKey(DEFAULT_FIELDS, 'status')!, 'doing', 'x')
+  const word = 'progress'
+  const was = JSON.stringify(status)
+  ok(find(status, word).every((h) => h.locked) && find(status, word).length > 0 && put(status, word, 'zzz') === 0 && JSON.stringify(status) === was,
+    'a status is found and never rewritten: its words are drawn from the field')
 }
 
 // ---- every topbar action stays reachable at every width --------------------
@@ -1302,9 +1338,24 @@ for (const [label, input, err] of [
     'an alignment this build does not know reads as none, and the known one survives')
   ok(t({}).header === true && t({ header: false }).header === false,
     'ABSENT header means TRUE — a pipe table always has one, so that is the case with no field')
-  ok(t({ rows: Array.from({ length: 500 }, () => ['a']) }).h === TABLE_MAX_ROWS,
-    'a generated file cannot ask the renderer for an unbounded number of rows')
-  ok(t({ rows: [Array.from({ length: 80 }, () => 'a')] }).w === TABLE_MAX_COLS, '…or columns')
+  // THE CAPS ARE FOR DRAWING, NEVER FOR DATA. tableOf used to clip to them, and
+  // every edit writes back what tableOf read, so one keystroke in a 1,000-row
+  // table deleted 600 rows.
+  const big = t({ rows: Array.from({ length: 1000 }, (_, r) => Array.from({ length: 80 }, (_, c) => `${r}.${c}`)) })
+  ok(big.h === 1000 && big.w === 80 && big.rows[999]?.[79] === '999.79' && big.cols.length === 80,
+    'a table past the drawing caps reads back whole: every row, every column')
+  {
+    const b: Block = { id: 'x', type: 'table' }
+    writeTable(b, big)
+    ok((b.rows as string[][]).length === 1000 && String(b.html).endsWith('999.79'), '…and so it is written whole')
+    ok(spec.toMd!({ ...b } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).length >= 1001, '…and exported whole')
+  }
+  type Size = { rows: number; cols: number }
+  const drawn = (w: number, h: number, want?: Size) => (modelNow as Record<string, unknown> as { tableDrawn?: (t: { w: number; h: number }, want?: Size) => Size }).tableDrawn?.({ w, h }, want) ?? { rows: -1, cols: -1 }
+  ok(drawn(80, 1000).rows === TABLE_MAX_ROWS && drawn(80, 1000).cols === TABLE_MAX_COLS,
+    'a generated file cannot ask the renderer for an unbounded number of rows or columns')
+  ok(drawn(80, 1000, { rows: 800, cols: 32 }).rows === 800 && drawn(2, 3, { rows: Infinity, cols: Infinity }).rows === 3,
+    '…until somebody asks for more of it, and never past its end')
 
   // THE FALLBACK IS THE WHOLE OF ADDITIVITY FOR A NEW BLOCK TYPE. A build that
   // predates this one has no 'table' case, so it renders `html` — and if there

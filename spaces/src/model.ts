@@ -1069,8 +1069,10 @@ export function loadsRemotely(src: string, doc: SpacesDoc): boolean {
 // hold a `#p/` link — is squarely on this side of it. The DATABASE case already
 // shipped, as the tracker (doc.fields + prop + view blocks), and is not this.
 
-/** The upper bound on a table's shape. A file can be hand-edited or generated,
- *  and the renderer should not be asked for a hundred thousand cells. */
+/** How much of a table is DRAWN before somebody asks for the rest. A file can
+ *  be hand-edited, generated or imported, and the renderer should not be asked
+ *  for a hundred thousand cells. A drawing cap and nothing else: `tableOf`
+ *  answers with every row, because its callers write what it returns. */
 export const TABLE_MAX_COLS = 32
 export const TABLE_MAX_ROWS = 400
 
@@ -1096,13 +1098,19 @@ export interface TableShape {
  * It normalises AT READ TIME and never by rewriting the document — the same
  * choice `effectiveParents` makes, for the same reason: two readers of one file
  * agree without exchanging an op, and merely opening a space repairs nothing.
+ *
+ * EVERY ROW AND COLUMN, always. This used to clip at the drawing caps, and
+ * since every edit reads a shape here and writes it back through `writeTable`,
+ * one keystroke in a 1,000-row table deleted 600 rows from the file. What to
+ * draw is `tableDrawn`'s question, and only the renderer asks it.
  */
 export function tableOf(b: Block): TableShape {
   const raw = Array.isArray(b.rows) ? (b.rows as unknown[]) : []
   const asRow = (r: unknown): string[] =>
-    (Array.isArray(r) ? r : []).slice(0, TABLE_MAX_COLS).map((c) => (typeof c === 'string' ? c : ''))
-  let rows = raw.slice(0, TABLE_MAX_ROWS).map(asRow)
-  const w = Math.max(1, ...rows.map((r) => r.length))
+    (Array.isArray(r) ? r : []).map((c) => (typeof c === 'string' ? c : ''))
+  let rows = raw.map(asRow)
+  // a reduce, not a spread: a spread of 200,000 rows overflows the stack
+  const w = rows.reduce((n, r) => Math.max(n, r.length), 1)
   rows = rows.map((r) => (r.length === w ? r : [...r, ...Array(w - r.length).fill('')]))
   if (!rows.length) rows = [Array(w).fill('')]
   const num = (v: unknown): number => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? v : 1)
@@ -1112,6 +1120,18 @@ export function tableOf(b: Block): TableShape {
   const colAlign = Array.from({ length: w }, (_, i) =>
     al[i] === 'left' || al[i] === 'center' || al[i] === 'right' ? String(al[i]) : '')
   return { rows, cols, colAlign, header: b.header !== false, w, h: rows.length }
+}
+
+/** How many rows and columns of a table to draw. */
+export interface TableDrawn { rows: number; cols: number }
+
+/** The first `rows` x `cols` of a table are drawn: the caps, or `want` when a
+ *  reader has asked for more of this one (editor) or for all of it (print). */
+export function tableDrawn(t: Pick<TableShape, 'w' | 'h'>, want?: TableDrawn): TableDrawn {
+  return {
+    rows: Math.min(t.h, Math.max(TABLE_MAX_ROWS, want?.rows ?? 0)),
+    cols: Math.min(t.w, Math.max(TABLE_MAX_COLS, want?.cols ?? 0)),
+  }
 }
 
 /**

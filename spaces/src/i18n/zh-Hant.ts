@@ -11,6 +11,10 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hant: Catalog = {
+  "Showing {n} of {total} rows.": "顯示 {total} 列中的 {n} 列。",
+  "Showing {n} of {total} columns.": "顯示 {total} 欄中的 {n} 欄。",
+  "Show all": "全部顯示",
+  "That text comes from another page or field — change it there": "這段文字來自其他頁面或欄位，請在那裡修改",
   "A card for an address you type": "為你輸入的網址產生的卡片",
   "A card that opens a page": "開啟某個頁面的卡片",
   "A daily entry can be saved as a template too — its date is not saved with it.": "每日條目也可以儲存為範本——它的日期不會一起儲存。",

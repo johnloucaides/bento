@@ -18,6 +18,10 @@
 import type { Catalog } from '../i18n'
 
 export const pt: Catalog = {
+  "Showing {n} of {total} rows.": "Mostrando {n} de {total} linhas.",
+  "Showing {n} of {total} columns.": "Mostrando {n} de {total} colunas.",
+  "Show all": "Mostrar tudo",
+  "That text comes from another page or field — change it there": "Esse texto vem de outra página ou de um campo — altere-o lá",
   "A card for an address you type": "Um cartão para um endereço que você digita",
   "A card that opens a page": "Um cartão que abre uma página",
   "A daily entry can be saved as a template too — its date is not saved with it.": "Uma entrada diária também pode ser salva como modelo — a data dela não é salva junto.",

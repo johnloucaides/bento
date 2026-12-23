@@ -11,6 +11,10 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "Showing {n} of {total} rows.": "{total} 行のうち {n} 行を表示しています。",
+  "Showing {n} of {total} columns.": "{total} 列のうち {n} 列を表示しています。",
+  "Show all": "すべて表示",
+  "That text comes from another page or field — change it there": "このテキストは別のページまたはフィールドのものです。元の場所で変更してください",
   "A card for an address you type": "入力したアドレスのカード",
   "A card that opens a page": "ページを開くカード",
   "A daily entry can be saved as a template too — its date is not saved with it.": "日次のページもテンプレートとして保存できます。その日付は保存されません。",
