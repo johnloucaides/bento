@@ -169,6 +169,71 @@ H('a paste that adds rows AND fills them reaches the other side')
   sA.stop?.(); sB.stop?.()
 }
 
+H('a long run of new rows stays small on the wire, and in order')
+{
+  const { insertRowsAt } = await import('../dash/src/rowcol.ts')
+  type Sheet = { rids: number[][]; data: { v: { v: unknown[] } } }
+  const sheet = (s: { doc: DashDoc }) => s.doc.sheets[0] as unknown as Sheet
+  // rows and values in ONE commit: what a paste past the last row does, in every
+  // open workbook, shared or not. The frames are read off a second transport.
+  const paste = (n: number, at: number) => {
+    const S = new Store(book(`d-${Math.random()}`)), s = session(new SyncSession(S))
+    const sent: Rec[] = []
+    s.addTransport(() => ({ send: (f: Rec) => sent.push(f), close() {} }))
+    const patches = insertRowsAt(sheet(S) as never, at, n)
+    const rids = (patches[0] as { rids: number[] }).rids
+    const t = performance.now()
+    S.commit([...patches, { op: 'setCells', sheet: 'sh', col: 'v', rids, v: rids.map((_, i) => i) }] as never)
+    const ms = Math.round(performance.now() - t)
+    const ops = sent.filter((f) => f.t === 'ops').flatMap((f) => f.ops as Array<{ op: string; ord?: string[] }>)
+    s.stop?.()
+    return { v: sheet(S).data.v.v, ms, bytes: JSON.stringify(ops).length, ord: ops.find((o) => o.op === 'rins')?.ord ?? [] }
+  }
+  const small = paste(3000, 1)
+  const longest = small.ord.reduce((m, k) => Math.max(m, k.length), 0)
+  ok(small.ord.length === 3000 && longest < 40, `3,000 rows: no key is longer than 40 characters (${longest})`)
+  ok(small.ord.every((k, i) => !i || small.ord[i - 1] < k), 'and the keys are in row order')
+  // Keys that chain grow with the SQUARE of the run: the big one would exhaust memory.
+  const n = 150_000
+  const big = longest < 40 ? paste(n, 0) : null
+  ok(big?.v.length === n + 1 && big.v[n - 1] === n - 1, `${n} rows above the first one all land`)
+  ok(!!big && big.bytes < 100 * n, `in ${((big?.bytes ?? NaN) / 1e6).toFixed(1)} MB on the wire`)
+  // generous: about a second here, and minutes when any step rescans the run
+  ok(!!big && big.ms < 20_000, `and ${big?.ms} ms`)
+
+  // Two people paste into the same gap before hearing from each other.
+  const base = book(`d-${Math.random()}`)
+  const A = new Store(clone(base)), sA = session(new SyncSession(A))
+  const B = new Store(clone(base)), sB = session(new SyncSession(B))
+  await settle(60)
+  const put = (S: typeof A, tag: number) => {
+    const patches = insertRowsAt(sheet(S) as never, 0, 80)
+    const rids = (patches[0] as { rids: number[] }).rids.map((_, i) => tag + i)
+    S.commit([{ ...patches[0], rids }, { op: 'setCells', sheet: 'sh', col: 'v', rids, v: rids }] as never)
+  }
+  put(A, 1000); put(B, 2000)
+  await settle(120)
+  const seq = sheet(A).data.v.v as number[]
+  ok(seq.length === 161 && JSON.stringify(seq) === JSON.stringify(sheet(B).data.v.v), `both end with the same ${seq.length} rows in the same order`)
+  ok(seq.slice(0, 160).filter((x, i) => i && x !== seq[i - 1] + 1).length === 1, 'and neither block is interleaved with the other')
+  sA.stop?.(); sB.stop?.()
+}
+
+H('a frame that cannot be sent does not cost the edit')
+{
+  const S = new Store(book(`d-${Math.random()}`)), s = session(new SyncSession(S))
+  const sent: Rec[] = []
+  let full = false
+  s.addTransport(() => ({ kind: 'full', send() { if (full) throw new Error('Data cannot be cloned, out of memory') }, close() {} }))
+  s.addTransport(() => ({ kind: 'fine', send: (f: Rec) => sent.push(f), close() {} }))
+  full = true
+  let threw = ''
+  try { S.commit({ op: 'setTitle', title: 'kept' } as never) } catch (e) { threw = String(e) }
+  ok(!threw && S.doc.title === 'kept' && S.canUndo, `the edit lands and can be undone (${threw || S.doc.title})`)
+  ok(sent.some((f) => f.t === 'ops'), 'and the other transport still gets it')
+  s.stop?.()
+}
+
 H('a remote op or snapshot adopts no never-synced field')
 {
   const HOSTILE: Rec = {
