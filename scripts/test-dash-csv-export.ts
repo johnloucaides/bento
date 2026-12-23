@@ -42,6 +42,8 @@ for (const [v, want] of [
   ['@SUM(A1)', "'@SUM(A1)"],
   ['\t=1', "'\t=1"],
   ['\r=1', `"'\r=1"`],
+  // not text, but it exports as text: only a file made by hand holds one
+  [['=cmd|calc'], "'=cmd|calc"],
 ] as const) {
   ok(csvField(v) === want, `${JSON.stringify(v)} → ${JSON.stringify(csvField(v))}`)
 }

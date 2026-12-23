@@ -19,11 +19,14 @@ import { readCell } from './store.ts'
 import type { DashDoc, TableSheet } from './model.ts'
 
 const TRIGGER = /^[=+\-@\t\r]/
+// Everything ELSE is escaped, not only strings: a file somebody made by hand can
+// hold ['=x'] in a cell, and String() of that is the bare formula.
+const SAFE = new Set(['number', 'bigint', 'boolean'])
 
 export function csvField(v: unknown): string {
   if (v === null || v === undefined) return ''
   let s = typeof v === 'string' ? v : String(v)
-  if (typeof v === 'string' && TRIGGER.test(s)) s = `'${s}`
+  if (!SAFE.has(typeof v) && TRIGGER.test(s)) s = `'${s}`
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
