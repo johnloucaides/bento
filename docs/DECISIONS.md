@@ -18720,6 +18720,7 @@ and its mutant rig.
 - **A long selection is edited off the page** (`slides/src/editor/bigedit.ts`). One pasted box now holds thousands
   of lines, and the browser lays the box out again for each node an edit removes or moves: typing over 2,000 lines
   took 14 s, bold 40 s. Past 300 nodes the edit runs on a copy, which is swapped in. The browser's undo does not
-  see that, so the module keeps its own steps and puts the same nodes back. Capping the lines of a pasted box
-  instead was rejected: it costs the author text. Still the browser's, and slow: a heading or list over part of
-  such a box, or a heading over a list of hundreds of items.
+  see that, nor the links and lists converted while typing, so the module keeps every state of the open box, and
+  from the first such edit until the box closes undo and redo are its own. Mixing them with the browser's steps lost
+  text. Capping the lines of a pasted box instead was rejected: it costs the author text. Still the browser's, and
+  slow: a heading or list over part of such a box, or a heading over a list of hundreds of items.

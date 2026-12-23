@@ -8,9 +8,10 @@
  * lines took 14 s, making them bold 40 s. Past BIG nodes the edit is done on a
  * COPY of the box, off the page, and the copy is swapped in: one layout.
  *
- * The browser's undo stack does not see a swap, so this keeps its own steps. ⌘Z
- * puts the SAME nodes back, which is why older browser steps, which point into
- * them, still work after it.
+ * The browser's undo stack does not see a swap, nor what markdown.ts, typedlist.ts
+ * and listindent.ts convert. So every state of the box is kept here as it goes by,
+ * and from the first swap until the box closes ⌘Z and ⇧⌘Z step through these.
+ * Before one they stay the browser's.
  *
  * Left to the browser: a heading or list over PART of a box, and one over text
  * that already holds lists it would have to take apart.
@@ -26,22 +27,89 @@ const INLINE: Record<string, string> = {
 }
 const LISTS: Record<string, string> = { insertUnorderedList: 'ul', insertOrderedList: 'ol' }
 
-type Points = [Node, number, Node, number]
-interface Step {
-  nodes: Node[]; sel: Points | null // the side that is not on the page
-  here: string // what the box holds right after the swap
-  typed: boolean // a browser edit followed at once: one step to the author
+/** States kept, as many as the browser keeps steps. */
+const KEPT = 1000
+/** Edits that make one step while they follow one another at the caret. */
+const RUNS = new Set(['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'])
+
+/** Where in the box: child numbers from the root down, then the offset in a text, or -1. */
+type Point = number[]
+interface State { html: string; sel: Point[] }
+interface History {
+  now: State; undo: State[]; redo: State[]
+  run: string // the kind of edit the next one may join
+  open: boolean // a swap the edit that follows at once belongs to
+  own: boolean // ⌘Z is ours
 }
-interface Steps { undo: Step[]; redo: Step[] }
-const steps = new WeakMap<HTMLElement, Steps>()
+const histories = new WeakMap<HTMLElement, History>()
 
 const isBlock = (n: Node) => BLOCK.has(n.nodeName)
-/** An empty box holds nothing, or one <br>. */
-const content = (root: HTMLElement) => root.innerHTML.replace(/\u200b/g, '').replace(/^<br>$/, '')
 
-function points(): Points | null {
+/** How many nodes end at `n`, as the box reads back from its html: neighbouring texts are one. */
+function count(n: Node | null): number {
+  let c = 0, inText = false
+  for (; n; n = n.previousSibling) {
+    if (!(n instanceof Text)) { c++; inText = false } else if (n.data) { if (!inText) c++; inText = true }
+  }
+  return c
+}
+
+function pointOf(root: HTMLElement, node: Node, off: number): Point {
+  const at: Point = []
+  if (node instanceof Text) {
+    let p = node.previousSibling
+    for (; p instanceof Text; p = p.previousSibling) off += p.length
+    at.push(count(p), off)
+    node = node.parentNode!
+  } else at.push(count(node.childNodes[off - 1] ?? null), -1)
+  for (; node !== root; node = node.parentNode!) at.unshift(count(node.previousSibling))
+  return at
+}
+
+/** The selection in `root`, from its anchor to its focus. */
+function points(root: HTMLElement): Point[] {
   const s = document.getSelection()
-  return s?.anchorNode && s.focusNode ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null
+  if (!s?.anchorNode || !s.focusNode || !root.contains(s.anchorNode) || !root.contains(s.focusNode)) return []
+  return [pointOf(root, s.anchorNode, s.anchorOffset), pointOf(root, s.focusNode, s.focusOffset)]
+}
+
+function find(root: HTMLElement, at: Point): [Node, number] {
+  let n: Node = root
+  for (const i of at.slice(0, -2)) n = n.childNodes[i] ?? n
+  const [i, off] = at.slice(-2)
+  const t = n.childNodes[i]
+  return off >= 0 && t instanceof Text ? [t, Math.min(off, t.length)] : [n, Math.min(i, n.childNodes.length)]
+}
+
+function historyOf(root: HTMLElement): History {
+  let h = histories.get(root)
+  if (!h) histories.set(root, h = { now: { html: root.innerHTML, sel: points(root) }, undo: [], redo: [], run: '', open: false, own: false })
+  return h
+}
+
+/** Keep the box as it is now, as a step of its own or as more of the last one. */
+function note(root: HTMLElement, h: History, more = false): boolean {
+  const html = root.innerHTML
+  if (html === h.now.html) return false
+  if (!more && h.undo.push(h.now) > KEPT) h.undo.shift()
+  h.now = { html, sel: points(root) }
+  h.redo = []
+  return true
+}
+
+function travel(root: HTMLElement, h: History, from: 'undo' | 'redo') {
+  // markdown.ts or listindent.ts may have taken its own change back just before
+  if (root.innerHTML === h.undo.at(-1)?.html) h.now = h.undo.pop()!
+  else note(root, h)
+  h.run = ''
+  h.open = false
+  const s = h[from].pop()
+  if (!s) return
+  h[from === 'undo' ? 'redo' : 'undo'].push(h.now)
+  h.now = s
+  still(root, () => { root.innerHTML = s.html })
+  s.html = root.innerHTML // read back, some markup is spelled another way
+  if (s.sel.length) document.getSelection()?.setBaseAndExtent(...find(root, s.sel[0]), ...find(root, s.sel[1]))
 }
 
 /** The selection, when it is inside `root` and spans more than BIG nodes. */
@@ -92,16 +160,17 @@ function copyOf(root: HTMLElement, r: Range): { box: HTMLElement; range: Range }
 /** Put the children of `box` in `root`, select what `range` marks there, and
  *  remember the step. */
 function swap(root: HTMLElement, box: HTMLElement, range: Range, typed: boolean) {
-  const ends: Points = [range.startContainer, range.startOffset, range.endContainer, range.endOffset]
-  const mine = steps.get(root) ?? { undo: [], redo: [] }
-  steps.set(root, mine)
-  const step: Step = { nodes: [...root.childNodes], sel: points(), here: '', typed }
-  place(root, [...box.childNodes])
+  const ends = [range.startContainer, range.startOffset, range.endContainer, range.endOffset] as const
+  const h = historyOf(root)
+  note(root, h)
+  h.now.sel = points(root)
+  still(root, () => root.replaceChildren(...box.childNodes))
   const at = (n: Node) => (n === box ? root : n)
   document.getSelection()?.setBaseAndExtent(at(ends[0]), ends[1], at(ends[2]), ends[3])
-  step.here = content(root)
-  mine.undo.push(step)
-  mine.redo = []
+  h.own = true
+  h.run = ''
+  h.open = typed
+  if (!typed) note(root, h)
 }
 
 /** `dir="auto"` is worked out again for every node that comes or goes: do `fn` without it. */
@@ -109,28 +178,6 @@ function still(root: HTMLElement, fn: () => void) {
   const dir = root.getAttribute('dir')
   root.removeAttribute('dir')
   try { fn() } finally { if (dir !== null) root.setAttribute('dir', dir) }
-}
-
-function place(root: HTMLElement, nodes: Node[]) {
-  const f = document.createDocumentFragment()
-  still(root, () => {
-    root.replaceChildren()
-    for (const n of nodes) f.append(n)
-    root.append(f)
-  })
-}
-
-function step(root: HTMLElement, from: 'undo' | 'redo'): Step | null {
-  const mine = steps.get(root)
-  const s = mine?.[from].at(-1)
-  if (!mine || !s || content(root) !== s.here) return null
-  mine[from].pop()
-  const other: Step = { nodes: [...root.childNodes], sel: points(), here: '', typed: s.typed }
-  place(root, s.nodes)
-  try { if (s.sel) document.getSelection()?.setBaseAndExtent(...s.sel) } catch { /* the browser's own undo shortened a text while it was off the page */ }
-  other.here = content(root)
-  mine[from === 'undo' ? 'redo' : 'undo'].push(other)
-  return s
 }
 
 /** Cutting through an element leaves an empty one behind. */
@@ -344,9 +391,20 @@ export function formatBig(root: HTMLElement, name: string, value = ''): boolean 
 
 /** The handlers a box open for editing needs. ⌘Z and ⇧⌘Z come through `bigKey`. */
 export function wireBigEdits(root: HTMLElement, signal: AbortSignal) {
-  steps.delete(root)
+  histories.delete(root)
+  const h = historyOf(root)
   root.addEventListener('beforeinput', (ev) => {
     const kind = ev.inputType
+    if (kind === 'historyUndo' || kind === 'historyRedo') { // from a menu
+      if (h.own) { ev.preventDefault(); travel(root, h, kind === 'historyUndo' ? 'undo' : 'redo') }
+      return
+    }
+    if (!h.open) {
+      const at = points(root)
+      // the text was converted, or the caret moved: a new step
+      if (note(root, h) || (kind !== 'insertCompositionText' && JSON.stringify(at) !== JSON.stringify(h.now.sel))) h.run = ''
+      h.now.sel = at
+    }
     // a drag moves the text to a point in these very nodes: the browser's
     if (/^delete/.test(kind) ? kind === 'deleteByDrag' : !/^insert(Text|Paragraph|LineBreak)$/.test(kind)) return
     const typing = kind.startsWith('insert')
@@ -356,22 +414,29 @@ export function wireBigEdits(root: HTMLElement, signal: AbortSignal) {
     if (typing) document.execCommand(kind, false, ev.data ?? undefined)
   }, { signal })
   // an input method's text cannot be held back: make room before it starts
-  root.addEventListener('compositionstart', () => { clearBig(root, true, true) }, { signal })
+  root.addEventListener('compositionstart', () => { h.run = ''; clearBig(root, true, true) }, { signal })
   root.addEventListener('input', (ev) => {
     const kind = (ev as InputEvent).inputType
-    const mine = steps.get(root)
-    if (!mine) return
-    // the browser took back what was typed over the selection: so does this
-    if (kind === 'historyUndo') { if (mine.undo.at(-1)?.typed) step(root, 'undo') } else if (kind !== 'historyRedo') mine.redo = []
+    h.open = false
+    if (/^history/.test(kind)) { // the browser's: a state gone by, or one after it
+      const html = root.innerHTML
+      const i = h.undo.map((s) => s.html).lastIndexOf(html)
+      if (i < 0) note(root, h)
+      else { h.now = h.undo[i]; h.undo.length = i }
+      h.run = ''
+      return
+    }
+    note(root, h, RUNS.has(kind) && kind === h.run)
+    h.run = kind
   }, { signal })
 }
 
-/** ⌘Z or ⇧⌘Z / Ctrl+Y. True when it was a step of these, and is done. */
+/** ⌘Z or ⇧⌘Z / Ctrl+Y. True when that was done here, not left to the browser. */
 export function bigKey(root: HTMLElement, ev: KeyboardEvent): boolean {
-  const key = ev.key.toLowerCase()
-  if (key === 'z' && !ev.shiftKey) return !!step(root, 'undo')
-  if (key !== 'y' && key !== 'z') return false
-  return step(root, 'redo')?.typed === false // after a typed one, the browser puts the text back
+  const key = ev.key.toLowerCase(), h = histories.get(root)
+  if (!h?.own || (key !== 'z' && key !== 'y')) return false
+  travel(root, h, key === 'z' && !ev.shiftKey ? 'undo' : 'redo')
+  return true
 }
 
 /** The box or cell the selection is in, open for editing. */

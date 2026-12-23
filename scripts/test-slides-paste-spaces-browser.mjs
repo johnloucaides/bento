@@ -25,7 +25,8 @@
 //      the browser, it was worked out again for every line as the file opened);
 //   8. in such a box: typing over all of it, Delete, bold and a paste over all or
 //      most of it, in proportion too (2,000 lines took 14 s, bold 40 s), with the
-//      text, the formatting and the caret right, and one ⌘Z and ⇧⌘Z for each;
+//      text, the formatting and the caret right, and one ⌘Z and ⇧⌘Z for each, also
+//      once a link, a list or bold was converted after it: undo loses nothing typed;
 //   9. long runs of formulas between fenced blocks: drawn up to a bound, and the
 //      toast says how much was pasted. Plain prose between them stays whole.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -242,6 +243,38 @@ try {
     await press('ControlOrMeta+a')
     await paste({ 'text/plain': 'p\nq' })
     ok(await inner() === 'p<br>q', `a paste over everything replaces it (${await inner()})`)
+    // what the editor converts as it is typed is not in the browser's own undo
+    const rows = Array.from({ length: 400 }, (_, i) => String(i % 10)).join('<br>')
+    const bottom = async (key) => { // until it changes nothing; every state on the way
+      const seen = [await inner()]
+      for (let i = 0; i < 15; i++) seen.push((await press(key)).h)
+      return seen
+    }
+    for (const [what, text] of Object.entries({ 'a link': 'see https://a.example/x now', 'a list': '- item', 'bold': '**bb** next' })) {
+      await leave()
+      await column(400)
+      const at = await p.locator('.ed-stage-scale .bento-el-text').boundingBox(), top = await p.locator('.ed-canvas-wrap').boundingBox()
+      await p.mouse.dblclick(at.x + 20, Math.max(at.y, top.y) + 60)
+      await press('ControlOrMeta+Home')
+      await p.keyboard.type('Mine. ')
+      await press('ControlOrMeta+a')
+      await press('Delete')
+      await p.keyboard.type(text)
+      const end = await inner()
+      const back = await bottom('ControlOrMeta+z')
+      ok(back.some((h) => h.replace('&nbsp;', ' ') === 'Mine. ' + rows) && back.at(-1) === rows, `${what} typed after Delete: undo brings back the text typed before it, then the first text (${JSON.stringify(back.at(-1).slice(0, 40))})`)
+      const forth = await bottom('ControlOrMeta+Shift+z')
+      ok(forth.at(-1) === end, `  and redo goes all the way to the end (${JSON.stringify(forth.at(-1).slice(0, 60))})`)
+    }
+    // a box emptied twice looks the same both times: no step may be skipped
+    await leave()
+    await column(400)
+    await p.keyboard.type('hey you')
+    await press('ControlOrMeta+a')
+    await press('Delete')
+    await paste({ 'text/plain': 'p\nq' })
+    const back = await bottom('ControlOrMeta+z'), forth = await bottom('ControlOrMeta+Shift+z')
+    ok(back.includes('hey you') && back.at(-1) === rows && forth.at(-1) === 'p<br>q', `typed over, deleted, pasted: undo passes every step and redo gets to the end (${[back.includes('hey you'), back.at(-1) === rows, JSON.stringify(forth.at(-1).slice(0, 40))]})`)
   }
   await leave()
 

@@ -129,6 +129,7 @@ anim, charts, i18n, sync), shared by every app.
   copy that is swapped in; `execCommand` there is quadratic. New code that edits the box through
   the selection goes through it: `insertHtml`, `clearBig` before a typed insert, `execFormat` for a command.
   Never put thousands of nodes under a `dir="auto"` element one at a time: `still` lifts the attribute.
+  From the first swap until the box closes, undo there is this module's (states of the html), never the browser's.
 - `src/editor/clipboard.ts` (v0.9.9) — system-clipboard copy/paste. Bento content
   is written as JSON tagged `__bento:"clip"` (kind elements|slides) with referenced
   assets/fonts embedded, so it round-trips across decks/tabs; asset-key collisions

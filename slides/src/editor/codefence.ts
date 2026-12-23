@@ -65,15 +65,31 @@ export const FENCES_MAX = 500
 export const FENCES_CHARS_MAX = 200_000
 
 /** …and so it is once the text between them costs this much to draw: a character
- *  counts 1, a line 10, each `$` 45 (measured). A megabyte of prose fits, a megabyte
- *  of formulas took 40 s and does not. Text past what one box holds is not drawn, so it does not count. */
+ *  counts 1, a line 10, a formula 54 and each character in it 12 more (measured).
+ *  A megabyte of prose fits, a megabyte of formulas took 40 s and does not. Text past what
+ *  one box holds is not drawn, so it does not count. */
 export const FENCES_TEXT_MAX = 1_200_000
 const PART_COUNTED = 64 * 1024
-const lineCost = (l: string) => {
-  let n = l.length + 10
-  for (let i = l.indexOf('$'); i >= 0; i = l.indexOf('$', i + 1)) n += 45
-  for (let i = l.indexOf('\\'); i >= 0; i = l.indexOf('\\', i + 1)) if (l[i + 1] === '(' || l[i + 1] === '[') n += 45
-  return n
+const CLOSER: Record<string, string> = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' }
+/** What each line costs, in order. The formulas are those of maths/delimiters.ts: one
+ *  with display ends may run over twenty lines, a pair of prices is none. */
+function lineCosts(): (l: string) => number {
+  let open = '', from = 0, over = 0
+  return (l) => {
+    let n = l.length + 10
+    if (open === '$' || open === '\\(' || ++over > 20) open = ''
+    for (const { 0: t, index: i } of l.matchAll(/\\[^]|\$\$?/g)) {
+      const ends = open === '$' ? t[0] === '$' && !/\s/.test(l[from] + l[i - 1]) && !/\d/.test(l[i + 1] ?? '') : t === CLOSER[open]
+      if (ends) {
+        n += 54 + (i - from) * 12
+        const next = open === '$' && t === '$$' // one ends, the next begins
+        open = next ? '$' : ''
+        from = i + 2
+      } else if (t in CLOSER && (!open || open === '$')) { open = t; from = i + t.length; over = 0 }
+    }
+    from -= l.length
+    return n
+  }
 }
 
 export type FencePart =
@@ -100,7 +116,7 @@ export function splitFences(text: string, maxCode = Infinity, maxChars = Infinit
     if (a < b) parts.push({ kind: 'text', lines: buf.slice(a, b) })
     buf = []
   }
-  let codes = 0, chars = 0, cost = 0, held = 0
+  let codes = 0, chars = 0, cost = 0, held = 0, costOf = lineCosts()
   let closable = true // no closer below one opener means none below any later one
   for (let i = 0; i < lines.length; i++) {
     const m = fence(lines[i])
@@ -110,6 +126,7 @@ export function splitFences(text: string, maxCode = Infinity, maxChars = Infinit
       if (j < lines.length) {
         flush()
         held = 0
+        costOf = lineCosts()
         codes++
         const lang = codeLanguage(m[1])
         const code = lines.slice(i + 1, j)
@@ -121,7 +138,7 @@ export function splitFences(text: string, maxCode = Infinity, maxChars = Infinit
       closable = false
     }
     buf.push(lines[i])
-    if (held < PART_COUNTED) cost += lineCost(lines[i])
+    if (held < PART_COUNTED) cost += costOf(lines[i])
     held += lines[i].length + 1
   }
   flush()

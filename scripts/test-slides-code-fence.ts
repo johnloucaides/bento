@@ -13,7 +13,7 @@
 // later parts never copy its morph key, which must stay unique on a slide).
 // test-slides-code-fence-browser.mjs drives the same rules through the editor.
 
-import { codeLanguage, estimatedFrames, fencedElements, hasFence, insideOpenFence, splitFences } from '../slides/src/editor/codefence.ts'
+import { FENCES_TEXT_MAX, codeLanguage, estimatedFrames, fencedElements, hasFence, insideOpenFence, splitFences } from '../slides/src/editor/codefence.ts'
 import { defaultText } from '../slides/src/model.ts'
 
 let failures = 0, checks = 0
@@ -43,8 +43,14 @@ ok(splitFences('```js\nx\n```js').every((p) => p.kind === 'text'), 'only a bare 
   const capped = splitFences('```\n1\n```\nmid\n```\n2\n```\n```\n3\n```\nend', 2)
   ok(capped.map((p) => p.kind).join() === 'code,text,code,text' && capped[3].lines.join('|') === '```|3|```|end', `past the limit the rest is one text part, fences and all (${JSON.stringify(capped.at(-1))})`)
   const heavy = splitFences('```\n12345\n```\n'.repeat(4), 500, 10)
-  const between = splitFences('```\n1\n```\n$a$ $b$\n'.repeat(4), 500, Infinity, 300)
+  const between = splitFences('```\n1\n```\n$a$ $b$\n'.repeat(4), 500, Infinity, 250)
   ok(between.map((p) => p.kind).join() === 'code,text,code,text' && between[3].lines.join('|') === '$a$ $b$|```|1|```|$a$ $b$|```|1|```|$a$ $b$', `and once the text between them costs enough to draw (${between.map((p) => p.kind).join()})`)
+  // the same budget, in formulas a character of which is dear: each megabyte took 24 to 29 s
+  const drawn = (text: string) => splitFences(('```\nx\n```\n' + text + '\n').repeat(500), 500, Infinity, FENCES_TEXT_MAX).filter((p) => p.kind === 'code').length
+  const long = { 'x_1^2 in $…$': '$' + 'x_1^2'.repeat(400) + '$', 'a matrix': '$\\begin{matrix}' + 'a&b\\\\'.repeat(400) + '\\end{matrix}$', 'two that touch': '$' + 'x'.repeat(1000) + '$$' + 'x'.repeat(1000) + '$', '\\(…\\)': '\\(' + 'x_1^2'.repeat(400) + '\\)', 'lines of $$…$$': '$$\n' + ('x_1^2'.repeat(80) + '\n').repeat(5) + '$$' }
+  for (const [name, f] of Object.entries(long)) ok(drawn(f) < 60, `a megabyte of long formulas between fences stops early: ${name} (${drawn(f)} blocks of 500)`)
+  const prices = 'It costs $5 more than the $10 one. '.repeat(36)
+  ok(drawn(prices) === 500, `a megabyte of prose with prices does not (${drawn(prices)})`)
   ok(splitFences('$a$\n'.repeat(50_000) + '```\n1\n```\n', 500, Infinity, 12_000_000).length === 2, 'what one box could not hold of a text is not counted')
   ok(heavy.map((p) => p.kind).join() === 'code,code,text' && heavy[2].lines.join('|') === '```|12345|```|```|12345|```', `and so it is once the code parts hold enough characters (${heavy.map((p) => p.kind).join()})`)
 }
