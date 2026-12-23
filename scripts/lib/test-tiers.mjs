@@ -90,6 +90,7 @@ export const ENTRIES = [
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-workspace-browser.mjs', tier: 'full', why: 'builds the workspace shell (about 30 s) and boots slides, dash and draw inside it in Chromium' },
+  { rig: 'test-spaces-content-browser.mjs', tier: 'full', why: 'about 25 s here: a 1,000-row table edited, dragged and drawn whole, sixteen pastes and replace, each in its own window with a save read back. The rules are in test-spaces-model.ts and test-spaces-undo.ts' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
   { rig: 'test-dash-gate-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for dash: boots behind its gate (2 s)' },
   { rig: 'test-type-boot-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for type (3 s)' },

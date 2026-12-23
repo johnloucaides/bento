@@ -16,7 +16,7 @@
 
 // `.ts` extensions ON PURPOSE: this module is imported directly by
 // `scripts/test-spaces-model.ts`, which node resolves without a bundler.
-import { type Block, type Page, uid, writeTable, linkCard, linkCardHtml } from './model.ts'
+import { type Block, type Page, uid, writeTable, evenRows, widest, TABLE_MAX_BLANKS, linkCard, linkCardHtml } from './model.ts'
 import { esc, externalHref } from './sanitize.ts'
 import { takeDefinitions, mergeNotes, renameRefs } from './footnotes.ts'
 import { parseEmbedLine, linkEmbeds } from './embed.ts'
@@ -81,8 +81,15 @@ function cleanRawTag(tag: string): string | null {
  * typed can never turn into a tag, and a tag we generated can never be
  * double-escaped. Placeholders are `\u0000<n>\u0000` — digits, so they survive
  * escaping untouched, and the input's own NULs are dropped up front.
+ *
+ * `keepTags`: a raw tag the model cannot hold stays as the TEXT it is. An
+ * import drops it (a .md file's `<div align>` is formatting); a paste must not,
+ * because there it is as likely the `List<String>` somebody is writing about.
+ * For the same reason a paste keeps three spellings markdown would eat, which
+ * in pasted text are usually not markdown: a `C:\_path`, a `__dunder__`, and
+ * the stars of `*args, **kw`.
  */
-export function inlineHtml(src: string): string {
+export function inlineHtml(src: string, keepTags = false): string {
   const held: string[] = []
   const hold = (html: string): string => `\u0000${held.push(html) - 1}\u0000`
   let s = src.replace(/\u0000/g, '')
@@ -90,6 +97,8 @@ export function inlineHtml(src: string): string {
   // code spans first: their content is literal, so nothing below may see it
   s = s.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (_m, _t, code: string) =>
     hold(`<code>${esc(code.replace(/^ (.*) $/, '$1'))}</code>`))
+
+  if (keepTags) s = s.replace(/\b[A-Za-z]:\\[^\s\u0000]*|\b__[a-z][a-z\d_]*__(?!\w)/g, (m) => hold(esc(m)))
 
   // backslash escapes — held as text so the marker cannot re-trigger below
   s = s.replace(/\\([\\`*_{}[\]()#+\-.!~>|=])/g, (_m, ch: string) => hold(esc(ch)))
@@ -113,8 +122,7 @@ export function inlineHtml(src: string): string {
   let openA = 0
   s = s.replace(/<\/?[a-zA-Z][^<>]*>/g, (tag) => {
     const ok = cleanRawTag(tag)
-    if (!ok) return ''
-    if (ok === '</a>' && openA === 0) return ''
+    if (!ok || (ok === '</a>' && openA === 0)) return keepTags ? hold(esc(tag)) : ''
     if (ok.startsWith('<a ')) openA++
     else if (ok === '</a>') openA--
     return hold(ok)
@@ -184,7 +192,7 @@ export function inlineHtml(src: string): string {
   s = s.replace(/(^|[^\w\\])__(?=\S)([\s\S]+?)__(?!\w)/g,
     (_m, pre: string, x: string) => pre + hold('<strong>') + x + hold('</strong>'))
   s = s.replace(/(^|[^*\w])\*(?=\S)([^*]+?)\*/g,
-    (_m, pre: string, x: string) => pre + hold('<em>') + x + hold('</em>'))
+    (m, pre: string, x: string) => (keepTags && /\s$/.test(x) ? m : pre + hold('<em>') + x + hold('</em>')))
   // `_` only outside a word, or snake_case_identifiers become italics
   s = s.replace(/(^|[^\w\\])_(?=\S)([^_]+?)_(?!\w)/g,
     (_m, pre: string, x: string) => pre + hold('<em>') + x + hold('</em>'))
@@ -535,21 +543,29 @@ function imageOf(line: string): { ref: string; alt: string; caption?: string; at
  * consulted for it — wikilinks resolve by FILE NAME, so a title taken from a
  * `title:` key that disagreed with the file name would leave `[[Note]]`
  * pointing at a page whose name is nowhere in the sidebar.
+ *
+ * `fragment`: the text is a PIECE of a note, pasted into a page that already
+ * has a title, ids and footnotes of its own. So nothing is taken as front
+ * matter, a title, a definition or an id: a leading `# Heading` is a heading.
+ * And whatever would be dropped on the way to a block stays as text: a paste is
+ * never sure it is markdown, and nobody is told what went.
  */
-export function parseNote(text: string, fileTitle: string): ParsedNote {
+export function parseNote(text: string, fileTitle: string, opts: { fragment?: boolean } = {}): ParsedNote {
+  const inline = (src: string): string => inlineHtml(src, opts.fragment)
   // FOOTNOTE DEFINITIONS COME OUT FIRST, before a single line is classified.
   // They are a document-level table, not blocks, and a line the block parser
   // has already turned into a paragraph cannot be un-turned.
-  const { rest: lines, notes: footnotes } =
-    takeDefinitions(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n'))
+  const all = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
+  const { rest: lines, notes: footnotes } = opts.fragment ? { rest: all, notes: {} } : takeDefinitions(all)
   const blocks: Block[] = []
   const images: PendingImage[] = []
   let remoteImages = 0
   let tables = 0
+  const blanks = { left: TABLE_MAX_BLANKS }
   let frontmatter: string | undefined
   let i = 0
 
-  if (lines[0]?.trim() === '---') {
+  if (!opts.fragment && lines[0]?.trim() === '---') {
     for (let j = 1; j < lines.length; j++) {
       if (/^(---|\.\.\.)\s*$/.test(lines[j])) {
         frontmatter = lines.slice(1, j).join('\n')
@@ -574,7 +590,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
   }
 
   let title = ''
-  {
+  if (!opts.fragment) {
     let j = i
     while (j < lines.length && !lines[j].trim()) j++
     const m = /^ {0,3}#\s+(.+?)\s*#*$/.exec(lines[j] ?? '')
@@ -615,8 +631,12 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
   let touched: Block | null = null
   /** the id a line carried, waiting for that line to finish */
   let pendingId: string | null = null
-  const add = (b: Block, parent?: string): Block => {
+  /** the number the last item at each level is drawn with */
+  const count = new Map<string, number>()
+  const add = (b: Block, parent = ''): Block => {
     if (parent) b.parent = parent
+    if (b.type === 'number') count.set(parent, (count.get(parent) ?? 0) + 1)
+    else count.delete(parent)
     blocks.push(b)
     touched = b
     return b
@@ -674,7 +694,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     // this line creates or continues (settleId, at the next line). Only a
     // plain identifier, and never a name Object.prototype already has.
     const idm = / \{#([A-Za-z][A-Za-z0-9_-]{0,63})\}$/.exec(body)
-    if (idm && !(idm[1] in Object.prototype)) {
+    if (idm && !opts.fragment && !(idm[1] in Object.prototype)) {
       body = body.slice(0, idm.index).trimEnd()
       pendingId = idm[1]
       touched = null
@@ -722,10 +742,10 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
       i = j - 1
       tables++
       // THE HEADER ROW IS THE COLUMN COUNT, which is GFM's own rule: a body row
-      // with more cells is cut and one with fewer is padded (tableOf pads at
-      // read time, so only the overflow is handled here). A ragged table is
-      // completely ordinary in hand-written markdown.
-      const w = Math.max(1, head.length)
+      // with more cells is cut and one with fewer is padded (evenRows).
+      // A ragged table is completely ordinary in hand-written markdown. (A
+      // pasted one is widened.)
+      const w = widest(opts.fragment ? raw : [head])
       const table = mk('table')
       // An EMPTY header row is how a headerless table is written in GFM — there
       // is no other way to say it — and it is what this app's own exporter
@@ -735,7 +755,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
       const headed = head.some((c) => c.trim() !== '')
       const rows = headed ? raw : raw.slice(1)
       writeTable(table, {
-        rows: (rows.length ? rows : [[]]).map((r) => Array.from({ length: w }, (_, k) => inlineHtml(r[k] ?? ''))),
+        rows: evenRows((rows.length ? rows : [[]]).map((r) => r.slice(0, w).map((c) => inline(c))), w, blanks),
         cols: Array<number>(w).fill(1),
         colAlign: Array.from({ length: w }, (_, k) => align[k] ?? ''),
         header: headed,
@@ -761,7 +781,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
       para = null; quote = null
       // h4–h6 land on h3: the model has three heading levels, and dropping a
       // deep heading to a paragraph would lose the outline entirely
-      add(mk(`h${Math.min(head[1].length, 3)}`, { html: inlineHtml(head[2]) }), ownerFor(indent))
+      add(mk(`h${Math.min(head[1].length, 3)}`, { html: inline(head[2]) }), ownerFor(indent))
       continue
     }
 
@@ -775,7 +795,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     // refuse. The summary is inline markdown and goes through inlineHtml like
     // any other line (and sanitizeInline after it, in the importer).
     const det = /^<details(\s[^>]*)?>(.*)$/i.exec(body)
-    if (det) {
+    if (det && (!opts.fragment || lines.slice(i).some((l) => /<\/details\s*>/i.test(l)))) {
       para = null; quote = null
       // quoted values out first, so `title="open"` does not read as the flag
       const attrs = (det[1] ?? '').replace(/"[^"]*"|'[^']*'/g, '""')
@@ -788,13 +808,13 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
         if (/^<summary(?:\s[^>]*)?>/i.test(lines[j]?.trim() ?? '')) { rest = lines[j].trim(); i = j }
       }
       const sum = /^<summary(?:\s[^>]*)?>(.*?)<\/summary>(.*)$/i.exec(rest)
-      const toggle = add(mk('toggle', { html: inlineHtml(sum ? sum[1].trim() : ''), open }), ownerFor(indent))
+      const toggle = add(mk('toggle', { html: inline(sum ? sum[1].trim() : ''), open }), ownerFor(indent))
       // anything after the summary on the same line is the fold's first line,
       // and a `</details>` there closes it at once
       let after = (sum ? sum[2] : rest).trim()
       const shut = /<\/details>\s*$/i.test(after)
       after = after.replace(/<\/details>\s*$/i, '').trim()
-      if (after) add(mk('p', { html: inlineHtml(after) }), toggle.id)
+      if (after) add(mk('p', { html: inline(after) }), toggle.id)
       if (!shut) {
         folds.push({ depth: stack.length })
         // below `indent`, so no line of the body can pop it; `</details>` does
@@ -802,7 +822,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
       }
       continue
     }
-    if (/^<\/details\s*>$/i.test(body)) {
+    if (/^<\/details\s*>$/i.test(body) && (folds.length || !opts.fragment)) {
       para = null; quote = null
       const f = folds.pop()
       // a stray closer (no fold open) is dropped, as the raw-tag sweep would
@@ -819,7 +839,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     const alert = quote ? null : /^>\s?\[!(note|tip|important|warning|caution)\][+-]?(?:\s+(.*))?$/i.exec(body)
     if (alert) {
       para = null
-      const callout = add(mk('callout', { html: inlineHtml(alert[2] ?? ''), tone: alert[1].toLowerCase() }), ownerFor(indent))
+      const callout = add(mk('callout', { html: inline(alert[2] ?? ''), tone: alert[1].toLowerCase() }), ownerFor(indent))
       let j = i + 1
       for (; j < lines.length; j++) {
         const m = /^( *)>\s?(.*)$/.exec(lines[j].replace(/\t/g, TAB))
@@ -837,7 +857,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     const q = /^>\s?(.*)$/.exec(body)
     if (q) {
       para = null
-      const text = inlineHtml(q[1].replace(/^[>\s]+/, ''))
+      const text = inline(q[1].replace(/^[>\s]+/, ''))
       if (quote) { quote.html = `${quote.html}<br>${text}`; touched = quote }
       else quote = add(mk('quote', { html: text }), ownerFor(indent))
       continue
@@ -845,17 +865,20 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     quote = null
 
     const item = /^([-*+]|\d{1,9}[.)])(?:\s+(.*)|\s*)$/.exec(body)
-    if (item) {
+    // a number block is numbered by its place, so a pasted `2024. was good`
+    // would lose its year: it is an item only where it would be drawn as itself
+    const n = opts.fragment && item ? parseInt(item[1], 10) : NaN
+    if (item && !(n > 1 && n !== (count.get(ownerFor(indent) ?? '') ?? 0) + 1) && n !== 0) {
       para = null
       const owner = ownerFor(indent)
       const text = item[2] ?? ''
       const todo = /^\[([ xX])\]\s*(.*)$/.exec(text)
       const pic = imageOf(text)
       const block = todo
-        ? add(mk('todo', { html: inlineHtml(todo[2]), done: todo[1] !== ' ' }), owner)
+        ? add(mk('todo', { html: inline(todo[2]), done: todo[1] !== ' ' }), owner)
         : pic
           ? imageBlock(pic.ref, pic.alt, pic.caption, owner, pic.attrs)
-          : add(mk(/^\d/.test(item[1]) ? 'number' : 'bullet', { html: inlineHtml(text) }), owner)
+          : add(mk(/^\d/.test(item[1]) ? 'number' : 'bullet', { html: inline(text) }), owner)
       // An IMAGE is not a container and holds no text, so it is neither a
       // continuation target nor a parent.
       //
@@ -952,7 +975,7 @@ export function parseNote(text: string, fileTitle: string): ParsedNote {
     // with the line breaks the author put there (addresses, verse, one-line
     // facts), and joining them into a paragraph is not reversible — while
     // keeping them is, by deleting the break.
-    const text = inlineHtml(body)
+    const text = inline(body)
     if (ownText) { ownText.html = text; para = ownText; touched = ownText }
     else if (para) { para.html = `${para.html}<br>${text}`; touched = para }
     else para = add(mk('p', { html: text }), ownerFor(indent))

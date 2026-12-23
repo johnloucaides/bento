@@ -1069,12 +1069,24 @@ export function loadsRemotely(src: string, doc: SpacesDoc): boolean {
 // hold a `#p/` link — is squarely on this side of it. The DATABASE case already
 // shipped, as the tracker (doc.fields + prop + view blocks), and is not this.
 
-/** The upper bound on a table's shape. A file can be hand-edited or generated,
- *  and the renderer should not be asked for a hundred thousand cells. */
+/** How much of a table is DRAWN before somebody asks for the rest. A file can
+ *  be hand-edited, generated or imported, and the renderer should not be asked
+ *  for a hundred thousand cells. A drawing cap and nothing else: `tableOf`
+ *  answers with every row, because its callers write what it returns. */
 export const TABLE_MAX_COLS = 32
 export const TABLE_MAX_ROWS = 400
 
+/** The most blank cells one reading of a table makes up to square it, and the
+ *  most that all the tables of one paste or import do together. */
+export const TABLE_MAX_BLANKS = 200_000
+
+/** Blank cells that may still be made up. Shared by the tables of one paste or
+ *  import: a limit for each of them is no limit on many small ones. */
+export interface Blanks { left: number }
+
 export interface TableShape {
+  /** as wide as the table, except in one whose blanks would outweigh it many
+   *  times over (evenRows): read a cell with `?? ''`, write it with setCell */
   rows: string[][]
   cols: number[]
   colAlign: string[]
@@ -1082,6 +1094,27 @@ export interface TableShape {
   /** columns and rows, after normalisation */
   w: number
   h: number
+}
+
+/** Fill every row out to `w` cells, in place, unless that is mostly blanks
+ *  nobody wrote: one row of 33,000 cells over 33,000 empty ones is a 200 KB
+ *  file and a billion cells squared, which no tab survives. Those stay as they
+ *  are. */
+export function evenRows(rows: string[][], w: number, blanks: Blanks = { left: TABLE_MAX_BLANKS }): string[][] {
+  const n = rows.reduce((sum, r) => sum + w - r.length, 0)
+  if (n > blanks.left) return rows
+  blanks.left -= n
+  for (const r of rows) while (r.length < w) r.push('')
+  return rows
+}
+/** (a reduce, not a spread: a spread of 200,000 rows overflows the stack) */
+export const widest = (rows: string[][]): number => rows.reduce((n, r) => Math.max(n, r.length), 1)
+
+/** Write one cell, whether or not its row reaches that far yet. */
+export function setCell(t: Pick<TableShape, 'rows'>, r: number, c: number, html: string): void {
+  const row = t.rows[r]
+  while (row.length < c) row.push('')
+  row[c] = html
 }
 
 /**
@@ -1096,14 +1129,19 @@ export interface TableShape {
  * It normalises AT READ TIME and never by rewriting the document — the same
  * choice `effectiveParents` makes, for the same reason: two readers of one file
  * agree without exchanging an op, and merely opening a space repairs nothing.
+ *
+ * EVERY ROW AND COLUMN, always. This used to clip at the drawing caps, and
+ * since every edit reads a shape here and writes it back through `writeTable`,
+ * one keystroke in a 1,000-row table deleted 600 rows from the file. What to
+ * draw is `tableDrawn`'s question, and only the renderer asks it.
  */
 export function tableOf(b: Block): TableShape {
   const raw = Array.isArray(b.rows) ? (b.rows as unknown[]) : []
   const asRow = (r: unknown): string[] =>
-    (Array.isArray(r) ? r : []).slice(0, TABLE_MAX_COLS).map((c) => (typeof c === 'string' ? c : ''))
-  let rows = raw.slice(0, TABLE_MAX_ROWS).map(asRow)
-  const w = Math.max(1, ...rows.map((r) => r.length))
-  rows = rows.map((r) => (r.length === w ? r : [...r, ...Array(w - r.length).fill('')]))
+    (Array.isArray(r) ? r : []).map((c) => (typeof c === 'string' ? c : ''))
+  let rows = raw.map(asRow)
+  const w = widest(rows)
+  evenRows(rows, w)
   if (!rows.length) rows = [Array(w).fill('')]
   const num = (v: unknown): number => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? v : 1)
   const src = Array.isArray(b.cols) ? (b.cols as unknown[]) : []
@@ -1112,6 +1150,35 @@ export function tableOf(b: Block): TableShape {
   const colAlign = Array.from({ length: w }, (_, i) =>
     al[i] === 'left' || al[i] === 'center' || al[i] === 'right' ? String(al[i]) : '')
   return { rows, cols, colAlign, header: b.header !== false, w, h: rows.length }
+}
+
+/** How many rows and columns of a table to draw, and the first of those rows. */
+export interface TableDrawn { rows: number; cols: number; top?: number }
+
+/** Which `rows` x `cols` of a table are drawn: the caps' worth from the top, or
+ *  `want` when a reader has gone further down this one or asked for more of it
+ *  (editor), and always for all of it on paper. */
+export function tableDrawn(t: Pick<TableShape, 'w' | 'h'>, want?: TableDrawn): Required<TableDrawn> {
+  const rows = Math.min(t.h, want?.rows ?? TABLE_MAX_ROWS)
+  return {
+    rows,
+    cols: Math.min(t.w, want?.cols ?? TABLE_MAX_COLS),
+    top: Math.max(0, Math.min(want?.top ?? 0, t.h - rows)),
+  }
+}
+
+/** How many more cells one press, or one page's tables, may ask the browser to
+ *  lay out. Counted as rows times columns, blank or not: a cell that spans the
+ *  blanks of a short row costs what they would. */
+export const TABLE_DRAW_STEP = 100_000
+
+/** What the button under a table draws next: all of it, or in one too big to
+ *  lay out at a go some more rows and columns, from the row it is at. */
+export function drawMore(t: Pick<TableShape, 'w' | 'h'>, now: Required<TableDrawn>): TableDrawn {
+  const area = now.rows * now.cols
+  if (t.w * t.h <= area + TABLE_DRAW_STEP) return { rows: Infinity, cols: Infinity }
+  const cols = Math.min(t.w, Math.floor((area + TABLE_DRAW_STEP / 2) / now.rows))
+  return { rows: Math.min(t.h, Math.max(now.rows, Math.floor((area + TABLE_DRAW_STEP) / cols))), cols, top: now.top }
 }
 
 /**

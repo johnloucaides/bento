@@ -18,6 +18,11 @@
 import type { Catalog } from '../i18n'
 
 export const pt: Catalog = {
+  "Showing rows {from} to {to} of {total}.": "Mostrando as linhas {from} a {to} de {total}.",
+  "Showing {n} of {total} columns.": "Mostrando {n} de {total} colunas.",
+  "Show all": "Mostrar tudo",
+  "Show more": "Mostrar mais",
+  "That text comes from another page or field — change it there": "Esse texto vem de outra página ou de um campo — altere-o lá",
   "A card for an address you type": "Um cartão para um endereço que você digita",
   "A card that opens a page": "Um cartão que abre uma página",
   "A daily entry can be saved as a template too — its date is not saved with it.": "Uma entrada diária também pode ser salva como modelo — a data dela não é salva junto.",
@@ -845,6 +850,7 @@ export const pt: Catalog = {
   "A callout kept its words and its kind, in a plain panel.": "Um destaque manteve as palavras e o tipo, em um painel simples.",
   "A canvas became a slide; the card sizes were chosen here.": "Uma tela virou um slide; os tamanhos dos cartões foram escolhidos aqui.",
   "A table was too tall for one slide and continues on the next.": "Uma tabela era alta demais para um slide e continua no seguinte.",
+  "A table was too big to split; the rest of its rows are all on its last slide.": "Uma tabela era grande demais para dividir; o restante das linhas está no último slide dela.",
   "A board became a table of the rows it stood for.": "Um quadro virou uma tabela das linhas que representava.",
   "A block this build does not know became its text.": "Um bloco que esta versão não conhece virou apenas o seu texto.",
   "A block with nothing in it was left out.": "Um bloco sem nada dentro ficou de fora.",
