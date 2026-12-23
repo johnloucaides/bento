@@ -140,6 +140,56 @@ export const holdsUnit = (block: HTMLElement, r: AbstractRange): boolean => {
   return units(block).some(el => live.intersectsNode(el));
 };
 
+export const hasUnits = (block: HTMLElement): boolean => units(block).length > 0;
+
+/** What is drawn in place of text around this node; null for a node in the block's own text. */
+export const unitAround = (block: HTMLElement, node: Node): Element | null => units(block).find(el => el.contains(node)) ?? null;
+
+/** The place right before or right after an element. */
+export function outside(el: Element, after: boolean): Point {
+  const node = el.parentNode!;
+  return { node, offset: Array.prototype.indexOf.call(node.childNodes, el) + (after ? 1 : 0) };
+}
+
+/** Whether a point inside `el` is nearer to its end than to its start, as it is read. */
+export function nearerEnd(el: Element, node: Node, offset: number): boolean {
+  if (pastAll(el, node, offset)) return true;
+  const at = document.createRange();
+  at.selectNodeContents(el);
+  at.setEnd(node, offset);
+  if (!at.toString().replace(/\u200b/g, '')) return false;
+  at.setStart(node, offset);
+  const x = at.getBoundingClientRect().left, box = el.getBoundingClientRect();
+  return (x > box.left + box.width / 2) !== (getComputedStyle(el.parentElement!).direction === 'rtl');
+}
+
+/** The same stretch with neither end inside something drawn in place of text: that is taken whole. */
+export function widened(block: HTMLElement, r: AbstractRange): Range {
+  const out = document.createRange();
+  const a = unitAround(block, r.startContainer), b = unitAround(block, r.endContainer);
+  const from = a && !pastAll(a, r.startContainer, r.startOffset) ? outside(a, false) : a ? outside(a, true) : { node: r.startContainer, offset: r.startOffset };
+  const to = b ? outside(b, true) : { node: r.endContainer, offset: r.endOffset };
+  out.setStart(from.node, from.offset);
+  out.setEnd(to.node, to.offset);
+  return out;
+}
+
+/** Whether any of the block's text is between this point and the block's start (or end). */
+export function textBeyond(block: HTMLElement, node: Node, offset: number, before: boolean): boolean {
+  const end = document.createRange();
+  end.selectNodeContents(block);
+  const all = offsetIn(block, end.endContainer, end.endOffset), at = offsetIn(block, node, offset);
+  return before ? at > 0 : at < all;
+}
+
+/** The last (or first) thing in the block, when that is drawn in place of text. */
+export function edgeUnit(block: HTMLElement, last: boolean): Element | null {
+  const all = units(block), el = last ? all[all.length - 1] : all[0];
+  if (!el) return null;
+  const p = outside(el, last);
+  return textBeyond(block, p.node, p.offset, !last) ? null : el;
+}
+
 /** What is drawn in place of text right before (or after) this point, with no text of the block between; null when a character is nearer. */
 export function unitBeside(block: HTMLElement, node: Node, offset: number, before: boolean): Element | null {
   const at = document.createRange();

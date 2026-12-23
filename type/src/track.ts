@@ -56,6 +56,12 @@ export function changes(doc: TypeDoc): Change[] {
 }
 
 /**
+ * Every space alike. Beside an edit the browser turns a space into a no-break
+ * one, or back, to keep it on the page: nobody typed that, and it is no change.
+ */
+export const plainSpaces = (s: string): string => s.replace(/\u00a0/g, ' ');
+
+/**
  * Re-express an edit as tracked changes.
  *
  * `prev` is the block before the edit and `next` after — which is what the
@@ -80,7 +86,8 @@ export interface Span { head: number; removed: string; added: string }
  * diff is how the caret ends up one character off on some edits and not others.
  */
 export function editSpan(prev: Block, next: Block, end?: number): Span {
-  const a = prev.text, b = next.text;
+  const a = plainSpaces(prev.text), b = plainSpaces(next.text);
+  const span = (head: number, was: number, now: number): Span => ({ head, removed: prev.text.slice(head, was), added: next.text.slice(head, now) });
   // Where the edit ends in `next`, when that is known (the caret after a
   // keystroke). By the words alone a letter typed beside the same letter could
   // be either one, and what lies between them (a footnote, the start of a
@@ -90,14 +97,14 @@ export function editSpan(prev: Block, next: Block, end?: number): Span {
     let head = 0;
     const most = Math.min(a.length - rest, end!);
     while (head < most && a[head] === b[head]) head++;
-    return { head, removed: a.slice(head, a.length - rest), added: b.slice(head, end) };
+    return span(head, a.length - rest, end!);
   }
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
   while (tail < a.length - head && tail < b.length - head
          && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  return { head, removed: a.slice(head, a.length - tail), added: b.slice(head, b.length - tail) };
+  return span(head, a.length - tail, b.length - tail);
 }
 
 /** Where the caret belongs after `trackEdit` — past anything just typed. */

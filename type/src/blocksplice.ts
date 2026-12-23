@@ -392,7 +392,7 @@ const kindOf = (b: Block, f: Fragment): Block => {
  * a block puts new blocks before it rather than renaming it.
  */
 export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment[],
-                             o: { plain: boolean; style?: Mark[]; by: By }): { id: string; at: number } | null {
+                             o: { plain: boolean; style?: Mark[]; by: By }): Spot | null {
   if (!pieces.length) return null;
   const { k } = place;
   const src = d.body[k];
@@ -413,7 +413,10 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
     const b: Block = { ...f, id: mint(), text: spaceIn(f, s => spaced(s, undefined, undefined)) };
     return TEXT_KINDS.has(b.kind) ? track({ ...b, text: '', marks: undefined }, b, o.by, b.text.length) : b;
   };
-  const endOf = (b: Block) => ({ id: b.id, at: b.text.length });
+  // The caret goes behind what came in, and behind the markers it ends with.
+  const behind = (id: string, at: number, f: Fragment, left: AtomCounts = {}): Spot => ({ id, at: at + f.text.length,
+    left: Object.fromEntries(ATOM_KEYS.map(key => [key, ((f[key] ?? []) as Array<{ at: number }>).filter(x => x.at === f.text.length).length + (f.text ? 0 : left[key] ?? 0)])) });
+  const endOf = (b: Block) => behind(b.id, 0, b);
 
   if (!src || !TEXT_KINDS.has(src.kind)) {
     // a picture, a formula, a contents list: nothing to join, so after it
@@ -434,7 +437,7 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
     const out = track(base, insertInline(base, at, piece, place.left), o.by, at + piece.text.length);
     d.body[k] = out;
     commentsOnEdit(d, src.id, place.was ?? src.text, out.text);
-    return { id: out.id, at: at + piece.text.length };
+    return behind(out.id, at, piece, place.left);
   }
 
   // Lines and paragraphs pasted into a list or a quote go on being one, as
@@ -455,7 +458,7 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
       const out = track(src, insertInline(src, 0, last), o.by, last.text.length);
       commentsOnEdit(d, src.id, place.was ?? src.text, out.text);
       write(k, 1, [...before, out]);
-      return { id: out.id, at: last.text.length };
+      return behind(out.id, 0, last);
     }
     if (place.was !== undefined) commentsOnEdit(d, src.id, place.was, src.text);
     write(k, 0, before);
@@ -480,7 +483,7 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
     ...(isList(src.kind) && src.level ? { level: src.level } : {}), ...shiftPast(src, at), ...cut('tail') } as Block);
 
   const out: Block[] = [];
-  let caret: { id: string; at: number };
+  let caret: Spot;
   if (joins(first)) {
     // an empty paragraph takes the pasted block's kind; words keep their own
     const base = !bare(head) || o.plain ? head : kindOf(head, first);
@@ -497,7 +500,7 @@ export function insertBlocks(d: TypeDoc, place: Place, pieces: readonly Fragment
   } else {
     const base = { ...tail, id: mint() };
     out.push(track(base, insertInline(base, 0, last), o.by, last.text.length));
-    caret = { id: base.id, at: last.text.length };
+    caret = behind(base.id, 0, last);
   }
   const tailBlock = out[out.length - 1];
   const kept = out.find(b => b.id === src.id)?.text ?? '';

@@ -19,7 +19,7 @@
 //     model, so it is suppressed and every ⌘Z goes through the store.
 
 import { renderBody, renderBlock, readBlock, fillMarkers, TAG } from './render.ts';
-import { holdsUnit, markersAt, offsetIn, pastAll, pointAt, unitBeside, type Point } from './points.ts';
+import { edgeUnit, hasUnits, holdsUnit, markersAt, nearerEnd, offsetIn, outside, pastAll, pointAt, textBeyond, unitAround, unitBeside, widened, type Point } from './points.ts';
 import { normalize, toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
 import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
 import type { Carets, Scope, Store } from './store.ts';
@@ -28,7 +28,7 @@ import { ATOM_KEYS, TEXT_KINDS, atomsAt, deleteSpan, insertBlocks, joinBlocks, s
   type AtomCounts, type By, type Fragment, type Spot } from './blocksplice.ts';
 import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
 import { knownAuthor } from './comments.ts';
-import { tracking, trackEdit, editSpan, caretAfter } from './track.ts';
+import { tracking, trackEdit, editSpan, caretAfter, plainSpaces } from './track.ts';
 
 /**
  * The caret, or a selection from `at`: to `to` in the same block, or to `over`
@@ -66,8 +66,13 @@ export class Editor {
     host.addEventListener('dragstart', this.#dragStart);
     host.addEventListener('dragend', this.#dragEnd);
     host.addEventListener('drop', this.#drop);
-    host.addEventListener('compositionend', this.#settle);
+    host.addEventListener('copy', this.#copy);
+    host.addEventListener('cut', this.#copy);
+    host.addEventListener('compositionstart', this.#composeStart);
+    host.addEventListener('compositionend', this.#composeEnd);
     document.addEventListener('selectionchange', this.#selectionChange);
+    document.addEventListener('mousedown', this.#mouse, true);
+    document.addEventListener('mouseup', this.#mouse, true);
   }
 
   render(): void {
@@ -114,6 +119,7 @@ export class Editor {
 
   /** Draw the document again, the caret where it was if it is in use here. */
   redraw(): void {
+    if (this.#composed) this.#takeComposed();            // or what is being composed is drawn over
     const c = this.host.contains(document.activeElement) ? this.caret() : null;
     this.render();
     this.setCaret(c);
@@ -145,7 +151,98 @@ export class Editor {
     return { node, offset: Array.prototype.indexOf.call(node.childNodes, el) + (n ? 1 : 0) };
   }
 
+  /**
+   * Out of a formula or a marker, when the browser put the caret inside one
+   * (End, a click, an arrow up or down). It is not editable in there, so every
+   * key would do nothing. A selection wholly inside one takes it whole.
+   */
+  #snap(): void {
+    const sel = getSelection();
+    if (!sel?.rangeCount || this.#composing) return;
+    const r = sel.getRangeAt(0), block = this.#blockOf(r.startContainer);
+    const own = block && this.host.contains(block) ? this.store.block(block.dataset.id!) : undefined;
+    if (!block || !own || !TEXT_KINDS.has(own.kind)) return;
+    const el = unitAround(block, r.startContainer);
+    if (!el || !el.contains(r.endContainer)) return;
+    if (r.collapsed) {
+      const p = outside(el, nearerEnd(el, r.startContainer, r.startOffset));
+      sel.collapse(p.node, p.offset);
+    } else {
+      const a = outside(el, false), b = outside(el, true);
+      sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+    }
+  }
+  #pressed = false;
+  #mouse = (e: MouseEvent): void => {
+    this.#pressed = e.type === 'mousedown';
+    if (!this.#pressed) this.#snap();
+  };
+
+  /**
+   * Home and End in a block with something drawn in place of text. The browser
+   * looks for a place in the text: past a footnote that ends the paragraph the
+   * next one is in the next paragraph, and what was typed went there.
+   */
+  #toLineEdge(e: KeyboardEvent): boolean {
+    const mac = /Mac|iP(hone|ad|od)/.test(navigator.platform);
+    if (e.altKey || e.ctrlKey || e.metaKey !== mac) return false;
+    const key = mac ? { ArrowLeft: 'left', ArrowRight: 'right' }[e.key] : { Home: 'backward', End: 'forward' }[e.key];
+    const sel = getSelection(), block = key && sel?.focusNode && this.host.contains(sel.focusNode) ? this.#blockOf(sel.focusNode) : null;
+    if (!key || !sel || !block || !hasUnits(block) || block.dataset.atomic) return false;
+    const on = key === 'forward' || (mac && (key === 'right') !== (getComputedStyle(block).direction === 'rtl'));
+    sel.modify(e.shiftKey ? 'extend' : 'move', key, 'lineboundary');
+    const node = sel.focusNode!, at = sel.focusOffset;
+    const same = this.#blockOf(node) === block;
+    // the marker the line ends in: the one it is inside, or one with no text after it
+    const el = (same && unitAround(block, node)) || (same && textBeyond(block, node, at, !on) ? null : edgeUnit(block, on));
+    const to = el ? outside(el, on) : same ? null : { node: block, offset: on ? block.childNodes.length : 0 };
+    if (to) { if (e.shiftKey) sel.extend(to.node, to.offset); else sel.collapse(to.node, to.offset); }
+    return true;
+  }
+
   // ─────────────────────────────────────────────────────────── input
+
+  /** An input method is composing; tracked, where it began and the paragraph as it was then are kept in `#composed` until it is done. */
+  #composing = false;
+  #composed: { from: Spot | null; was: Block } | null = null;
+  /**
+   * What is composed over goes first, in the document, when the browser could
+   * not take it out itself: several paragraphs, or a formula. The composition
+   * then runs at a caret, and is one undo step with this.
+   */
+  #composeStart = (): void => {
+    this.#snap();
+    this.#composing = true;
+    const sel = getSelection();
+    if (this.store.locked || !sel?.rangeCount || sel.isCollapsed) return;
+    const r = sel.getRangeAt(0), block = this.#blockOf(r.startContainer);
+    const own = block && this.store.block(block.dataset.id!);
+    const one = own && this.#blockOf(r.endContainer) === block && TEXT_KINDS.has(own.kind) && holdsUnit(block, r);
+    const span = one ? { a: this.#spot(block, r.startContainer, r.startOffset), b: this.#spot(block, r.endContainer, r.endOffset) } : this.#span();
+    if (span) this.#remove(span.a, span.b, span.a, `type:${span.a.id}:${Date.now()}`);
+  };
+  #composeEnd = (e: Event): void => {
+    this.#composing = false;
+    if (this.#pending) this.#settle(e);
+    else if (this.#composed) this.#takeComposed();
+  };
+  #takeComposed(): void {
+    const { from, was } = this.#composed!, now = this.store.block(was.id), el = this.#el(was.id);
+    this.#composed = null;
+    if (!now || !el || JSON.stringify(now) === JSON.stringify(was)) {
+      this.#editing = from;
+      this.#takeInput();
+      return;
+    }
+    // A collaborator changed this paragraph meanwhile, and the page does not
+    // show it yet: read as it is, it would take their words out again.
+    const c = this.caret();
+    const mine = editSpan(was, readBlock(el, was), c?.id === was.id ? c.at : undefined), theirs = editSpan(was, now);
+    const moved = (at: number): Spot => ({ id: was.id, left: from?.at === at ? from.left : undefined,
+      at: at <= theirs.head ? at : Math.max(theirs.head + theirs.added.length, at + theirs.added.length - theirs.removed.length) });
+    const a = moved(mine.head), b = mine.removed ? moved(mine.head + mine.removed.length) : null;
+    if (mine.added) this.#insert({ spot: a, a: b && a, b }, plainBlocks(mine.added), true);
+  }
 
   #runId: string | null = null;
   /** blocks the browser made are being taken in (#adopt): undone whole */
@@ -157,6 +254,16 @@ export class Editor {
       if (!this.#pending.composing) setTimeout(this.#settle);
       return;
     }
+    // Tracked, each step of a composition would be recorded as an edit, and
+    // drawing that ends the composition: it is compared once, when it is done.
+    if (this.#composing && tracking(this.store.doc)) {
+      const id = this.#composed ? null : this.caret()?.id, was = id ? this.store.block(id) : undefined;
+      if (was) this.#composed = { from: this.#editing, was: structuredClone(was) };
+      if (this.#composed) return;
+    }
+    this.#takeInput();
+  };
+  #takeInput(): void {
     if (this.#lost()) return;
     this.#adopt();
     const from = this.#editing;
@@ -208,7 +315,8 @@ export class Editor {
       // survive a ⌘Z that put the words back, leaving the comment pointing at
       // text nobody wrote. Returns false when the block carries no comment, so
       // an ordinary paragraph never widens anybody's undo scope.
-      commentsOnEdit(d, c.id, prev.text, next.text);
+      // Told of the text that is kept: struck out words are still in it.
+      commentsOnEdit(d, c.id, plainSpaces(prev.text), plainSpaces(tracked.text));
     }, { scope: this.#wide ? 'doc' : { block: c.id }, run: this.#runId, carets: this.#runCarets });
     if (rerender) {
       // Just THIS block, not the whole body: tracking re-renders on nearly
@@ -224,7 +332,7 @@ export class Editor {
       if (caretAt !== undefined) this.setCaret({ id: c.id, at: caretAt, left: caretAt === c.at ? c.left : undefined });
     }
     this.onChange?.();
-  };
+  }
 
   /** Where the caret was when the browser was last left to make an edit. */
   #editing: Spot | null = null;
@@ -307,12 +415,7 @@ export class Editor {
     if (gone) {
       if (!e.cancelable) return;                              // the browser takes it out, and `input` reads that
       e.preventDefault();
-      const { a, b, from } = gone, by = this.#by();
-      this.#structural(d => {
-        const p = deleteSpan(d, a, b, '', by);
-        if (p) d.body[p.k].text = spacedAt(d.body[p.k], p.at);
-        return p && { id: d.body[p.k].id, at: p.at, left: a.left };
-      }, { before: from, scope: { block: a.id } });
+      this.#remove(gone.a, gone.b, gone.from);
       return;
     }
     if (ends) {
@@ -348,6 +451,53 @@ export class Editor {
     }
   };
 
+  /** Take out everything from `a` to `b`, in the document, and put the caret there. */
+  #remove(a: Spot, b: Spot, from: Spot, run?: string): void {
+    const by = this.#by();
+    this.#structural(d => {
+      const p = deleteSpan(d, a, b, '', by);
+      if (p && TEXT_KINDS.has(d.body[p.k].kind)) d.body[p.k].text = spacedAt(d.body[p.k], p.at);
+      return p && { id: d.body[p.k].id, at: p.at, left: a.left };
+    }, { before: from, run, ...(a.id === b.id ? { scope: { block: a.id } } : {}) });
+  }
+
+  /**
+   * Copy and cut in a paragraph with a formula in the selection. The browser
+   * puts the glyphs of a formula selected by itself on the clipboard and leaves
+   * out the element that says what they stand for, so a cut formula came back
+   * as letters. As plain text a formula is its source.
+   */
+  #copy = (e: ClipboardEvent): void => {
+    const sel = getSelection();
+    if (!e.clipboardData || !sel?.rangeCount || sel.isCollapsed) return;
+    const r = sel.getRangeAt(0), block = this.#blockOf(r.startContainer);
+    const own = block ? this.store.block(block.dataset.id!) : undefined;
+    if (!block || !own || this.#blockOf(r.endContainer) !== block || !this.host.contains(block)) return;
+    const box = document.createElement('div');
+    if (own.kind === 'math') {
+      const el = block.cloneNode(true) as HTMLElement;
+      delete el.dataset.id;
+      box.append(el);
+    } else {
+      const all = widened(block, r);
+      box.append(all.cloneContents());
+      if (!box.querySelector('.t-math')) return;                 // words and markers: the browser's own copy says it all
+      for (let n: Node | null = all.commonAncestorContainer; n && n !== block; n = n.parentNode) {
+        const shell = n.cloneNode(false) as Element;
+        shell.append(...box.childNodes);
+        box.append(shell);
+      }
+      if (e.type === 'cut' && !this.store.locked) {
+        const a = this.#spot(block, all.startContainer, all.startOffset), b = this.#spot(block, all.endContainer, all.endOffset);
+        this.#remove(a, b, b);
+      }
+    }
+    e.preventDefault();
+    e.clipboardData.setData('text/html', `<span style="white-space: pre-wrap">${box.innerHTML}</span>`);
+    for (const el of box.querySelectorAll('.t-math')) el.textContent = el.getAttribute('data-tex');
+    e.clipboardData.setData('text/plain', box.textContent ?? '');
+  };
+
   /**
    * What this deletion takes, when that takes in anything drawn in place of
    * text (a footnote, citation, reference, field or formula); null when it is
@@ -374,8 +524,18 @@ export class Editor {
     if (!kind.startsWith('deleteContent')) {
       // a word or a line: how far that goes is the browser's to say
       const t = e.getTargetRanges?.()[0];
-      if (t && !t.collapsed && this.#blockOf(t.startContainer) === block && this.#blockOf(t.endContainer) === block && holdsUnit(block, t)) {
-        return { ...ends(t), from };
+      if (t && !t.collapsed) {
+        // It looks for a place in the text, and past a marker that ends the
+        // block the next one is in the next block. It stops at this one's edge.
+        const inA = this.#blockOf(t.startContainer) === block, inB = this.#blockOf(t.endContainer) === block;
+        const cut = document.createRange();
+        cut.selectNodeContents(block);
+        if (inA) cut.setStart(t.startContainer, t.startOffset);
+        if (inB) cut.setEnd(t.endContainer, t.endOffset);
+        if (back && !inB) cut.setEnd(r.startContainer, r.startOffset);
+        if (!back && !inA) cut.setStart(r.startContainer, r.startOffset);
+        const { a, b } = ends(cut);
+        if (holdsUnit(block, cut) || ((!inA || !inB) && a.at < b.at)) return { a, b, from };
       }
     }
     const el = unitBeside(block, r.startContainer, r.startOffset, back);
@@ -558,7 +718,7 @@ export class Editor {
       const after = d.body.find(x => x.id === caret.id)!.text.length - caret.at;
       const cut = takeOut(d, a, b, by);
       const at = d.body.find(x => x.id === caret.id) ?? (cut ? d.body[cut.k] : undefined);
-      return at ? { id: at.id, at: at.text.length - after } : null;
+      return at ? { id: at.id, at: at.text.length - after, left: caret.left } : null;
     }, how);
   };
 
@@ -713,12 +873,13 @@ export class Editor {
    * `fn` says. Undo puts the caret back where the edit began (`before`), since
    * the block the edit left it in may be gone.
    */
-  #structural(fn: (d: TypeDoc) => Caret | null, o: { before?: Spot | null; scope?: Scope } = {}): void {
+  #structural(fn: (d: TypeDoc) => Caret | null, o: { before?: Spot | null; scope?: Scope; run?: string } = {}): void {
     const from = o.before === undefined ? this.caret() : o.before;
     const carets: Carets = { before: from && { id: from.id, at: from.at, left: 'left' in from ? from.left : undefined }, after: null };
     this.store.breakRun();
-    this.#runId = null;
-    this.store.commit(d => { carets.after = fn(d); }, { scope: o.scope, carets });
+    this.#runId = o.run ?? null;                           // typing that goes on from here is part of it
+    if (o.run) this.#runCarets = carets;
+    this.store.commit(d => { carets.after = fn(d); }, { scope: o.scope, carets, run: o.run });
     this.render();
     this.setCaret(carets.after);
     this.onChange?.();
@@ -971,6 +1132,9 @@ export class Editor {
   // ───────────────────────────────────────────────────────────── keys
 
   #keydown = (e: KeyboardEvent): void => {
+    if (e.isComposing) return;
+    this.#snap();
+    if (this.#toLineEdge(e)) { e.preventDefault(); return; }
     // Tab indents a list item. It is NOT swallowed elsewhere: in a document
     // that is not a list, Tab must still move focus out of the editor, which is
     // the only way a keyboard user leaves it.
@@ -1016,6 +1180,7 @@ export class Editor {
   }
 
   #selectionChange = (): void => {
+    if (!this.#pressed) this.#snap();
     if (!this.onSelection) return;
     const marks = this.activeMarks();
     if (!this.caret()) return;
@@ -1029,8 +1194,13 @@ export class Editor {
     this.host.removeEventListener('dragstart', this.#dragStart);
     this.host.removeEventListener('dragend', this.#dragEnd);
     this.host.removeEventListener('drop', this.#drop);
-    this.host.removeEventListener('compositionend', this.#settle);
+    this.host.removeEventListener('copy', this.#copy);
+    this.host.removeEventListener('cut', this.#copy);
+    this.host.removeEventListener('compositionstart', this.#composeStart);
+    this.host.removeEventListener('compositionend', this.#composeEnd);
     document.removeEventListener('selectionchange', this.#selectionChange);
+    document.removeEventListener('mousedown', this.#mouse, true);
+    document.removeEventListener('mouseup', this.#mouse, true);
   }
 }
 
