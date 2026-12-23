@@ -11,7 +11,7 @@
 import type { Catalog } from '../i18n'
 
 export const es: Catalog = {
-  "Showing {n} of {total} rows.": "Se muestran {n} de {total} filas.",
+  "Showing rows {from} to {to} of {total}.": "Se muestran las filas {from} a {to} de {total}.",
   "Showing {n} of {total} columns.": "Se muestran {n} de {total} columnas.",
   "Show all": "Mostrar todo",
   "That text comes from another page or field — change it there": "Ese texto viene de otra página o de un campo: cámbialo allí",

@@ -10,7 +10,7 @@
 
 import {
   type Block, type Page, type TableShape, type SpacesDoc, newBlock, newPage, effectiveParents, isRemote,
-  tableOf, writeTable, tableDrawn, type TableDrawn, TABLE_MAX_COLS, TABLE_MAX_ROWS, linkCard, linkCardHtml, unresolvedOn,
+  tableOf, writeTable, tableDrawn, type TableDrawn, TABLE_MAX_COLS, linkCard, linkCardHtml, unresolvedOn,
   parseDoc, uid,
 } from './model'
 import { CommentsUi, commentBadge } from './comments.ts'
@@ -2985,8 +2985,7 @@ export class Editor {
     // an image can arrive by paste or by drop, not only through a menu
     view.addEventListener('paste', (e) => {
       const cur = this.blockAt(document.activeElement)
-      // a spreadsheet offers a PICTURE of the copied cells beside the cells
-      if (e.clipboardData?.files?.length && !/<table\b/i.test(e.clipboardData.getData('text/html'))) {
+      if (e.clipboardData?.files?.length && !this.pastesCells(e.clipboardData)) {
         e.preventDefault()
         void this.fileFromTransfer(e.clipboardData, cur?.id)
         return
@@ -3213,6 +3212,20 @@ export class Editor {
   }
 
   // ---- paste --------------------------------------------------------------
+  private pasteHost(): HTMLElement | null {
+    return (document.activeElement as HTMLElement | null)
+      ?.closest<HTMLElement>('[data-edit],[data-cell],[data-edit-note],[data-page-title]') ?? null
+  }
+
+  /** A spreadsheet offers a PICTURE of the copied cells beside the cells. Is
+   *  this that, with somewhere to put them? A mail's picture is in a `<table>`
+   *  too, laid out with one, and there the picture is all there is. */
+  private pastesCells(dt: DataTransfer): boolean {
+    const html = dt.getData('text/html')
+    return /<table\b/i.test(html) && !!this.pasteHost()
+      && blocksFromHtml(html).some((b) => b.type === 'table' && (b.rows as string[][]).some((r) => r.some((c) => textOf(c).trim())))
+  }
+
   /**
    * Paste words, lines, lists and tables where the caret is.
    *
@@ -3226,8 +3239,7 @@ export class Editor {
   private pasteText(e: ClipboardEvent): void {
     const s = this.store
     const dt = e.clipboardData
-    const host = (document.activeElement as HTMLElement | null)
-      ?.closest<HTMLElement>('[data-edit],[data-cell],[data-edit-note],[data-page-title]')
+    const host = this.pasteHost()
     if (!dt || !host || s.readOnly || this.reading) return
     const text = dt.getData('text/plain')
     // an editor of source code copies coloured html; the text is the copy
@@ -3332,8 +3344,8 @@ export class Editor {
     if (!into) while (end < page.blocks.length && kids.has(page.blocks[end].parent ?? '')) kids.add(page.blocks[end++].id)
 
     const joins = blocks[0].type === 'p'
-    // an empty paragraph the paste does not write in gives way to it
-    const gone = !joins && b.type === 'p' && !says(before) && kids.size === 1 && !b.comments?.length
+    // an empty block the paste does not write in gives way to it
+    const gone = !joins && !SPEC.get(b.type)?.container && !says(before) && kids.size === 1 && !b.comments?.length
     const rest = joins ? blocks.slice(1) : blocks
     for (const x of rest) {
       if (x.parent) continue
@@ -3402,17 +3414,21 @@ export class Editor {
   private revealCell(id: string, r: number, c: number): boolean {
     const b = this.store.block(id)
     if (!b) return false
-    const d = tableDrawn(tableOf(b), this.tablesDrawn.get(id))
-    if (r < d.rows && c < d.cols) return false
-    // a screenful of caps at a time, so walking down does not repaint per row
-    const upTo = (n: number, cap: number) => (Math.floor(n / cap) + 1) * cap
+    const shape = tableOf(b)
+    const d = tableDrawn(shape, this.tablesDrawn.get(id))
+    const inRows = (r >= d.top && r < d.top + d.rows) || (r === 0 && shape.header)
+    if (inRows && c < d.cols) return false
+    // THE ROWS MOVE, their number does not: drawing every row down to the last
+    // of 20,000 took nine seconds. The cell lands in the middle, so walking on
+    // from it in either direction does not repaint per row.
     this.tablesDrawn.set(id, {
-      rows: Math.max(d.rows, upTo(r, TABLE_MAX_ROWS)), cols: Math.max(d.cols, upTo(c, TABLE_MAX_COLS)),
+      rows: d.rows, top: inRows ? d.top : r - (d.rows >> 1),
+      cols: Math.max(d.cols, (Math.floor(c / TABLE_MAX_COLS) + 1) * TABLE_MAX_COLS),
     })
     return true
   }
 
-  private focusCell(id: string, r: number, c: number): void {
+  private focusCell(id: string, r: number, c: number, start = false): void {
     if (this.revealCell(id, r, c)) {
       // leave the cell first, so what was typed in it is settled
       (document.activeElement as HTMLElement | null)?.blur()
@@ -3423,7 +3439,8 @@ export class Editor {
         `[data-cell="${CSS.escape(id)}"][data-r="${r}"][data-c="${c}"]`)
       if (!td) return
       td.focus()
-      caretToEnd(td)
+      if (start) caretToStart(td)
+      else caretToEnd(td)
     })
   }
 
@@ -3593,12 +3610,13 @@ export class Editor {
       // ancestor), which is also what the grips are positioned in — so the two
       // agree inside the horizontal scroller as well, and scroll together.
       const place = () => {
-        const row = [...node.querySelectorAll<HTMLElement>('[data-cell][data-r="0"]')]
+        const row = [...table.querySelector('tr')!.children] as HTMLElement[]
         grips.forEach((g, c) => {
           const td = row[c]
           if (!td) return
           // physical `left`, to match the physical `offsetLeft` it comes from
           g.style.left = `${td.offsetLeft + td.offsetWidth - 3}px`
+          g.style.top = `${table.offsetTop}px`
           g.style.height = `${table.offsetHeight}px`
         })
       }
@@ -4188,6 +4206,18 @@ export class Editor {
       // START of the seat after — which is exactly what the caret would have
       // done had the page been one editable rather than many
       if (dir < 0 ? !atStart(host) : !atEndOf(host)) return false
+      // the next cell along, when its row is not drawn: draw it, then go
+      const t = inCell && this.store.block(inCell.id)
+      if (t) {
+        const { w, h } = tableOf(t)
+        const n = inCell!.r * w + inCell!.c + dir
+        const [r, c] = [Math.floor(n / w), ((n % w) + w) % w]
+        if (n >= 0 && n < w * h && !this.main.querySelector(`[data-cell="${CSS.escape(inCell!.id)}"][data-r="${r}"][data-c="${c}"]`)) {
+          e.preventDefault()
+          this.focusCell(inCell!.id, r, c, dir > 0)
+          return true
+        }
+      }
       const j = stepSeat(seats.length, i, dir)
       if (j < 0) return false
       e.preventDefault()
@@ -6346,6 +6376,8 @@ export class Editor {
     let hits: Array<{ pageId: string; blockId: string; r?: number; c?: number; locked?: boolean }> = []
     let at = -1
 
+    const titleOf = (id: string) => s.index.page.get(id)?.title
+
     const scan = () => {
       const needle = q.value
       hits = []
@@ -6356,7 +6388,7 @@ export class Editor {
           const titled = isJournal(p) && p.title === p.journal ? 0 : countText(p.title ?? '', needle)
           for (let i = 0; i < titled; i++) hits.push({ pageId: p.id, blockId: '' })
           for (const b of p.blocks) {
-            for (const h of findInBlock(b, needle)) hits.push({ pageId: p.id, blockId: b.id, ...h })
+            for (const h of findInBlock(b, needle, titleOf)) hits.push({ pageId: p.id, blockId: b.id, ...h })
           }
         }
       }
@@ -6402,10 +6434,13 @@ export class Editor {
       // ONE commit for the whole sweep: a replace-all a user has to undo forty
       // times is not undoable in any sense they care about
       s.commit(() => {
+        const renamed = new Set<string>()
         for (const p of s.doc.pages) {
-          if (p.title && !(isJournal(p) && p.title === p.journal)) p.title = replaceText(p.title, needle, rep.value)
-          for (const b of p.blocks) replaceInBlock(b, needle, rep.value)
+          if (!p.title || (isJournal(p) && p.title === p.journal) || !countText(p.title, needle)) continue
+          p.title = replaceText(p.title, needle, rep.value)
+          renamed.add(p.id)
         }
+        for (const p of s.doc.pages) for (const b of p.blocks) replaceInBlock(b, needle, rep.value, titleOf, renamed)
       })
       this.repaint()
       scan()

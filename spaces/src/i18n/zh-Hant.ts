@@ -11,7 +11,7 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hant: Catalog = {
-  "Showing {n} of {total} rows.": "顯示 {total} 列中的 {n} 列。",
+  "Showing rows {from} to {to} of {total}.": "顯示第 {from} 至 {to} 列，共 {total} 列。",
   "Showing {n} of {total} columns.": "顯示 {total} 欄中的 {n} 欄。",
   "Show all": "全部顯示",
   "That text comes from another page or field — change it there": "這段文字來自其他頁面或欄位，請在那裡修改",

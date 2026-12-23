@@ -345,7 +345,7 @@ for (const [label, input, err] of [
   const san = read('sanitize.ts')
   ok(/export function inertBody/.test(san), 'sanitize.ts exports inertBody()')
   ok(/new DOMParser\(\)\.parseFromString/.test(san), 'inertBody parses into an inert document')
-  ok(/el\.ownerDocument\.createTextNode/.test(san),
+  ok(/el\.before\(' '\)/.test(san) && !/\bdocument\.create/.test(san.slice(san.indexOf('export function sanitizeInline'))),
     'the unwrap gap node comes from the parsed document, not the live one')
   ok(!/const host = document\.createElement/.test(san),
     'sanitizeInline does not host untrusted html in a live element')
@@ -909,6 +909,7 @@ for (const [label, input, err] of [
     ['\u0130\u0130 widget', 1],                // a letter whose lowercase is longer
     ['<b>widget</b><i>widget</i>', 2],
     ['nothing here', 0],
+    ['<kbd>wid</kbd>get and wid<del>g</del>et', 2], // tags a line runs on through
     ['widgetwidget', 2],                       // adjacent, no overlap-skipping
     ['<a href="https://widget.example">x</a>', 0],  // an attribute is not text
   ]
@@ -947,6 +948,16 @@ for (const [label, input, err] of [
   }
 
   // …and every block's words, wherever the block keeps them
+  // a file's broken markup must cost one pass, not one per tag: 20,000 of these
+  // took 2 s for every letter typed in Find
+  for (const bad of ['<a"', '<!--', '<a x="', '&amp']) {
+    const t0 = performance.now()
+    countOutsideTags(bad.repeat(20000), 'zz')
+    const ms = Math.round(performance.now() - t0)
+    ok(ms < 600, `Find over 20,000 unclosed ${bad} takes one pass (${ms} ms)`)
+  }
+  ok(countOutsideTags('a <b title="x>widget">widget</b>', 'widget') === 1, 'a `>` in a quoted attribute does not end the tag')
+
   type Hit = { r?: number; c?: number; locked?: boolean }
   const find = (b: Block, needle: string): Hit[] => (findNow as Record<string, unknown> as { findInBlock?: (b: Block, n: string) => Hit[] }).findInBlock?.(b, needle) ?? []
   const put = (b: Block, needle: string, to: string): number => (findNow as Record<string, unknown> as { replaceInBlock?: (b: Block, n: string, t: string) => number }).replaceInBlock?.(b, needle, to) ?? -1
@@ -956,6 +967,16 @@ for (const [label, input, err] of [
   ok(at.length === 2 && at.every((h) => h.r === 1 && h.c === 1), 'a hit in a table says which cell')
   ok(put(table, 'old', 'new') === 2 && (table.rows as string[][])[1][1] === '<b>new</b> new' && table.html === 'Q&amp;A · b<br>c · <b>new</b> new',
     'replacing in a table changes its cells, and the fallback html with them')
+  {
+    type Of = (id: string) => string | undefined
+    const now = findNow as Record<string, unknown> as { findInBlock?: (b: Block, n: string, t: Of) => Hit[]; replaceInBlock?: (b: Block, n: string, w: string, t: Of, r: Set<string>) => number }
+    const card: Block = { id: 'l', type: 'pagelink', page: 'p1', html: '<a href="#p/p1">Two</a>' }
+    const title: Of = (id) => (id === 'p1' ? 'Dos & co' : undefined)
+    ok(now.findInBlock?.(card, 'Two', title).length === 0 && now.findInBlock?.(card, 'Dos', title)[0]?.locked === true,
+      'a page card is found by the title it shows, not by its fallback')
+    now.replaceInBlock?.(card, 'Two', 'Dos & co', title, new Set(['p1']))
+    ok(card.html === '<a href="#p/p1">Dos &amp; co</a>', '…and its fallback follows the page it names')
+  }
   const status = propBlock(fieldByKey(DEFAULT_FIELDS, 'status')!, 'doing', 'x')
   const word = 'progress'
   const was = JSON.stringify(status)
@@ -1350,12 +1371,14 @@ for (const [label, input, err] of [
     ok((b.rows as string[][]).length === 1000 && String(b.html).endsWith('999.79'), '…and so it is written whole')
     ok(spec.toMd!({ ...b } as Block, '', '', { titleOf: () => undefined, rowsOf: () => [], inline: (h) => h }).length >= 1001, '…and exported whole')
   }
-  type Size = { rows: number; cols: number }
+  type Size = { rows: number; cols: number; top?: number }
   const drawn = (w: number, h: number, want?: Size) => (modelNow as Record<string, unknown> as { tableDrawn?: (t: { w: number; h: number }, want?: Size) => Size }).tableDrawn?.({ w, h }, want) ?? { rows: -1, cols: -1 }
   ok(drawn(80, 1000).rows === TABLE_MAX_ROWS && drawn(80, 1000).cols === TABLE_MAX_COLS,
     'a generated file cannot ask the renderer for an unbounded number of rows or columns')
   ok(drawn(80, 1000, { rows: 800, cols: 32 }).rows === 800 && drawn(2, 3, { rows: Infinity, cols: Infinity }).rows === 3,
     '…until somebody asks for more of it, and never past its end')
+  ok(drawn(2, 1000, { rows: 400, cols: 32, top: 990 }).top === 600 && drawn(2, 1000, { rows: 400, cols: 32, top: -5 }).top === 0 && drawn(2, 1000).top === 0,
+    'the rows drawn can start further down, and stay inside the table')
 
   // THE FALLBACK IS THE WHOLE OF ADDITIVITY FOR A NEW BLOCK TYPE. A build that
   // predates this one has no 'table' case, so it renders `html` — and if there

@@ -706,7 +706,11 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
   table.appendChild(group)
 
   const body = document.createElement('tbody')
-  shape.rows.slice(0, drawn.rows).forEach((row, r) => {
+  const at = shape.rows.slice(drawn.top, drawn.top + drawn.rows).map((_row, k) => drawn.top + k)
+  // the header row names the columns wherever in the table the reader is
+  if (shape.header && drawn.top > 0) at.unshift(0)
+  at.forEach((r) => {
+    const row = shape.rows[r]
     const head = shape.header && r === 0
     const tr = document.createElement('tr')
     row.slice(0, drawn.cols).forEach((cell, c) => {
@@ -742,19 +746,20 @@ function renderTable(b: Block, opts: RenderOpts): HTMLElement {
     } else body.appendChild(tr)
   })
   table.appendChild(body)
+  if (drawn.top > 0) wrap.appendChild(tableMore(b, shape, drawn, opts))
   wrap.appendChild(table)
-  if (drawn.rows < shape.h || drawn.cols < shape.w) wrap.appendChild(tableMore(b, shape, drawn, opts))
+  if (drawn.top + drawn.rows < shape.h || drawn.cols < shape.w) wrap.appendChild(tableMore(b, shape, drawn, opts))
   return wrap
 }
 
 /** What the drawing left out, with the true count. Said on every surface, and
  *  with a button that draws the rest where there is an app to press it in. */
-function tableMore(b: Block, shape: TableShape, drawn: TableDrawn, opts: RenderOpts): HTMLElement {
+function tableMore(b: Block, shape: TableShape, drawn: Required<TableDrawn>, opts: RenderOpts): HTMLElement {
   const p = document.createElement('p')
   p.className = 'sp-tb-more'
   p.contentEditable = 'false'
   const said: string[] = []
-  if (drawn.rows < shape.h) said.push(t('Showing {n} of {total} rows.', { n: drawn.rows, total: shape.h }))
+  if (drawn.rows < shape.h) said.push(t('Showing rows {from} to {to} of {total}.', { from: drawn.top + 1, to: drawn.top + drawn.rows, total: shape.h }))
   if (drawn.cols < shape.w) said.push(t('Showing {n} of {total} columns.', { n: drawn.cols, total: shape.w }))
   p.append(said.join(' '))
   if (!opts.printing) {

@@ -1122,15 +1122,18 @@ export function tableOf(b: Block): TableShape {
   return { rows, cols, colAlign, header: b.header !== false, w, h: rows.length }
 }
 
-/** How many rows and columns of a table to draw. */
-export interface TableDrawn { rows: number; cols: number }
+/** How many rows and columns of a table to draw, and the first of those rows. */
+export interface TableDrawn { rows: number; cols: number; top?: number }
 
-/** The first `rows` x `cols` of a table are drawn: the caps, or `want` when a
- *  reader has asked for more of this one (editor) or for all of it (print). */
-export function tableDrawn(t: Pick<TableShape, 'w' | 'h'>, want?: TableDrawn): TableDrawn {
+/** Which `rows` x `cols` of a table are drawn: the caps' worth from the top, or
+ *  `want` when a reader has gone further down this one or asked for all of it
+ *  (editor), and always for all of it on paper. */
+export function tableDrawn(t: Pick<TableShape, 'w' | 'h'>, want?: TableDrawn): Required<TableDrawn> {
+  const rows = Math.min(t.h, Math.max(TABLE_MAX_ROWS, want?.rows ?? 0))
   return {
-    rows: Math.min(t.h, Math.max(TABLE_MAX_ROWS, want?.rows ?? 0)),
+    rows,
     cols: Math.min(t.w, Math.max(TABLE_MAX_COLS, want?.cols ?? 0)),
+    top: Math.max(0, Math.min(want?.top ?? 0, t.h - rows)),
   }
 }
 

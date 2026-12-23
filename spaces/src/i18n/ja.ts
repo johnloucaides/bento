@@ -11,7 +11,7 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
-  "Showing {n} of {total} rows.": "{total} 行のうち {n} 行を表示しています。",
+  "Showing rows {from} to {to} of {total}.": "{total} 行のうち {from}～{to} 行目を表示しています。",
   "Showing {n} of {total} columns.": "{total} 列のうち {n} 列を表示しています。",
   "Show all": "すべて表示",
   "That text comes from another page or field — change it there": "このテキストは別のページまたはフィールドのものです。元の場所で変更してください",

@@ -20,13 +20,16 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
   *Tables.* A table past 400 rows or 32 columns was cut down to that size by the
   first character typed in it, and by export. Those numbers now limit only what
-  is DRAWN. The page says "Showing 400 of 1000 rows." with a **Show all**
-  button, printing draws everything, and every edit and export works on the
-  whole table. An older version still cuts such a table if you edit it there.
+  is DRAWN. The page says "Showing rows 1 to 400 of 1000." with a **Show all**
+  button. Going further down with Find or the keyboard moves the rows drawn,
+  printing draws everything, and every edit and export works on the whole table.
+  An older version still cuts such a table if you edit it there.
 
   *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
   kinds, in one undo step. Before, they ran together into one paragraph when you
-  clicked away, and a pasted table vanished. Markdown is read as markdown; cells
+  clicked away, and a pasted table vanished. Text that is certainly markdown (a
+  table, a closed code fence, a link, `**bold**`) is read as markdown; in any
+  other text only the start of a line counts, and every character is kept. Cells
   copied from a spreadsheet become a table, or fill the table you paste them in.
   Pasting a single line works as it did.
 
@@ -36,7 +39,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
   *Find & replace.* Both now work on the words you see, in page titles, table
   cells and link cards too. Replacing `&` or `amp` used to damage every `&`,
-  `<` and `>` in the space, and a `<` in the new words became markup.
+  `<` and `>` in the space, and a `<` in the new words became markup. A page
+  renamed this way is renamed on the cards and embeds that point at it.
 
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start

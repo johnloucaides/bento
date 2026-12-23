@@ -88,15 +88,18 @@ const onePage = (...blocks) => [{ id: 'p0', title: 'Page', blocks: [...blocks, l
 /** One scenario in its own window. A step that cannot be done (a control that is
  *  not there) is that scenario's failed row, not the end of the run. */
 async function scene(pages, name, run) {
-  const page = await open(pages)
-  try { await run(page) } catch (e) { ok(false, `${name}: every step can be done`, String(e.message).split('\n')[0]) }
-  await page.context().close()
+  let page
+  try {
+    page = await open(pages)
+    await run(page)
+  } catch (e) { ok(false, `${name}: every step can be done`, String(e.message).split('\n')[0]) }
+  for (const ctx of browser.contexts()) await ctx.close()
 }
 
 console.log('tables past the drawing caps')
 await scene(onePage({ id: 't', type: 'table', rows: grid(1000, 40), html: 'x' }), 'a big table', async (page) => {
   const note = async () => (await page.locator('.sp-tb-more').count()) ? page.locator('.sp-tb-more').innerText() : ''
-  ok(/400 of 1000 rows/.test(await note()) && /32 of 40 columns/.test(await note()), 'the page says how much of the table is drawn, with the true size', await note())
+  ok(/rows 1 to 400 of 1000/.test(await note()) && /32 of 40 columns/.test(await note()), 'the page says how much of the table is drawn, with the true size', await note())
   await page.locator(cell(1, 1)).click()
   await page.keyboard.press('End')
   await page.keyboard.type('!')
@@ -125,9 +128,36 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(1000, 40), html: 'x' })
   await page.keyboard.type('here ')
   await page.waitForTimeout(100)
   const seat = await page.evaluate(() => window.bento.doc.pages[0].blocks[0].rows[400]?.[0])
+  ok((await page.locator('.sp-tb-more').count()) === 2 && (await page.locator('.sp-tb tr').count()) === 401, '…with a note for the rows left out above and below, and the header row still there', await page.locator('.sp-tb-more').allInnerTexts())
   ok(/here/.test(seat), '⏎ off the last drawn row draws the next one and goes there', seat)
-  if (await page.locator('[data-table-all]').count()) await page.locator('[data-table-all]').click()
+  if (await page.locator('[data-table-all]').count()) await page.locator('[data-table-all]').first().click()
   same([await page.locator('.sp-tb tr').count(), await note()], [1001, ''], '"Show all" draws every row, and the note goes')
+})
+
+await scene(onePage({ id: 't', type: 'table', rows: grid(5000, 3), html: 'x' }), 'a very long table', async (page) => {
+  const drawn = () => page.locator('.sp-tb tr').count()
+  const at = () => page.evaluate(() => `${document.activeElement.dataset.r}.${document.activeElement.dataset.c}`)
+  await page.locator('[data-edit="z"]').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.locator('.sp-findbar input').nth(0).fill('r4999c2')
+  await page.locator('.sp-findbar input').nth(0).press('Enter')
+  await page.waitForTimeout(700)
+  ok(await page.locator('.sp-tb-cell[data-r="4999"][data-c="2"]').isVisible() && await drawn() <= 401, 'Find goes to the last of 5,000 rows without drawing the ones before it', await drawn())
+  await page.keyboard.press('Escape')
+  await page.locator(cell(4999, 2)).click()
+  await page.keyboard.press('Tab')
+  await page.waitForTimeout(300)
+  await page.keyboard.type('new')
+  same([await at(), await drawn() <= 401], ['5000.0', true], 'Tab off the last cell adds a row and goes there, drawing no more')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp')
+  same(await at(), '4997.0', '↑ walks back up it')
+  await page.locator(cell(4601, 0)).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowLeft')
+  await page.waitForTimeout(300)
+  same(await at(), '4600.2', '← off the first cell drawn goes to the cell before it, not to the header')
+  const rows = blocksOf(await saved(page))[0].rows
+  same([rows.length, rows[5000], rows[4600][2]], [5001, ['new', '', ''], 'r4600c2'], '…and the file has every row, with the new one last')
 })
 
 console.log('paste')
@@ -144,6 +174,18 @@ for (const [name, block, clip, want] of [
   ['spreadsheet cells as text', { type: 'p', html: '' }, { 'text/plain': 'a\tb\n1\t2 & 3' }, ['table:[["a","b"],["1","2 &amp; 3"]]']],
   ['markdown', { type: 'p', html: '' }, { 'text/plain': '# Title\n\n- one\n- [x] two\n\n| A | B |\n| - | --- |\n| 1 | List<String> |\n' },
     ['h1:Title', 'bullet:one', 'todo:two', 'table:[["A","B"],["1","List&lt;String&gt;"]]']],
+  ['source code with a comment', { type: 'p', html: '' }, { 'text/plain': '# setup\ndef __init__(self, *args, **kw):\n    self.x = a*b*c\n    return __all__' },
+    ['h1:setup', 'p:def __init__(self, *args, **kw):', 'p:    self.x = a*b*c', 'p:    return __all__']],
+  ['a log', { type: 'p', html: '' }, { 'text/plain': '- run step\nPATH is C:\\_tmp\\*new\nkeep {#anchor}\n<details>\n2024. was good\n1. one\n2. two\n7. seven' },
+    ['bullet:run step', 'p:PATH is C:\\_tmp\\*new', 'p:keep {#anchor}', 'p:&lt;details&gt;', 'p:2024. was good', 'number:one', 'number:two', 'p:7. seven']],
+  ['a list with to-dos and levels', { type: 'p', html: '' }, { 'text/plain': 'Buy:\n- milk\n  - oat *or* soy\n- [x] eggs\n> so\n> it goes' },
+    ['p:Buy:', 'bullet:milk', 'bullet:oat *or* soy', 'todo:eggs', 'quote:so<br>it goes']],
+  ['markdown that says more than it means', { type: 'p', html: '' },
+    { 'text/plain': '| A | B |\n|---|---|\n| 1 | 2 | extra |\n\n**Note** {#anchor}\n\nin C:\\_tmp\\*new, def __init__(*args, **kw)\n\n2024. was good\n\n</details>' },
+    ['table:[["A","B",""],["1","2","extra"]]', 'p:<strong>Note</strong> {#anchor}', 'p:in C:\\_tmp\\*new, def __init__(*args, **kw)', 'p:2024. was good', 'p:&lt;/details&gt;']],
+  ['struck-out words', { type: 'p', html: '' }, { 'text/html': '<p>We do <del>not</del> agree</p><p>two</p>', 'text/plain': 'x' }, ['p:We do <s>not</s> agree', 'p:two']],
+  ['a list in an empty bullet', { type: 'bullet', html: '' }, { 'text/plain': '- one\n- two' }, ['bullet:one', 'bullet:two']],
+  ['a heading over an empty heading', { type: 'h1', html: '' }, { 'text/html': '<h2>H</h2><p>t</p>', 'text/plain': 'x' }, ['h2:H', 'p:t']],
   ['lines in a list item', { type: 'bullet', html: 'start:' }, { 'text/plain': 'Alpha\nBeta' }, ['bullet:start:Alpha', 'bullet:Beta']],
   ['web paragraphs in code', { type: 'code', html: 'start:' }, { 'text/html': '<p>Alpha</p><p>Beta</p>', 'text/plain': 'Alpha\nBeta' }, ['code:start:Alpha\nBeta']],
   ['ONE line (as before)', { type: 'p', html: 'start:' }, { 'text/plain': 'Alpha **one**' }, ['p:start:Alpha **one**']],
@@ -151,7 +193,7 @@ for (const [name, block, clip, want] of [
 ]) await scene(onePage({ id: 'a', ...block }), name, async (page) => {
   await paste(page, clip)
   await leave(page)
-  const got = shape(await saved(page)).map((s) => s.replace(/&nbsp;/g, ' ').replace(/ $/, '').replace(/<b>(.*?)<\/b>/g, '<strong>$1</strong>'))
+  const got = shape(await saved(page)).map((s) => s.replace(/&nbsp;|\u00a0/g, ' ').replace(/ $/, '').replace(/<b>(.*?)<\/b>/g, '<strong>$1</strong>'))
   same(got, want, `${name}: the saved file has ${want.length} block(s)`)
   await page.keyboard.press('ControlOrMeta+z')
   const undone = await page.evaluate(() => window.bento.doc.pages[0].blocks[0])
@@ -187,6 +229,45 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(2, 2), html: 'x' }), 'p
   await paste(page, { 'text/plain': THREE }, '[data-page-title]')
   await leave(page)
   ok((await saved(page)).pages[0].title === 'PageAlpha one Beta two Gamma three', 'lines in a page title become one line, words apart', (await saved(page)).pages[0].title)
+})
+// a picture's file beside html: the cells win only when there are cells
+for (const [name, html, want] of [
+  ['a mail picture laid out in a table', '<table><tr><td><img src="cid:x"></td><td>&nbsp;</td></tr></table>', ['p:start', 'image:']],
+  ['spreadsheet cells with their picture', '<table><tr><td>1</td><td>2</td></tr></table>', ['p:start', 'table:[["1","2"]]']],
+]) await scene(onePage({ id: 'a', type: 'p', html: 'start' }), name, async (page) => {
+  await page.locator('[data-edit="a"]').click()
+  await page.keyboard.press('End')
+  await page.evaluate(async (h) => {
+    const c = Object.assign(document.createElement('canvas'), { width: 60, height: 60 })
+    c.getContext('2d').fillRect(0, 0, 60, 60)
+    const d = new DataTransfer()
+    d.items.add(new File([await new Promise((r) => c.toBlob(r))], 'i.png', { type: 'image/png' }))
+    d.setData('text/html', h)
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))
+  }, html)
+  await page.waitForTimeout(600)
+  same(shape(await saved(page)), want, `${name}: ${want[1].split(':')[0]}`)
+})
+// A form and a document answer to the names of what is inside them, so a walk
+// over `form.childNodes` can be handed a list of its own choosing.
+const NAMES = ['childNodes', 'firstChild', 'parentNode', 'attributes', 'remove', 'textContent', 'after', 'replaceWith', 'querySelectorAll', 'tagName']
+const evil = (id, names) => `hi <form id=${id}>words<img src=x onerror="window.ran=1"></form>${names.map((n) => `<input form=${id} name=${n}><input form=${id} name=${n}>`).join('')} end`
+const evilDoc = '<form name=body id=d>hi<img src=x onerror="window.ran=1"></form><input form=d name=childNodes><input form=d name=childNodes>'
+for (const [name, html, want] of [
+  ['childNodes', evil('f', ['childNodes']), 'hi words end'],
+  ['body', evilDoc, 'hi'],
+  ['every other name', evil('g', NAMES), 'hi words end'],
+]) await scene(onePage({ id: 'a', type: 'p', html }, { id: 't', type: 'table', rows: [[html.replace(/=[fg]\b/g, '=c')]], html: '' },
+    { id: 'i', type: 'image', src: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', caption: html.replace(/=[fg]\b/g, '=e') }), `a form hiding its ${name}`, async (page) => {
+  await page.waitForTimeout(300)
+  same(await page.evaluate(() => [window.ran ?? 0, [...document.querySelectorAll('.sp-page-inner [data-block-id] *')].filter((e) => [...e.attributes].some((a) => /^on/i.test(a.name))).length]),
+    [0, 0], `a form that hides its contents behind the name ${name}: nothing in it runs or reaches the page`)
+  const said = (await page.locator('[data-edit="a"]').innerText()).trim()
+  ok(said === want, '…and its words are shown', said)
+})
+await scene(onePage({ id: 'a', type: 'p', html: 'x<img name=createTextNode><img name=createElement><div>y</div><form>z</form>' }), 'a file that hides the document’s methods', async (page) => {
+  const said = await page.locator('[data-edit="a"]').innerText()
+  ok(said.trim() === 'x y z', 'pictures named after the document’s methods do not stop the file from opening', said)
 })
 // markup that gets in another way (a script, an older build's file)
 await scene(onePage(
@@ -227,6 +308,24 @@ await scene([{ id: 'p0', title: 'Q&A stamp', blocks: [
     'Replace changes the words, escapes the new ones and leaves markup alone')
   ok(by.t.html.endsWith('RandD · <b>a&lt;b &amp; c</b>') && by.t.rows.length === 451, 'and a table’s fallback html says what its cells say')
   same(page.asked.map((m) => Number(/\d+/.exec(m)?.[0])), [3, 3, 1, 1], 'each question named the number that then changed')
+})
+
+await scene([{ id: 'p0', title: 'Page', blocks: [
+    { id: 'k', type: 'p', html: '<kbd>K</kbd>1 x<del>gone</del>y' },
+    { id: 'l', type: 'pagelink', page: 'p1', html: '<a href="#p/p1">Two</a>' },
+    { id: 'e', type: 'embed', page: 'p1', html: '<a href="#p/p1">Two</a>' }, last] },
+    { id: 'p1', title: 'Two', blocks: [{ id: 'q', type: 'p', html: 'body' }] }], 'a page renamed by Replace', async (page) => {
+  await page.locator('[data-edit="z"]').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  const [find, put] = [page.locator('.sp-findbar input').nth(0), page.locator('.sp-findbar input').nth(1)]
+  const count = async (q) => { await find.fill(q); return page.locator('.sp-findcount').innerText() }
+  same([await count('K1'), await count('xgoney'), await count('Two')], ['1 found', '1 found', '3 found'], 'words a small tag runs through are found as they read')
+  await put.fill('Dos')
+  await page.locator('.sp-findbar button').nth(2).click()
+  await page.waitForTimeout(150)
+  same([page.asked.map((m) => Number(/\d+/.exec(m)?.[0])), await count('Two'), await count('Dos')], [[1], 'none', '3 found'], 'one title is changed, and every card for it with it')
+  const doc = await saved(page)
+  same([doc.pages[1].title, ...doc.pages[0].blocks.slice(1, 3).map((b) => b.html)], ['Dos', '<a href="#p/p1">Dos</a>', '<a href="#p/p1">Dos</a>'], '…and so is what an older version shows for them')
 })
 
 same(errors, [], 'no errors on the page')
