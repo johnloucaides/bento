@@ -64,6 +64,7 @@ import { docBytes, docBudget, type DashDoc } from './model.ts'
 import type { Store } from './store.ts'
 import { t } from './i18n.ts'
 import { collabOf, mintCollab, sharingOn } from './sync/online.ts'
+import { DashSync } from './sync/crdt.ts'
 import { serverOf } from '../../kernel/src/sync/server.ts'
 
 export interface SaveMenuHost {
@@ -273,8 +274,9 @@ export function installSaveMenu(host: SaveMenuHost): SaveMenu {
         if (refuseSuperseded()) return
         // Its own keys and room, on the server this workbook uses; live only if
         // this one is. With no server the session mints them, as for any new one.
+        // An empty history: nobody has a copy of the new workbook yet.
         const server = serverOf(collabOf(store.doc)?.room)
-        const collab = server ? { ...await mintCollab(server), on: sharingOn(store) } : null
+        const collab = server ? { ...await mintCollab(server), on: sharingOn(store), sync: new DashSync('').toJSON() } : null
         // THE SWAP WAITS FOR EVERY WRITE AHEAD OF IT. An automatic save of the
         // ancestor already in flight resolves its handle after its serializer
         // awaits; releasing the handle and switching identity under it is how

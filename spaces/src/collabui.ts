@@ -32,7 +32,7 @@ import type { SyncSession } from './sync/session.ts'
 import { sharingOn, onlineTransport, joinFromDoc, stopSharing, rotateKeys, setServer, dropServer } from '../../kernel/src/sync/online.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
-import { openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts'
+import { openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts'
 import { serverOf } from '../../kernel/src/sync/server.ts'
 import { WORKSPACE } from './workspace.ts'
 
@@ -400,7 +400,7 @@ export class CollabUi {
       // it could do. Saying why is the point: the relay refuses its writes, and
       // a person who does not know that will keep trying.
       if (!canWrite(doc)) {
-        pop.append(el('div', 'sp-pnote', t('This is a view-only copy — it follows the live session but can’t change this space.')))
+        pop.append(el('div', 'sp-pnote', this.server() ? t('This is a view-only copy — it follows the live session but can’t change this space.') : viewOnlyNoServer()))
         const only = el('div', 'sp-pacts')
         only.append(readingAct())
         pop.append(only)

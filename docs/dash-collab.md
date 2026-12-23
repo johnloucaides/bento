@@ -557,7 +557,8 @@ real hole rather than a stylistic one.
    `const sync = new SyncSession(store)`, the Share popover (`shareui.ts`,
    whose `tryJoin()` is `if (sync.shareEligible()) joinFromDoc(sync, store)` —
    done 2026-10-20),
-   `sync.stampInto(store.doc)` before serializing, and `sync.setSheet(id)` when
+   `sync.stampInto(store.doc)` before serializing (done 2026-12-23, for every
+   write at once: `saving.ts` `stampSync`), and `sync.setSheet(id)` when
    the visible sheet changes.
 
 ---

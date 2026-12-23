@@ -7,6 +7,11 @@
 import type { Catalog } from '../i18n.ts'
 
 export const fr: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "Ce document n’avait pas de clés de partage à son ouverture ; les copies distribuées auparavant ne peuvent donc pas rejoindre celle-ci. Enregistrez-le, puis envoyez à chacun une nouvelle copie.",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "Si ce document est aussi ouvert dans une autre fenêtre, fermez d’abord cette fenêtre. Y enregistrer annulerait ce changement.",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "Ceci est une copie en lecture seule. Pour suivre la session en direct, choisissez le serveur qu’utilise son propriétaire.",
+  "Some changes in this workbook were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.": "Certaines modifications de ce classeur ont été enregistrées sans les informations nécessaires à la fusion ; les copies envoyées plus tôt peuvent donc rester différentes même quand tout le monde est en direct. Envoyez à chacun une nouvelle copie au lieu de saisir l’adresse dans une ancienne.",
+  "Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.": "Une partie de ce classeur est trop volumineuse pour être envoyée en direct ; les autres n’ont donc peut-être pas tout. Envoyez-leur une nouvelle copie.",
   "Server": "Serveur",
   "No server set": "Aucun serveur",
   "Change…": "Changer…",

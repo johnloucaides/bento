@@ -22,6 +22,7 @@ const relay = (host: string, opts: Partial<Relay> = {}): Relay => {
   return r
 }
 const dialled: string[] = []
+let longest = 0 // the longest frame a client sent
 const pictures: string[] = [] // "<METHOD> <host>"
 let upgrade: Promise<unknown> = Promise.resolve()
 
@@ -74,6 +75,7 @@ class RigSocket extends EventTarget {
   send(t: string) {
     const { r, server } = this
     if (!r || !server) return
+    longest = Math.max(longest, t.length)
     if (t === 'ping') { this.onmessage?.({ data: 'pong' }); return }
     r.queue = r.queue.then(() => r.room.webSocketMessage(server as never, t)).catch((e) => console.log('relay threw', e))
   }
@@ -85,7 +87,18 @@ class RigSocket extends EventTarget {
 }
 const g = globalThis as unknown as Record<string, unknown>
 g.WebSocket = RigSocket
-g.BroadcastChannel = class { onmessage = null; postMessage() {} close() {} } // two copies here are two computers
+// two copies here are two computers, unless a check opens `windows`
+let windows: Set<{ onmessage: ((e: { data: unknown }) => void) | null }> | null = null
+const posted: string[] = []
+g.BroadcastChannel = class {
+  onmessage: ((e: { data: unknown }) => void) | null = null
+  constructor() { windows?.add(this) }
+  postMessage(data: { t: string }) {
+    posted.push(data.t)
+    if (windows?.has(this)) for (const w of windows) if (w !== this) queueMicrotask(() => w.onmessage?.({ data: clone(data) }))
+  }
+  close() { windows?.delete(this) }
+}
 g.window = { setTimeout, clearTimeout, setInterval, clearInterval, addEventListener() {} }
 g.document = { hidden: false, addEventListener() {} }
 const stored = new Map<string, string>()
@@ -210,6 +223,129 @@ function peer(app: App, doc: AnyDoc) {
     onReady: (seen) => p.session.onRelayReady(seen), onRefused: (code, ops) => p.session.refused(code as never, ops),
   }, { kind: 'direct', pub: c.owner!, priv: c.ownerPriv! })) as never)
   return { ...p, tr: () => tr, close: () => { p.session.stop?.(); tr.close() } }
+}
+
+/** dash: two copies that are edited, saved and closed, and only then get a server.
+ *  Through dash's own save queue, with the stamp main.ts gives it. */
+async function savedThenMet() {
+  const { savingFor, saveRevision } = await import('../dash/src/saving.ts')
+  const { online } = dash
+  type Cells = Record<string, { v: unknown }>
+  type Sheet = { id: string; kind: string; cells?: Cells; columns: Array<{ id: string }>; data: Record<string, { v?: unknown[] }>; rids: Array<[number, number]> }
+  type Copy = ReturnType<App['open']>
+  const commit = (x: Copy, p: unknown) => (x.store as never as { commit(p: unknown): void }).commit(p)
+  const sheet = (x: Copy, id: string) => (x.store.doc as never as { sheets: Sheet[] }).sheets.find((s) => s.id === id)!
+  const type = (x: Copy, cells: Record<string, unknown>) => commit(x, { op: 'setCanvasCells', sheet: 'pad', cells: Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, { v }])) })
+  const cell = (x: Copy, a1: string) => sheet(x, 'pad').cells?.[a1]?.v
+  const amount = (x: Copy) => sheet(x, 'list').data.amount.v!
+  const save = async (x: Copy) => {
+    savingFor(x.store as never).stamp = (d) => x.session.stampInto(d as never)
+    let file!: AnyDoc
+    await saveRevision(x.store as never, async (snap) => { file = clone(snap) as never }, () => 'open-file', { adopt() {}, clean() {} })
+    return file
+  }
+  const close = (x: Copy) => { x.session.stop?.() }
+  const born = async () => {
+    const x = dash.open({ ...(starterDoc() as never as AnyDoc), docId: `saved-${Math.random()}` })
+    await until(() => !!x.store.doc.collab)
+    commit(x, { op: 'setSheet', id: 'pad', sheet: { id: 'pad', name: 'pad', kind: 'canvas', cells: { C1: { v: 'old' } } } })
+    commit(x, { op: 'setSheet', id: 'list', sheet: { id: 'list', name: 'list', kind: 'table', columns: [{ id: 'amount', name: 'Amount', type: 'number' }], rids: [[1, 2]], data: { amount: { enc: 'raw', v: [1, 2] } } } })
+    return x
+  }
+
+  H('edited, saved and closed; then both copies are given the same server')
+  for (const aFirst of [true, false]) {
+    relay('192.168.1.60:8787')
+    const o = await born()
+    const sent = await save(o); close(o)
+    let a = dash.open(clone(sent)), b = dash.open(clone(sent))
+    type(a, { C1: 'from A', D1: 'new from A' })
+    commit(a, { op: 'setCells', sheet: 'list', col: 'amount', rids: [1], v: [111] })
+    type(b, { B1: 'new from B' })
+    commit(b, { op: 'setCells', sheet: 'list', col: 'amount', rids: [2], v: [222] })
+    const [fa, fb] = [await save(a), await save(b)]
+    close(a); close(b)
+    a = dash.open(fa)
+    const room = withServer(fa.collab!.room, 'ws://192.168.1.60:8787')
+    const join = () => { fb.collab!.room = room; fb.collab!.on = true; return peer(dash, fb) }
+    let other = aFirst ? undefined : join()
+    if (other) await until(() => other!.tr().status === 'open')
+    ok(await online.setServer(a.session, a.store as never, 'ws://192.168.1.60:8787') === 'ok', `${aFirst ? 'the first' : 'the other'} person enters the address first`)
+    other ??= join()
+    const all = (x: Copy) => cell(x, 'C1') === 'from A' && cell(x, 'D1') === 'new from A' && cell(x, 'B1') === 'new from B' && amount(x).join() === '111,222'
+    await until(() => all(a) && all(other!), 3000)
+    ok(all(a) && all(other), `both have every cell, in a spreadsheet and in a table (A ${JSON.stringify([sheet(a, 'pad').cells, amount(a)])} / B ${JSON.stringify([sheet(other, 'pad').cells, amount(other)])})`)
+    ok(!a.session.state.untracked && !other.session.state.untracked, 'and neither is told to send new copies')
+    type(other, { E1: 'live' })
+    ok(await until(() => cell(a, 'E1') === 'live', 2000), 'and they go on live')
+    other.close(); online.dropServer(a.session, a.store as never); close(a)
+  }
+
+  H('sharing stopped before the file ever had a history: edits still go out later')
+  {
+    const o = await born()
+    const old = clone(o.store.doc); delete old.collab!.sync // saved by an earlier version
+    old.collab!.room = withServer(old.collab!.room, 'ws://192.168.1.60:8787'); old.collab!.on = true
+    close(o)
+    const b = peer(dash, clone(old))
+    old.collab!.on = false
+    let a = dash.open(clone(old))
+    type(a, { C1: 'after stopping' })
+    const file = await save(a); close(a)
+    a = dash.open(file)
+    a.session.enableSharing()
+    await online.startSharing(a.session, a.store as never)
+    ok(await until(() => cell(b, 'C1') === 'after stopping', 3000) && cell(a, 'C1') === 'after stopping', `the others get them (${cell(b, 'C1')})`)
+    ok(a.session.state.untracked, 'the file remembers that older copies may differ, also after it was saved again')
+    await online.rotateKeys(a.session, a.store as never)
+    ok(!a.session.state.untracked, 'until Reset access cuts those copies off')
+    b.close(); close(a)
+  }
+
+  H('changes nobody can merge are known')
+  {
+    const x = await born()
+    ok(!x.session.state.untracked, 'a new workbook has none')
+    const replace = (d: AnyDoc) => (x.store as never as { replaceDoc(d: AnyDoc): void }).replaceDoc(d)
+    replace(x.store.doc)
+    ok(!x.session.state.untracked, 'nor after a repaint')
+    replace(clone(x.store.doc))
+    ok(x.session.state.untracked, 'other content put in its place (a restored version, edited JSON) counts')
+    close(x)
+  }
+
+  H('two windows on one computer, no server')
+  {
+    const o = await born()
+    const sent = await save(o); close(o)
+    let a = dash.open(clone(sent))
+    type(a, { C1: 'from A' })
+    const file = await save(a); close(a)
+    windows = new Set(); posted.length = 0
+    a = dash.open(file)
+    await wait(50)
+    ok(!posted.includes('snap'), 'a reopened workbook does not copy itself for nobody')
+    const b = dash.open(clone(sent))
+    ok(await until(() => cell(b, 'C1') === 'from A', 1000), 'a second window with an older copy gets what was saved')
+    close(a); close(b); windows = null
+  }
+
+  H('a workbook too large to send in one piece')
+  {
+    relay('192.168.1.61:8787')
+    const x = await born()
+    for (const n of [1, 2]) commit(x, { op: 'setSheet', id: `big${n}`, sheet: { id: `big${n}`, name: 'big', kind: 'canvas', cells: { A1: { v: 'y'.repeat(1_000_000) } } } })
+    const file = await save(x); close(x)
+    const again = dash.open(file)
+    const told: string[] = []
+    again.session.onNotice((n) => told.push(n.code))
+    longest = 0
+    await online.setServer(again.session, again.store as never, 'ws://192.168.1.61:8787')
+    await wait(300)
+    ok(told.includes('too-large'), 'the person is told')
+    ok(longest < 1_900_000 && online.onlineTransport()?.status === 'open', `and no frame the relay would refuse is sent (longest ${longest})`)
+    online.dropServer(again.session, again.store as never); close(again)
+  }
 }
 
 for (const app of [slides, dash]) {
@@ -428,6 +564,7 @@ for (const app of [slides, dash]) {
     ok(await until(() => !!a.store.doc.collab?.key && a.store.doc.collab.key !== key), 'it gets keys of its own')
     ok(await online.setServer(a.session, a.store as never, 'ws://192.168.1.20:8787') === 'ok' && await until(() => two.rooms.has(c().room.split('/d/')[1]) && online.onlineTransport()?.status === 'open'), 'and can go live')
     online.dropServer(a.session, a.store as never)
+    await savedThenMet()
   }
   third.close()
   a.session.stop?.()

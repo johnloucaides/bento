@@ -19,6 +19,13 @@ pre-1.0.
   After a change, everyone else must enter the new address or get a new copy.
 - **Reset access and "Duplicate as new deck…" keep the server you chose.** Both
   used to return to the default one.
+- **A duplicate of a deck that is not live is not live either.** "Duplicate as
+  new deck…" went live at once, on the deck's server, even after Stop sharing.
+- **The server dialog says when the same address is not enough.** That is so for
+  a deck that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the deck first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
 - **Changes made after Stop sharing are kept.** If you stopped sharing, changed
   the deck, saved it and later went live again, the others' older text could
   replace yours without a message.

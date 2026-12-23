@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+/**
+ * What happens to the OTHER copies of a document when a sync server is chosen,
+ * in the built apps, in a real browser.
+ *
+ *   PLAYWRIGHT_MODULE=…/playwright/index.mjs node scripts/test-sync-server-copies-browser.mjs
+ *
+ * Needs dist-single of slides, dash, spaces and type; an app that is not built
+ * is skipped and named (all four must be there in CI: BENTO_REQUIRE_ALL=1).
+ *
+ * dash: two people edit cells in their own copies, save with ⌘S and close, and
+ * give the reopened files the same server: each gets the other's cells. The
+ * same after dash's automatic save to the file. A workbook saved by a version
+ * that kept no edit history is told to send new copies.
+ * Each app: a file that arrived without credentials says that copies of it do
+ * not meet; the dialog warns about a second window; a view-only copy without a
+ * server does not claim to follow a session.
+ * slides: a duplicate of a deck that is not live is not live.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { relayWorld } = await import(join(ROOT, 'scripts/lib/relay-route.mjs'))
+
+let checks = 0, failures = 0
+const ok = (c, m) => { checks++; if (!c) failures++; console.log(`  ${c ? 'ok  ' : 'FAIL'}  ${m}`) }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const until = async (fn, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn().catch(() => null); if (v) return v; await sleep(100) } return null }
+
+const SERVER = 'ws://192.168.1.20:8787'
+const APPS = {
+  slides: { shell: 'slides/dist-single/Bento_Slides.bento.html', share: '.ed-btn-share', panel: '.ed-share-pop' },
+  dash: { shell: 'dash/dist-single/Bento_Dash.bento.html', share: '.dx-share', panel: '.dx-share-pop' },
+  spaces: { shell: 'spaces/dist-single/Bento_Spaces.bento.html', share: '.sp-live', panel: '.sp-people' },
+  type: { shell: 'type/dist-single/Bento_Type.bento.html', share: '.tc-share-btn', panel: '.tc-pop' },
+}
+const relay = relayWorld({ origin: SERVER })
+const dir = mkdtempSync(join(tmpdir(), 'bento-sync-copies-'))
+const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
+
+let serial = 0
+const DOC = /(<script[^>]*\bid="bento-doc"[^>]*>)([\s\S]*?)(<\/script>)/
+const docOf = (file) => JSON.parse(readFileSync(file, 'utf8').match(DOC)[2])
+const fileWith = (app, doc) => {
+  const file = join(dir, `${++serial}.bento.html`)
+  writeFileSync(file, readFileSync(join(ROOT, app.shell), 'utf8').replace(DOC, (_, a, _b, z) => a + JSON.stringify(doc).replace(/</g, '\\u003c') + z))
+  return file
+}
+/** A person on a computer of their own. `disk` keeps what an in-place save wrote. */
+async function open(file, tag, { disk = false } = {}) {
+  const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1500, height: 950 }, locale: 'en-US' })
+  await ctx.addInitScript((disk) => {
+    try { localStorage.setItem('bento-auto-check', 'off') } catch { /* no storage */ }
+    if (!disk) { delete window.showSaveFilePicker; return } // saves download
+    window.__disk = []
+    window.showSaveFilePicker = async () => ({
+      kind: 'file', name: 'saved.bento.html', queryPermission: async () => 'granted', requestPermission: async () => 'granted',
+      getFile: async () => new File([window.__disk.at(-1) ?? ''], 'saved.bento.html', { lastModified: window.__disk.length }),
+      createWritable: async () => { let all = ''; return { write: async (d) => { all += typeof d === 'string' ? d : await new Response(d).text() }, close: async () => { window.__disk.push(all) }, abort: async () => {} } },
+    })
+  }, disk)
+  await ctx.route(/^https?:/, (r) => r.abort())
+  await relay.attach(ctx, tag)
+  await relay.attachBlobs(ctx, tag)
+  const p = await ctx.newPage()
+  p.on('dialog', (d) => void d.accept())
+  await p.goto(pathToFileURL(file).href)
+  await p.waitForFunction(() => !!window.bento?.doc?.collab?.room, null, { timeout: 20000 })
+  return p
+}
+const close = (p) => p.context().close()
+async function save(p) {
+  const dl = p.waitForEvent('download', { timeout: 15000 })
+  await p.evaluate(() => document.activeElement?.blur?.())
+  await p.keyboard.press('Control+s')
+  const file = join(dir, `${++serial}.bento.html`)
+  await (await dl).saveAs(file)
+  return file
+}
+async function panel(p, app) {
+  const x = p.locator(app.panel).first()
+  if (!await x.isVisible().catch(() => false)) await p.locator(app.share).first().click()
+  await x.locator('[data-share="server"]').waitFor({ timeout: 5000 })
+  return x
+}
+const dialog = async (p, app) => { await (await panel(p, app)).locator('[data-share="server"]').click(); return p.locator('.bkd-card') }
+async function setServer(p, app) {
+  const d = await dialog(p, app)
+  await d.locator('input').fill(SERVER)
+  await d.locator('input').press('Enter')
+  return until(async () => !(await d.count()))
+}
+
+try {
+  for (const [name, app] of Object.entries(APPS)) {
+    console.log(`\n${name}`)
+    if (!existsSync(join(ROOT, app.shell))) {
+      if (process.env.BENTO_REQUIRE_ALL) ok(false, `${app.shell} is not built`)
+      else console.log(`  skipped: ${app.shell} is not built`)
+      continue
+    }
+    const fresh = await open(join(ROOT, app.shell), name)
+    ok(!/Copies|another window|sharing keys/.test(await (await dialog(fresh, app)).innerText()), 'a new document is not told about copies it cannot have')
+    await fresh.keyboard.press('Escape')
+    const first = await save(fresh)
+    await close(fresh)
+    const doc = docOf(first)
+
+    const saved = await open(first, name)
+    const said = await (await dialog(saved, app)).innerText()
+    ok(/everyone enters the same address/.test(said) && /open in another window, close that window first/.test(said), 'a saved one is, and about a second window that would put the old server back')
+    await close(saved)
+
+    const { collab, ...bare } = doc
+    const keyless = await open(fileWith(app, bare), name)
+    const told = await (await dialog(keyless, app)).innerText()
+    ok(/had no sharing keys.*send everyone a new copy/s.test(told) && !/everyone enters the same address/.test(told), 'a file that arrived without credentials says that its copies cannot meet')
+    await close(keyless)
+
+    const { ownerPriv: _o, sync: _s, invite: _i, ...read } = collab
+    const viewer = await open(fileWith(app, { ...doc, ...(name !== 'slides' && { readonly: true }), collab: { ...read, role: 'reader' } }), name)
+    const text = await (await panel(viewer, app)).innerText()
+    ok(/view-only copy\. To follow the live session, set the server/.test(text) && !/it follows the live session/.test(await viewer.evaluate(() => document.body.innerText)), 'a view-only copy with no server says how to follow, not that it does')
+    await setServer(viewer, app)
+    ok(/it follows the live session/.test(await (await panel(viewer, app)).innerText()), 'and with one, that it does')
+    await close(viewer)
+
+    if (name === 'slides') {
+      const d = structuredClone(doc)
+      d.collab.room = SERVER + d.collab.room; d.collab.on = false
+      const p = await open(fileWith(app, d), 'stopped')
+      const n = relay.log.sockets.length
+      const copy = p.waitForEvent('download', { timeout: 8000 }).catch(() => null)
+      await p.evaluate(() => document.querySelector('.ed-split-caret').click())
+      await p.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Duplicate as new deck'))?.click())
+      await copy
+      ok(await until(() => p.evaluate((id) => window.bento.doc.docId !== id, d.docId)), 'a deck with sharing stopped is duplicated')
+      await sleep(700)
+      ok(await p.evaluate(() => window.bento.doc.collab.on) === false && relay.log.sockets.length === n, `and the duplicate is not live (${relay.log.sockets.length - n} sockets)`)
+      await close(p)
+    }
+
+    if (name === 'dash') {
+      const cells = (p, c) => p.evaluate((c) => window.bento.commit({ op: 'setCanvasCells', sheet: 'pad', cells: Object.fromEntries(Object.entries(c).map(([k, v]) => [k, { v }])) }), c)
+      const has = (p) => p.evaluate(() => { const c = window.bento.doc.sheets.find((s) => s.id === 'pad').cells; return ['B1', 'C1', 'D1'].map((k) => c[k]?.v).join() })
+      const meet = async (fa, fb, what) => {
+        const a = await open(fa, 'A'), b = await open(fb, 'B')
+        ok(await setServer(a, app) && await setServer(b, app), `${what}: both enter the same address`)
+        const want = 'new B,from A,new A'
+        await until(async () => await has(a) === want && await has(b) === want)
+        ok(await has(a) === want && await has(b) === want, `and each has what the other wrote (A ${await has(a)} / B ${await has(b)})`)
+        await close(a); await close(b)
+      }
+      const withPad = (doc) => ({ ...doc, sheets: [...doc.sheets, { id: 'pad', name: 'pad', kind: 'canvas', cells: { C1: { v: 'old' } } }] })
+      const other = async (start) => { const b = await open(start, 'B'); await cells(b, { B1: 'new B' }); const f = await save(b); await close(b); return f }
+      const sent = withPad(doc)
+      let start = fileWith(app, sent)
+      let a = await open(start, 'A')
+      await cells(a, { C1: 'from A', D1: 'new A' })
+      const byHand = await save(a)
+      await close(a)
+      await meet(byHand, await other(start), 'edited, saved with ⌘S and closed')
+
+      // another workbook, so that the room does not hold the edits already
+      const second = await open(join(ROOT, app.shell), 'A')
+      start = fileWith(app, withPad(docOf(await save(second))))
+      await close(second)
+      a = await open(start, 'A', { disk: true })
+      await a.keyboard.press('Control+s')
+      await until(() => a.evaluate(() => window.__disk.length === 1))
+      await cells(a, { C1: 'from A', D1: 'new A' })
+      ok(await until(() => a.evaluate(() => window.__disk.length > 1), 8000), 'dash writes later edits to the file on its own')
+      const auto = join(dir, 'auto.bento.html')
+      writeFileSync(auto, await a.evaluate(() => window.__disk.at(-1)))
+      await close(a)
+      await meet(auto, await other(start), 'edited and saved automatically')
+
+      const before = structuredClone(sent); delete before.collab.sync
+      const old = await open(fileWith(app, before), 'old')
+      const why = await (await dialog(old, app)).innerText()
+      ok(/without the record that merging needs.*Send everyone a new copy/s.test(why) && !/everyone enters the same address/.test(why), 'a workbook saved by an earlier version says to send new copies')
+      await close(old)
+    }
+  }
+} finally {
+  await browser.close()
+  rmSync(dir, { recursive: true, force: true })
+}
+console.log(`\n${checks - failures}/${checks} checks passed`)
+process.exit(failures ? 1 : 0)

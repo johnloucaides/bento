@@ -7,6 +7,11 @@
 import type { Catalog } from '../i18n.ts'
 
 export const zhHant: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文件開啟時沒有共用金鑰，因此先前分發的副本無法與它會合。請先儲存，再傳送一份新副本給每個人。",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文件也在另一個視窗中開啟，請先關閉那個視窗。在那裡儲存會還原這次變更。",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "這是僅供檢視的副本。要跟隨即時工作階段，請設定其擁有者使用的伺服器。",
+  "Some changes in this workbook were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.": "此活頁簿中的部分變更在儲存時缺少合併所需的紀錄，因此即使所有人都在線上，先前傳送的副本也可能仍然不同。請傳送一份新副本給每個人，而不是在舊副本中輸入位址。",
+  "Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.": "此活頁簿的一部分太大，無法即時傳送，其他人可能沒有收到全部內容。請傳送一份新副本給他們。",
   "Server": "伺服器",
   "No server set": "未設定伺服器",
   "Change…": "變更…",

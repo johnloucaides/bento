@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "この文書は開いたときに共有用の鍵を持っていなかったため、以前に渡したコピーはこの文書と合流できません。保存してから、全員に新しいコピーを送ってください。",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "この文書を別のウィンドウでも開いている場合は、先にそのウィンドウを閉じてください。そちらで保存すると、この変更が元に戻ります。",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "これは閲覧専用のコピーです。ライブセッションに追従するには、所有者が使っているサーバーを設定してください。",
   "Server": "サーバー",
   "No server set": "サーバー未設定",
   "Change…": "変更…",

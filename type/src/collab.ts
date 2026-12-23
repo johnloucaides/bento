@@ -33,7 +33,7 @@
 import './collab.css';
 import '../../kernel/src/ui/dialog.css';
 import '../../kernel/src/ui/server.css';
-import { mayShareFrom, openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts';
+import { mayShareFrom, openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts';
 import { serverOf } from '../../kernel/src/sync/server.ts';
 import { inviteCopy, readerCopy } from './share.ts';
 import { serializeAuto, writeUpdatedFileAs } from '../../kernel/src/save.ts';
@@ -472,7 +472,7 @@ export function initCollab(store: Store, editor: Editor): void {
       action(t('View-only copy…'), false, () => void saveViewOnlyCopy(),
         t('A live viewer: follows every edit as it happens but can never change the document.'));
     } else {
-      note(t('This is a view-only copy — it follows the live session but can’t change the document.'));
+      note(server() ? t('This is a view-only copy — it follows the live session but can’t change the document.') : viewOnlyNoServer());
     }
 
     if (canWrite) {

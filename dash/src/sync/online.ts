@@ -36,6 +36,13 @@ import { carryThroughRotation, collabForReader, collabForInvite } from '../../..
 
 export const DEFAULT_SYNC_HOST = 'wss://sync.bento.page'
 const SNAP_EVERY = 200 // ops between encrypted snapshot uploads
+/** The relay's MAX_FRAME (server/sync-worker), and whether `plain` would pass it
+ *  once encrypted, in base64 and signed. A whole workbook can be ten times that;
+ *  a relay may then drop the connection rather than refuse the frame, and the
+ *  same snapshot would go out again on every reconnect. */
+const MAX_FRAME = 1_900_000
+const tooBig = (plain: string): boolean =>
+  plain.length * 4 / 3 > MAX_FRAME || new TextEncoder().encode(plain).length * 4 / 3 + 400 > MAX_FRAME
 
 const b64u = {
   enc(bytes: Uint8Array): string {
@@ -680,7 +687,9 @@ export class OnlineTransport implements Transport {
     this.snapInFlight = true
     try {
       const snap = this.hooks.getSnapshot()
-      const text = await this.encrypt(JSON.stringify(snap))
+      const plain = JSON.stringify(snap)
+      if (tooBig(plain)) { this.hooks.onRefused?.('too-large', null); return }
+      const text = await this.encrypt(plain)
       if (text && this.ws && this.ws.readyState === WebSocket.OPEN) {
         const env: Record<string, unknown> = { snap: 1, q, i: text.i, d: text.d }
         if (this.signKey) env.g = await signFrame(this.signKey, text.i, text.d)
@@ -705,7 +714,9 @@ export class OnlineTransport implements Transport {
 
   send(frame: Frame) {
     void (async () => {
-      const enc = await this.encrypt(JSON.stringify(frame))
+      const plain = JSON.stringify(frame)
+      if (frame.t === 'snap' && tooBig(plain)) { this.hooks.onRefused?.('too-large', null); return }
+      const enc = await this.encrypt(plain)
       if (!enc) return
       let env: Record<string, unknown> = enc
       let ops: Op[] | null = null
@@ -888,6 +899,7 @@ export async function rotateKeys(session: SyncSession, store: Store) {
   // fresh keys = the revocation; carry the rotate-survivors (sync, links) from
   // the old block (kernel/src/docfields.ts COLLAB_ROTATE_KEEP)
   doc.collab = carryThroughRotation(fresh, doc.collab)
+  session.state.untracked = false // copies made before this are cut off anyway
   // revocation is only real once the FILE holds the new keys
   store.markUnsaved()
 }

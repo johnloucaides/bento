@@ -22,6 +22,8 @@ import {
 import { setTabTitle, setNeutralTabTitle } from './tabtitle.ts'
 import { checkpointRecovery, getRecovery, clearRecovery, clearVersions, pruneOld, addVersion } from '../../kernel/src/autosave.ts'
 import { APP_VERSION, applyUpdateInPlace } from '../../kernel/src/update.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
+import { viewOnlyNoServer } from '../../kernel/src/ui/server.ts'
 import { t, locale, applyDirection } from './i18n'
 import { i18nApi } from '../../kernel/src/i18n.ts'
 import { parseDoc, uid, newPage, type SpacesDoc, type ParseResult } from './model'
@@ -271,7 +273,7 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
   // `readonly` as well (share.ts readerCopy), so a build that knows no roles
   // still opens it locked — but it follows the session, and the banner says so.
   if (!frozen && isReaderCopy(doc)) {
-    banner(t('This is a view-only copy — it follows the live session but can’t change this space.'))
+    banner(serverOf(doc.collab?.room) ? t('This is a view-only copy — it follows the live session but can’t change this space.') : viewOnlyNoServer())
   } else if (!frozen && doc.readonly) {
     // A FILE SAVED FOR READING OPENS AS ONE. `doc.readonly` alone only locked
     // the store, so a reading copy arrived as the full editor with every

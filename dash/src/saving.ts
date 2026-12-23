@@ -37,6 +37,12 @@ export interface Saving {
    * new version.
    */
   superseded: boolean
+  /**
+   * Put the live session's edit history into the workbook (main.ts sets it to
+   * the session's `stampInto`). A file without it rejoins with no idea what was
+   * edited when, and its changes reach nobody (sync/session.ts).
+   */
+  stamp?: (doc: DashDoc) => void
 }
 
 const all = new WeakMap<Store, Saving>()
@@ -52,6 +58,10 @@ export function savingFor(store: Store): Saving {
   }
   return s
 }
+
+/** Call before the open workbook is written anywhere. `saveRevision` does; an
+ *  export, or a script's `serialize`, has to. */
+export const stampSync = (store: Store): void => savingFor(store).stamp?.(store.doc)
 
 /** What a write did to the OPEN file — the only thing the dot is about. */
 export type Landed =
@@ -127,7 +137,7 @@ export async function saveRevision<T>(
   const SUPERSEDED = Symbol('superseded')
   let saved
   try {
-    saved = await saving.queue.run(() => store.endRun(), async (snapshot) => {
+    saved = await saving.queue.run(() => { store.endRun(); stampSync(store) }, async (snapshot) => {
       origins.set(snapshot, { live: store.doc, revision: store.revision })
       // Checked HERE, when the write is about to happen — not only when it was
       // asked for. A write queued behind an in-place update passed every

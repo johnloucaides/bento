@@ -235,6 +235,10 @@ jobs:
         # copies meet on the chosen server with a picture, and one that does not
         # answer leaves the old address in place.
         run: BENTO_REQUIRE_ALL=1 node scripts/test-sync-server-browser.mjs
+      - name: Copies edited, saved and closed before they get a server still merge
+        # Also: a duplicate of a deck that is not live is not live, and the
+        # dialog says when the same address is not enough.
+        run: BENTO_REQUIRE_ALL=1 node scripts/test-sync-server-copies-browser.mjs
 
   type-fuzz-browser:
     runs-on: ubuntu-latest

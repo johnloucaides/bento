@@ -7,6 +7,11 @@
 import type { Catalog } from '../i18n.ts'
 
 export const ja: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "この文書は開いたときに共有用の鍵を持っていなかったため、以前に渡したコピーはこの文書と合流できません。保存してから、全員に新しいコピーを送ってください。",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "この文書を別のウィンドウでも開いている場合は、先にそのウィンドウを閉じてください。そちらで保存すると、この変更が元に戻ります。",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "これは閲覧専用のコピーです。ライブセッションに追従するには、所有者が使っているサーバーを設定してください。",
+  "Some changes in this workbook were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.": "このブックの一部の変更は、統合に必要な記録なしで保存されました。そのため、以前に送ったコピーは、全員がライブでも内容が異なったままになることがあります。古いコピーにアドレスを入力するのではなく、全員に新しいコピーを送ってください。",
+  "Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.": "このブックの一部は大きすぎてライブで送信できないため、他の人には全部が届いていない可能性があります。新しいコピーを送ってください。",
   "Server": "サーバー",
   "No server set": "サーバー未設定",
   "Change…": "変更…",

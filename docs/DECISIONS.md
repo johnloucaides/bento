@@ -18708,5 +18708,16 @@ and its mutant rig.
   remedy.
 - **Pictures.** Large pictures are kept on the server, outside the document. A copy that holds a picture its server
   lacks sends it again after asking first, and waits longer after each failure.
+- **dash keeps its edit history in the file.** Nothing called `stampInto` there. With a default server that was mostly
+  hidden, because a copy connected as soon as it was opened; now a person works, saves and closes first, and two copies
+  given the same address showed "Live" and never exchanged those edits. Every write is stamped in one place
+  (`dash/src/saving.ts`), also with sharing off. Edits saved without history cannot be recovered by merging, so the state
+  remembers that there are some (`untracked`) and the dialog says to send new copies. The same mark is set when content
+  is replaced under the same id (a restored version, edited JSON), which mints no operations. A reopened workbook
+  introduces itself with a snapshot; one over the relay's frame limit is not sent, and dash says so.
+- **A second window is warned about, not told.** Two windows of one file share a browser channel, but on file:// any
+  other local file can post to it, so no address is taken from it. The dialog asks to close the other window.
+- **A file without credentials.** Every copy makes its own room on opening, so the same address does not bring them
+  together. The dialog says so, from the file's own block.
 - **Left as it was.** spaces' "Duplicate as new space…" writes a file with no credentials, so the duplicate starts with
-  no server. bento/workspace has no live sharing, so it has no server row. talk, draw and form are unchanged.
+  no server; copies of it made before it is opened and saved cannot meet, as above. bento/workspace has no live sharing, so it has no server row. talk, draw and form are unchanged.

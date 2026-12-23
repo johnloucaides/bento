@@ -663,6 +663,8 @@ export interface SyncStateJSON {
    *  for. Run-length encoded: 20 bytes for 4200 rows. */
   base: Record<string, Rle>
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
+  /** see DashSync.untracked */
+  untracked?: boolean
 }
 
 export interface ApplyResult {
@@ -716,6 +718,13 @@ export class DashSync {
    * believes landed is the one failure mode worth extra machinery.
    */
   unsynced = false
+  /**
+   * The document holds changes that no register here knows about: it was saved
+   * without its history, or replaced wholesale under the same id. A copy that
+   * lacks them cannot get them by merging, and neither side can tell. Kept in
+   * the file, because it stays true after the next save.
+   */
+  untracked = false
 
   /** base-62-safe form of the actor id, appended to every minted order key */
   private keySuffix: string
@@ -764,6 +773,7 @@ export class DashSync {
       rnamed: this.rnamed,
       base: this.base,
       stash: this.stash,
+      ...(this.untracked ? { untracked: true } : {}),
     }
   }
 
@@ -781,6 +791,7 @@ export class DashSync {
     s.rnamed = j.rnamed ?? {}
     s.base = j.base ?? {}
     s.stash = j.stash ?? {}
+    s.untracked = j.untracked === true
     return s
   }
 

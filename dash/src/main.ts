@@ -54,7 +54,7 @@ import { installPrint, openPrintDialog } from './print.ts'
 import './ask.css'
 import { openColumnMenu } from './filterui.ts'
 import { installSaveMenu, adoptOpenedDoc, toast, writeExport } from './saveui.ts'
-import { savingFor, saveRevision, type Acknowledge } from './saving.ts'
+import { savingFor, saveRevision, stampSync, type Acknowledge } from './saving.ts'
 import { dismissSplash, dismissSplashNow } from './splash.ts'
 import { t, i18nApi } from './i18n.ts'
 import {
@@ -1631,13 +1631,9 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // Two timers over one stream of edits means two serializations of a workbook
   // that can be tens of MB, and they would race for the one file handle.
   //
-  // NO `stamp` DEP, deliberately. slides stamps `session.stampInto(doc)` into
-  // every write-back so a copy edited offline rejoins as a fork (PLATFORM §5);
-  // dash calls `stampInto` from nowhere at all — not even ⌘S. Wiring it here
-  // and only here would make the automatic save write a DIFFERENT document
-  // from the manual one, which is a worse bug than the one it fixes. Write-back
-  // writes exactly what ⌘S writes. Stamping is dash's to add on both paths at
-  // once; the dep exists in writeback.ts so that change is one line here.
+  // The session's edit history (PLATFORM §5) is not write-back's to add: every
+  // write goes through `saveRevision`, which stamps it for all of them, so the
+  // automatic save and ⌘S write the same document.
   const writeBack = new FileWriteBack()
   const saving = savingFor(store)
   // What every write that reached the open file owes the screen. `clean` is
@@ -1695,8 +1691,18 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // a row, and rid is identity everywhere — the CRDT node key, overrides,
   // comments. See model.ts's partitioning note.
   const sync = new SyncSession(store)
+  saving.stamp = (d) => sync.stampInto(d)
   setRidBlock(ridBase(ridBlockFor(sync.actor)))
   ;(window as unknown as Record<string, unknown>).__sync = sync
+
+  // The relay refused something for its size, or it was never sent (online.ts).
+  // Said once: a big workbook would meet it again on every reconnect.
+  let toldTooLarge = false
+  sync.onNotice((n) => {
+    if (n.code !== 'too-large' || toldTooLarge) return
+    toldTooLarge = true
+    toast(t('Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.'))
+  })
 
   store.on('doc', markDirty)
   // sharing switched on/off or keys rotated: no data edit, but the file is behind
@@ -1734,6 +1740,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       // A live copy is useless to its recipient unless this copy is live too,
       // so sharing one goes live on the way out — as in spaces and slides.
       if (!await share.goLive() || !mayShareFrom(share.server())) return
+      stampSync(store)
       const out = kind === 'invite' ? await inviteCopy(store.doc) : readerCopy(store.doc)
       if (!out) {
         toast(kind === 'invite'
@@ -2519,8 +2526,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   ;(window as unknown as Record<string, unknown>).bento = {
     format: doc.format,
     get doc() { return store.doc },
-    serialize: () => serializeFile(store.doc),
-    serializeAuto: () => serializeAuto(store.doc),
+    serialize: () => { stampSync(store); return serializeFile(store.doc) },
+    serializeAuto: () => { stampSync(store); return serializeAuto(store.doc) },
     undo: () => store.undo(),
     redo: () => store.redo(),
     /** patch the workbook — the same objects the store, undo and future ops use */

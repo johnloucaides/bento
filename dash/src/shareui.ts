@@ -32,7 +32,7 @@ import type { SyncSession, Peer } from './sync/session.ts'
 import { sharingOn, onlineTransport, joinFromDoc, startSharing, stopSharing, rotateKeys, collabOf, setServer, dropServer } from './sync/online.ts'
 import '../../kernel/src/ui/dialog.css'
 import '../../kernel/src/ui/server.css'
-import { openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts'
+import { openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../kernel/src/ui/server.ts'
 import { serverOf } from '../../kernel/src/sync/server.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
@@ -279,7 +279,7 @@ export class ShareUi {
     pop.append(status, serverRow(this.serverHost(), this.close))
 
     if (!canWrite(doc)) {
-      pop.append(el('div', 'dx-pnote', t('This is a view-only copy — it follows the live session but can’t change this workbook.')))
+      pop.append(el('div', 'dx-pnote', this.server() ? t('This is a view-only copy — it follows the live session but can’t change this workbook.') : viewOnlyNoServer()))
       pop.append(el('div', 'dx-share-label', t('Share a copy')), readingAct())
       return
     }
@@ -370,6 +370,9 @@ export class ShareUi {
       server: () => this.server(),
       owner: () => isOwner(store.doc),
       known: () => session.shareEligible(),
+      copies: () => session.state.untracked
+        ? t('Some changes in this workbook were saved without the record that merging needs, so copies you sent earlier can stay different even while everyone is live. Send everyone a new copy instead of entering the address in an old one.')
+        : undefined,
       move: (server) => setServer(session, store, server),
       drop: () => dropServer(session, store),
       changed: () => { this.watchStatus(); this.sync(); if (this.wrap.classList.contains('open')) this.render() },

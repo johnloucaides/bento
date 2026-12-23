@@ -22,6 +22,19 @@ status is the authority. The first published version will say so here.
   After a change, everyone else must enter the new address or get a new copy.
 - **Reset access and "Save as new workbook…" keep the server you chose.** Both
   used to return to the default one.
+- **Changes saved while you were not live reach the others later.** dash did not
+  keep the edit history in the file. If two people changed their copies, saved,
+  closed them and then went live together, each saw "Live" and neither got the
+  other's cells; the same after Stop sharing. Every save now keeps the history.
+  A workbook saved by an earlier version has none for its older changes, so the
+  server dialog asks you to send everyone a new copy.
+- **dash says when a workbook is too large to send live in one piece.** It was
+  refused without a message.
+- **The server dialog says when the same address is not enough.** That is so for
+  a workbook that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the workbook first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
 - **A sheet you add or delete reaches everyone.** In a live session a new sheet
   reached only the people connected at that moment, and a deleted one nobody.
   Someone who opens their copy later now gets both. A sheet of more than about

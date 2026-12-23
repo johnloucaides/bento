@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const it: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "Questo documento non aveva chiavi di condivisione quando è stato aperto, quindi le copie distribuite prima non possono ritrovarsi con questa. Salvalo, poi invia a tutti una nuova copia.",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "Se questo documento è aperto anche in un’altra finestra, chiudi prima quella finestra. Salvare lì annullerebbe questa modifica.",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "Questa è una copia di sola lettura. Per seguire la sessione dal vivo, scegli il server usato dal proprietario.",
   "Server": "Server",
   "No server set": "Nessun server",
   "Change…": "Cambia…",

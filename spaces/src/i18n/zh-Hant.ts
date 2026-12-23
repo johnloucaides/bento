@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hant: Catalog = {
+  "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文件開啟時沒有共用金鑰，因此先前分發的副本無法與它會合。請先儲存，再傳送一份新副本給每個人。",
+  "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文件也在另一個視窗中開啟，請先關閉那個視窗。在那裡儲存會還原這次變更。",
+  "This is a view-only copy. To follow the live session, set the server its owner uses.": "這是僅供檢視的副本。要跟隨即時工作階段，請設定其擁有者使用的伺服器。",
   "Server": "伺服器",
   "No server set": "未設定伺服器",
   "Change…": "變更…",

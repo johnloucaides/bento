@@ -22,6 +22,11 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   After a change, everyone else must enter the new address or get a new copy.
 - **Reset access keeps the server you chose.** It used to return to the default
   one. "Duplicate as new space…" still starts with no server.
+- **The server dialog says when the same address is not enough.** That is so for
+  a space that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the space first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
 - **Changes made after Stop sharing are kept.** If you stopped sharing, changed
   the space, saved it and later went live again, the others' older text could
   replace yours without a message.

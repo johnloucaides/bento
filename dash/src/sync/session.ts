@@ -24,7 +24,6 @@ import type { Store, Patch } from '../store.ts'
 import type { DashDoc } from '../model.ts'
 import { DashSync, SYNC_V, DOC_NODE, LOCAL_ONLY_DOC_KEYS, committable, type Op, type SyncStateJSON } from './crdt.ts'
 import { collabOf, copyCanWrite, mintCollab, type CollabBlock } from './online.ts'
-import { serverOf } from '../../../kernel/src/sync/server.ts'
 import { lsGet, lsJson } from '../../../kernel/src/storage.ts'
 
 export interface PresenceInfo {
@@ -112,6 +111,8 @@ export class SyncSession {
   state!: DashSync
   private store: Store
   private docId = ''
+  /** the document object the state was built for */
+  private attached: DashDoc | null = null
   private log: Op[] = []
   private transports: Transport[] = []
   private peersMap = new Map<string, Peer>()
@@ -174,7 +175,10 @@ export class SyncSession {
       this.forkPending = true
     } else {
       this.state = new DashSync(this.actor)
+      // a copy that cannot write has none by design, and sends nothing
+      this.state.untracked = this.bornWithCollab && copyCanWrite(collabOf(doc)!)
     }
+    this.attached = doc
     this.state.adopt(doc)
     this.log = []
     this.peersMap.clear()
@@ -225,7 +229,12 @@ export class SyncSession {
       // "Save as new workbook", or another file loaded: that is another document,
       // with its own room. The session stayed on the old one, so a new workbook
       // got no credentials and Go live connected to nothing.
-      store.on('doc', () => { if (store.doc.docId !== this.docId) this.attach() })
+      // The same workbook with other content (a restored version, edited JSON)
+      // keeps its session, but nothing minted ops for the difference.
+      store.on('doc', () => {
+        if (store.doc.docId !== this.docId) { this.attach(); return }
+        if (store.doc !== this.attached) { this.attached = store.doc; this.state.untracked = true }
+      })
       return
     }
     const commit = store.commit.bind(store)
@@ -438,7 +447,12 @@ export class SyncSession {
     this.send({ t: 'p', a: this.actor, p: this.presence() })
   }
 
+  private localOnly(): boolean {
+    return this.transports.every((t) => t.kind === 'local')
+  }
+
   private touchPeer(actor: string, p: PresenceInfo) {
+    if (this.forkPending && this.localOnly() && !this.peersMap.has(actor)) this.shipSnapshot()
     this.peersMap.set(actor, { ...p, actor, at: Date.now() })
     this.emitPeers()
   }
@@ -538,8 +552,10 @@ export class SyncSession {
     this.broadcast({ t: 'hello', a: this.actor, vv: this.state.vv, p: this.presence() })
     if (this.forkPending) {
       // a rejoining offline fork: its contributions live in document values +
-      // restored registers, not in ops — a state snapshot is how they travel
-      this.shipSnapshot()
+      // restored registers, not in ops — a state snapshot is how they travel.
+      // That is a copy of the whole workbook, and every saved one is a fork: with
+      // no relay it waits until another window is there to read it (touchPeer).
+      if (!this.localOnly()) this.shipSnapshot()
     }
   }
 
@@ -559,19 +575,20 @@ export class SyncSession {
 
   /**
    * Stamp the CRDT state into doc.collab.sync so the SAVED file can rejoin as
-   * a true fork later. Called by the save path; only shared documents carry it.
+   * a true fork later. Called before every write (saving.ts stampSync).
    *
    * The state is O(edits), but a long session with a big paste can still make
    * it large, and it rides inside the FILE. Past the budget it is left out:
-   * the copy then rejoins as a fresh adopt, which loses two-way fork merge and
-   * loses nothing else. A workbook that will not open is a worse outcome than
-   * one that merges coarsely.
+   * the copy then rejoins as a fresh adopt, whose edits do not merge with
+   * copies made earlier, and the server dialog says so (`untracked`). A workbook
+   * that will not open is a worse outcome.
    */
   stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET) {
     const c = doc.collab as CollabBlock | undefined
-    // off by choice, not merely because no server was ever chosen; a state the
-    // file already has is kept up to date (kernel twin)
-    if (!c || (c.on === false && serverOf(c.room) && !c.sync)) return
+    // Always, also with sharing off (the kernel's twin leaves a file that never
+    // had a state clean): workbooks saved before dash stamped at all have none,
+    // and an edit saved without one can never be merged.
+    if (!c) return
     const state = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {

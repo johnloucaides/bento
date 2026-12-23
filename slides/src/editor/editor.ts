@@ -74,7 +74,7 @@ import { dryRun, applyCompress, type DryRun } from './compressdeck'
 import { createDialog } from '../../../kernel/src/ui/dialog.ts'
 import '../../../kernel/src/ui/dialog.css'
 import '../../../kernel/src/ui/server.css'
-import { mayShareFrom, openServerDialog, serverRow, type ServerUiHost } from '../../../kernel/src/ui/server.ts'
+import { mayShareFrom, openServerDialog, serverRow, viewOnlyNoServer, type ServerUiHost } from '../../../kernel/src/ui/server.ts'
 import { serverOf } from '../../../kernel/src/sync/server.ts'
 import { PresenceToasts } from './presencetoasts'
 import { BOOL_OPS, boolBlocked, boolOperands, boolUi, combine, flatten, release } from './booleans'
@@ -1678,9 +1678,10 @@ export class Editor {
   private async saveAsNewDeck() {
     const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').BentoDoc
     clone.docId = newDocId()
-    // its own room and keys, on the server this deck uses (none, if it has none)
+    // its own room and keys, on the server this deck uses (none, if it has
+    // none), and live only if this one is
     const was = this.store.doc.collab
-    clone.collab = await mintCollab(was?.room ? serverOf(was.room) : undefined)
+    clone.collab = { ...await mintCollab(was?.room ? serverOf(was.room) : undefined), on: sharingOn(this.store) }
     if (was?.key) (await rekeyBlobs(clone, was.key, clone.collab.key))()
     this.store.replaceDoc(clone)
     this.toast(t('This is now a new deck — save it under a new name'))
@@ -1942,7 +1943,7 @@ export class Editor {
       action(ICONS.template, t('Template…'), () => void this.saveAsTemplate(),
         t('A reusable starter: everyone who opens it gets their own fresh, independent deck.'))
     } else {
-      note(t('This is a view-only copy — it follows the live session but can’t change the deck.'))
+      note(serverOf(this.store.doc.collab?.room) ? t('This is a view-only copy — it follows the live session but can’t change the deck.') : viewOnlyNoServer())
     }
 
     // advanced session controls, deliberately quiet at the bottom
