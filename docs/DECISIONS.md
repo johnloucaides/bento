@@ -18740,3 +18740,88 @@ and its mutant rig.
   from the first such edit until the box closes undo and redo are its own. Mixing them with the browser's steps lost
   text. Capping the lines of a pasted box instead was rejected: it costs the author text. Still the browser's, and
   slow: a heading or list over part of such a box, or a heading over a list of hundreds of items.
+
+## 2026-12-23 — A sync server people run on their own computer
+
+- **Decision.** `server/local-sync/` is a small Node host for the existing relay. `scripts/build-local-sync.mjs`
+  bundles both into one file, `bento-sync-server-v<version>.mjs`, started with `node`. It needs no internet, no
+  account and no install beside Node. [local-sync.md](local-sync.md) is its page.
+- **One relay, not two.** It runs `server/sync-worker/src/worker.js` unchanged. The host supplies what the worker
+  uses of Cloudflare: one queue per room, writes stored before anything is sent, alarms, hibernation, sockets and
+  the picture bucket. A second relay would drift from the one shipped files talk to. The relay rigs run on this
+  storage too (`BENTO_RELAY_STORE=local`).
+- **`node:sqlite` for the rooms.** It is part of Node from 22.13, needs no native package, and gives the one thing
+  this must have: an edit is on the disk before it is acknowledged (tested with `kill -9`). Node 22 still calls it experimental, so that
+  one warning is hidden. Pictures are plain files named by a hash.
+- **Our own WebSocket server half, not `ws`.** Node has the client half only. What the relay needs is small (text
+  messages, no extensions, about 250 lines), and it is tested against raw bytes and against Node's and Chromium's
+  clients. Taking `ws` would have been the repo's first server dependency.
+- **Safe without choosing.** It listens to this computer only; `--lan` is the one switch. Requests under a foreign
+  name or from another website are refused. `null` origins are let in, because that is what a document opened from
+  a folder sends; a sandboxed frame sends the same, and could take up space but knows no room or token.
+- **A document's address is not overridden.** The room address stays in the file, so the server's page makes a copy
+  that points here instead of adding a setting to every app. Shipped shells work as they are.
+- **Memory goes to whoever uses little of it.** Each address has a share, a message has two minutes to be complete,
+  and when there is too much the connection holding the most is dropped. Dropping the one that spoke last let one
+  computer lock everyone else out with messages it never finished.
+- **The disk limit is where things are stored,** not where rooms are opened: past it an edit is answered with the
+  relay's own `storage-failed`, which clients keep and send again. A snapshot no larger than what it replaces is
+  still taken, because that is how a room gets smaller. Size makes no difference: only the relay's own small
+  bookkeeping is exempt, by its name. When space returns, whoever was refused is disconnected once, because a client
+  sends what is missing when it connects. New documents are also counted per computer (300 an hour), since each is
+  remembered for 30 days.
+- **A snapshot never goes out unless it holds every edit up to the number it is stored under.** The relay deletes
+  those edits, so anything the snapshot lacks is gone, acknowledged or not. A reconnect did that: `ready` was handled
+  while the edits before it were still being decrypted. Now (kernel and dash) a connection's frames are handled
+  strictly one after another; the number is never passed in but read from the copy's own count (`Bookmark.at`), which
+  moves only when a frame has been applied and none before it is missing; and nothing is sent during a replay. Edits
+  that wait for an earlier one travel in the snapshot and in saved files (`wait`, a new optional field). Not sending
+  is always safe. Rejected: holding every snapshot back while an edit waits. One refused edit whose author left would
+  stop them for good. `scripts/test-sync-acked.ts` holds this with random rooms.
+- **An edit is sent until it has a number of its own.** One the relay refused can still get into its author's snapshot.
+  The author then found it there on coming back and never sent it, nobody who was connected had it, and the next
+  person's snapshot, rightly holding every numbered edit, was without it. Rejected: no snapshots while an edit waits,
+  because in a full room a snapshot is what makes space.
+- **What a saved copy brings along is stored like an edit,** as one frame with the whole state, until that is
+  acknowledged. It used to travel only as a snapshot, which the relay neither acknowledges nor reports as ignored, and
+  the bookkeeping to guess whether it was stored (an empty edit frame first, then an edit sent after it) is gone.
+- **A reconnect sends only edits the room is not known to hold.** The relay replays only the end of its log, and all
+  else in the session's log was sent again each time, so a nearly full room filled itself. What it sent or
+  acknowledged on earlier connections counts too, until the room is made anew. If the room lacks an edit this copy
+  holds and the log does not have (it came in a snapshot or a file), the whole state is stored, as for a saved copy.
+  That is a comparison of what both hold, not a guess at what happened, so it covers a room that expired, was wiped or
+  was restored from an older backup. A state over the relay's frame limit cannot be stored; the person is told. In dash, the same catch-up is not
+  repeated within 10 s (the kernel had this): two copies answered each other without end over an edit missing for good.
+- **Dash sends edits as the kernel does:** one frame at a time, the next after the ack, and what is waiting shares
+  it, up to a size. One frame for a whole backlog was refused as too large, and all its edits were dropped with it;
+  one frame per edit ran into the relay's 200 frames in 10 s, which it drops without an answer.
+- **Disk space has a share per computer** (2 GB in 24 hours, none for loopback), because limits on requests
+  alone let one computer fill the disk in minutes. Refused like a full disk. Rejected: a reserve for rooms known
+  before, since whoever wants to fill the disk can make rooms first.
+- **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
+  at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
+  allowance: a deck with 250 of them used up the one for opening documents.
+- **A reconnect checks that the room is still the same one.** Numbers start over when a room is made anew, and
+  "everything after 20" then skipped what others wrote there. The clients (kernel and dash) ask for the last frame
+  they know as well; a lower count or another frame under its number means a new room, and they ask from the start.
+  Rejected: a room id from the relay, which the deployed relay and older ones do not send.
+- **A picture reference is not proof that the picture is there.** `blobs.<key>` said "uploaded once", so after a room
+  expired, its data was deleted or the document moved, nobody uploaded again and a copy older than the picture never
+  got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time and
+  whenever the room may have been made anew or rolled back, one in all on a plain reconnect) and puts back what is missing, one at a time, with new pictures going first and one that fails not
+  holding up the rest; a copy that lacks one asks again, less and less often. This is in the
+  kernel session, because the public relay's 30-day expiry has the same hole. Rejected: dropping the references in
+  the copy tool, which would help one of the three cases and rewrite synced state.
+- **One picture that is there says nothing about the others in a new room.** Asking for a single known one after every
+  reconnect was wrong as soon as two people put pictures back: the one probed had come from someone else. The
+  transport already forgets what a room holds when it asks for all of it again, and now the pictures are forgotten
+  with it. Rejected: asking for every picture at every reconnect, which on a shaky line is hundreds of requests.
+- **Work is rationed per computer, not only messages.** A message costs what it makes the server do, copies to everyone
+  in the room included, and so does opening a room. Past 20,000 units a second (measured: a fifth to two fifths of the one thread) an
+  address waits; nothing is dropped, so an honest burst is late and not lost. 190 connections to one made-up room kept
+  the server busy for good with tiny frames. Rejected: fewer connections per address, because several people can share
+  one address, and 120 connections were already enough.
+- **The list of removed devices goes with the server's data.** It is only in the room, on the public relay too. The
+  docs say so. Keeping it in the owner's file and sending it again to a new room is a format change and is left for later.
+- **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while
+  the server was off gets another hour after the start, and opening its document renews it.

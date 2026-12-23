@@ -138,3 +138,8 @@ jobs:
         # its own app, asked about before it first runs in a browser.
         # The rig builds the workspace and runs the splice gate on it first.
         run: node scripts/test-spaces-workspace-browser.mjs
+      - name: A document synced through a server on this computer, in Chromium
+        # Here because it needs the slides and dash shells. The built server
+        # file, its page's "use this server" copy, and two windows opened as
+        # files that converge through it, with a picture and a restart.
+        run: node scripts/test-local-sync-browser.mjs

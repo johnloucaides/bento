@@ -45,6 +45,37 @@ pre-1.0.
 - **A save that could not be opened again is refused.** A document that has
   grown past that size is not written: the file on disk stays as it was, and a
   message says what to do.
+- **Pictures come back after a live session has expired.** If the sync server no
+  longer had a large picture, because nobody opened the deck for 30 days or the
+  deck moved to another server, someone whose copy was older than the picture saw
+  an empty box. A copy that has the picture now sends it again when it is opened,
+  and the others pick it up.
+- **A document that was open while its live session was made anew keeps up.** When
+  the session had expired, or the sync server's data was deleted, a copy that lost its
+  connection for a moment could miss what others wrote meanwhile, without a sign of
+  it, until it was opened again. It now notices, fetches everything, and puts back
+  what the new session lacks and only this copy still has.
+- **Changes made offline reach the server when you open the saved copy.** If nobody
+  had edited since the deck was last opened, or the server had no space just then,
+  they reached only the people who had it open at that moment, and someone who
+  opened an older copy later did not get them.
+- **Text from others no longer goes missing after a reconnect that was cut short.**
+  When a connection broke in the middle of catching up, everything one person had
+  written after that point could stay hidden in your copy until it was opened again
+  or somebody else was there to send it.
+- **A copy that reconnects no longer deletes what others wrote meanwhile.** A deck
+  that came back after a lost connection, or was opened from a saved copy, could
+  store its own version on the sync server before it had read the newest changes,
+  and the server then dropped those. Anyone who opened the deck later did not see
+  them.
+- **An edit the sync server refused is sent until it is really stored.** It could be
+  taken for stored when it was not, and be missing for others for good after you
+  closed the file.
+- **A reconnect sends only what the sync server lacks.** It used to send the whole
+  session's changes again each time, which could fill the room.
+- **A large picture that could not be sent goes out later by itself,** without
+  waiting for your next edit. A picture download that hangs is given up and tried
+  again.
 
 ## [1.3.3] — 2026-12-20
 

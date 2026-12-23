@@ -243,7 +243,7 @@ ok(sorted(asks) === sorted(want), `[policy] relay: true appears in exactly sync/
 {
   const b = strip(readFileSync(join(KSRC, 'sync/blobs.ts'), 'utf8'))
   const calls = b.match(/netFetch\([^\n]*\n?/g) ?? []
-  ok(calls.length === 3 && (b.match(/\}, RELAY\)|, RELAY\)/g) ?? []).length === 3, `[policy] blobs.ts's three netFetch calls (HEAD, PUT, GET) each pass RELAY (${calls.length} calls)`)
+  ok(calls.length === 4 && (b.match(/\}, RELAY\)|, RELAY\)/g) ?? []).length === 4, `[policy] blobs.ts's four netFetch calls (HEAD, PUT, HEAD on joining, GET) each pass RELAY (${calls.length} calls)`)
   const u = strip(readFileSync(join(KSRC, 'update.ts'), 'utf8'))
   ok(!/RELAY|relay\s*:/.test(u), '[policy] update.ts never asks for the exception (update checks stay sandboxed)')
 }

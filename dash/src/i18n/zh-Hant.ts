@@ -980,4 +980,10 @@ export const zhHant: Catalog = {
   "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此檔案太大，這個瀏覽器無法開啟：其中的文件約 {n} MB，上限約為 536 MB。所有內容仍在檔案中。",
   "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文件已變得太大，無法儲存：超過約 536 MB 的檔案將無法再次開啟。未寫入任何內容，磁碟上的檔案維持原樣。請刪除或縮小圖片等較大的內容，然後重新儲存。",
   "Not saved": "未儲存",
+  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "此活頁簿太大，無法一次即時共用。你的變更已儲存在你的副本中，但現在加入的協作者可能收不到完整的活頁簿。",
+  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "此變更太大，無法即時共用（上限約 1 MB）。它已儲存在你的副本中，但協作者不會看到它，也不會看到你在本次工作階段中之後的變更。請重新開啟活頁簿以繼續共用。",
+  "That change was not made: a collaborator has just deleted the row or column.": "此變更未生效：協作者剛剛刪除了此列或此欄。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "即時工作階段無法儲存你的最新變更，因此尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
+  "Too many changes at once — live sync is catching up.": "變更太多 — 即時同步正在追趕。",
 }
