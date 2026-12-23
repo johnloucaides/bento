@@ -18,10 +18,9 @@
 //  3. UNDO IS OURS. The browser's contentEditable undo knows nothing about the
 //     model, so it is suppressed and every ⌘Z goes through the store.
 
-import { renderBody, renderBlock, readBlock, TAG } from './render.ts';
-import { markersAt, offsetIn, pointAt, type Point } from './points.ts';
-import { fillFields } from './fields.ts';
-import { toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
+import { renderBody, renderBlock, readBlock, fillMarkers, TAG } from './render.ts';
+import { holdsUnit, markersAt, offsetIn, pastAll, pointAt, unitBeside, type Point } from './points.ts';
+import { normalize, toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
 import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
 import type { Carets, Scope, Store } from './store.ts';
 import { commentsOnEdit, commentsOnSplit, commentsOnMerge } from './comments.ts';
@@ -31,8 +30,15 @@ import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
 import { knownAuthor } from './comments.ts';
 import { tracking, trackEdit, editSpan, caretAfter } from './track.ts';
 
-/** `left`: of the markers at `at`, how many are before the caret (see Spot). */
-export interface Caret { id: string; at: number; to?: number; left?: AtomCounts }
+/**
+ * The caret, or a selection from `at`: to `to` in the same block, or to `over`
+ * in a later one. Markers take up no characters, so each end also says which of
+ * the markers at its offset are before it (see Spot): `left` for `at`, `toLeft`
+ * for `to`. `caret()` always fills them in, so `setCaret(caret())` around any
+ * redraw puts back exactly what was there. Without `left`, a caret goes before
+ * the markers at its offset, and a selection takes in only what is between.
+ */
+export interface Caret { id: string; at: number; to?: number; left?: AtomCounts; toLeft?: AtomCounts; over?: Spot }
 
 interface Where { spot: Spot | null; a: Spot | null; b: Spot | null }
 
@@ -76,29 +82,47 @@ export class Editor {
     if (!sel || !sel.rangeCount) return null;
     const r = sel.getRangeAt(0);
     if (!this.host.contains(r.startContainer)) return null;
-    const startBlock = this.#blockOf(r.startContainer);
-    if (!startBlock) return null;
-    const at = offsetIn(startBlock, r.startContainer, r.startOffset);
-    if (sel.isCollapsed) return { id: startBlock.dataset.id!, at };
-    const endBlock = this.#blockOf(r.endContainer);
-    if (endBlock !== startBlock) return { id: startBlock.dataset.id!, at };   // cross-block: anchor only
-    return { id: startBlock.dataset.id!, at, to: offsetIn(startBlock, r.endContainer, r.endOffset) };
+    const block = this.#blockOf(r.startContainer);
+    if (!block) return null;
+    const { id, at, left } = this.#spot(block, r.startContainer, r.startOffset);
+    if (sel.isCollapsed) return { id, at, left };
+    if (this.#blockOf(r.endContainer) !== block) {
+      const over = this.host.contains(r.endContainer) ? this.#resolve(r.endContainer, r.endOffset, 'end') : null;
+      return over && over.id !== id ? { id, at, left, over } : { id, at, left };
+    }
+    const end = this.#spot(block, r.endContainer, r.endOffset);
+    return { id, at, left, to: end.at, toLeft: end.left };
   }
 
   setCaret(c: Caret | null): void {
     if (!c) return;
     const block = this.#el(c.id);
     if (!block) return;
-    const a = (c.left && this.#beside(block, c.at, c.left)) ?? pointAt(block, c.at) ?? { node: block, offset: 0 };
+    const point = (el: HTMLElement, at: number, left?: AtomCounts, edge?: 'start' | 'end'): Point =>
+      (left && this.#beside(el, at, left)) ?? pointAt(el, at, edge) ?? { node: el, offset: 0 };
+    const last = c.over && this.#el(c.over.id);
+    const ranged = !!last || (c.to !== undefined && (c.to !== c.at || !!c.toLeft));
+    const a = point(block, c.at, c.left ?? (ranged || c.at ? undefined : {}), ranged ? 'start' : undefined);
     const r = document.createRange();
     r.setStart(a.node, a.offset);
-    if (c.to !== undefined && c.to !== c.at) {
-      const b = pointAt(block, c.to);
-      if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
-    } else r.collapse(true);
+    if (last) { const b = point(last, c.over!.at, c.over!.left, 'end'); r.setEnd(b.node, b.offset); }
+    else if (ranged) { const b = point(block, c.to!, c.toLeft, 'end'); r.setEnd(b.node, b.offset); }
     const sel = getSelection()!;
     sel.removeAllRanges();
     sel.addRange(r);
+  }
+
+  /** Draw the document again, the caret where it was if it is in use here. */
+  redraw(): void {
+    const c = this.host.contains(document.activeElement) ? this.caret() : null;
+    this.render();
+    this.setCaret(c);
+  }
+
+  /** A point inside this block, in the document's coordinates. */
+  #spot(el: HTMLElement, node: Node, offset: number): Spot {
+    const at = offsetIn(el, node, offset);
+    return { id: el.dataset.id!, at, left: this.#atomsBefore(el, node, offset, at) };
   }
 
   #el(id: string): HTMLElement | null {
@@ -133,13 +157,22 @@ export class Editor {
       if (!this.#pending.composing) setTimeout(this.#settle);
       return;
     }
+    if (this.#lost()) return;
     this.#adopt();
+    const from = this.#editing;
+    this.#editing = null;
     const c = this.caret();
     if (!c) return;
     const el = this.#el(c.id);
     if (!el) return;
     const prev = this.store.block(c.id);
     if (!prev) return;
+    if (!TEXT_KINDS.has(prev.kind)) {
+      // an input method typed into a picture or an equation: it holds no typing
+      this.render();
+      this.setCaret(c);
+      return;
+    }
     const next = readBlock(el, prev);
     if (next.text === prev.text && JSON.stringify(next.marks) === JSON.stringify(prev.marks)
       && ATOM_KEYS.every(key => (next[key]?.length ?? 0) === (prev[key]?.length ?? 0))) return;
@@ -150,7 +183,7 @@ export class Editor {
     // the model says — which is why this path re-renders and re-places the
     // caret, and the untracked path (overwhelmingly the common one) does not.
     const tracked = tracking(this.store.doc)
-      ? trackEdit(prev, next, knownAuthor() || 'Anonymous', new Date().toISOString())
+      ? trackEdit(prev, next, knownAuthor() || 'Anonymous', new Date().toISOString(), c.at)
       : next;
     // Re-render whenever tracking CHANGED anything — not only when it restored
     // deleted characters. An insertion leaves the text identical, so the first
@@ -160,10 +193,14 @@ export class Editor {
     const rerender = tracking(this.store.doc)
       && (tracked.text !== next.text
           || JSON.stringify(tracked.marks) !== JSON.stringify(next.marks));
-    const caretAt = rerender ? caretAfter(editSpan(prev, next)) : undefined;
+    const caretAt = rerender ? caretAfter(editSpan(prev, next, c.at)) : undefined;
 
-    // one undo step per typing run, per block
+    // one undo step per typing run, per block: undoing a run puts back one
+    // block, so words typed in the next one must not be counted in it
+    if (!this.#wide && (this.#runCarets.after?.id !== c.id || !this.store.inRun(this.#runId))) this.#runId = null;
+    if (!this.#runId) this.#runCarets = { before: from, after: null };
     this.#runId ??= `type:${c.id}:${Date.now()}`;
+    this.#runCarets.after = { id: c.id, at: caretAt ?? c.at, left: caretAt === undefined || caretAt === c.at ? c.left : undefined };
     this.store.commit(d => {
       const i = d.body.findIndex(b => b.id === c.id);
       if (i >= 0) d.body[i] = tracked;
@@ -172,24 +209,42 @@ export class Editor {
       // text nobody wrote. Returns false when the block carries no comment, so
       // an ordinary paragraph never widens anybody's undo scope.
       commentsOnEdit(d, c.id, prev.text, next.text);
-    }, { scope: this.#wide ? 'doc' : { block: c.id }, run: this.#runId });
+    }, { scope: this.#wide ? 'doc' : { block: c.id }, run: this.#runId, carets: this.#runCarets });
     if (rerender) {
       // Just THIS block, not the whole body: tracking re-renders on nearly
       // every keystroke, and renderBody rebuilds every paragraph in the
       // document — on a long contract that is a visible stall per character.
-      const fresh = renderBlock(tracked);
-      // Derived content in the fresh block has to be filled, or it renders as
-      // its placeholder: `blockHtml` emits a field atom UNRESOLVED and the
-      // filler puts the value in (fields.ts, mirroring numberXrefs). renderBody
-      // does that for a whole-document render; this path replaces one block and
-      // never reaches it, so a field in a TRACKED document flashed back to its
-      // own name on every keystroke in that paragraph.
-      el.replaceWith(fresh);
-      fillFields(fresh, this.store.doc);
-      if (caretAt !== undefined) this.setCaret({ id: c.id, at: caretAt });
+      // What is IN it, not the element: a table's header cell is drawn with an
+      // element of its own.
+      el.replaceChildren(...renderBlock(tracked).childNodes);
+      // Derived content has to be filled, or it shows its placeholder: a
+      // footnote's number, a citation, a reference, a field's value. renderBody
+      // does that for the whole document and this path never reaches it.
+      fillMarkers(this.host, el, this.store.doc);
+      if (caretAt !== undefined) this.setCaret({ id: c.id, at: caretAt, left: caretAt === c.at ? c.left : undefined });
     }
     this.onChange?.();
   };
+
+  /** Where the caret was when the browser was last left to make an edit. */
+  #editing: Spot | null = null;
+  /** Where the typing run began and has got to, for undo and redo. */
+  #runCarets: Carets = { before: null, after: null };
+  /**
+   * The browser took that block's element away with its last characters, as it
+   * may when the block held only things drawn in place of text. The document
+   * still holds it: it is an empty block now, and shown as one.
+   */
+  #lost(): boolean {
+    const prev = this.#editing ? this.store.block(this.#editing.id) : undefined;
+    if (!prev || !TEXT_KINDS.has(prev.kind) || this.#el(prev.id)) return false;
+    const by = this.#by();
+    this.#structural(d => {
+      const p = deleteSpan(d, { id: prev.id, at: 0, left: {} }, { id: prev.id, at: prev.text.length, left: atomsAt(prev, prev.text.length) }, '', by);
+      return p && { id: d.body[p.k].id, at: p.at };
+    }, { before: { id: prev.id, at: prev.text.length }, scope: { block: prev.id } });
+    return true;
+  }
 
   /**
    * Structural edits are done in the MODEL, not by contentEditable.
@@ -225,14 +280,22 @@ export class Editor {
     }
     const c = this.caret();
     if (!c) return;
-    if (e.inputType === 'insertParagraph') {
+    const kind = e.inputType;
+    const own = this.store.block(c.id);
+    this.#editing = { id: c.id, at: c.at, left: c.left };
+    // A picture or an equation holds no typing: letters put into the drawing
+    // are in no document, and deleting from it would leave its source as it was.
+    if (own && !TEXT_KINDS.has(own.kind) && kind !== 'insertParagraph') { e.preventDefault(); return; }
+    const ends = c.to !== undefined && (c.to !== c.at || ATOM_KEYS.some(key => (c.left?.[key] ?? 0) !== (c.toLeft?.[key] ?? 0))) ? { a: { id: c.id, at: c.at, left: c.left } as Spot, b: { id: c.id, at: c.to!, left: c.toLeft } as Spot } : null;
+    if (kind === 'insertParagraph') {
       e.preventDefault();
       // Enter on an EMPTY list item ends the list instead of adding another
       // empty one — outdenting a level at a time, then becoming a paragraph.
       // Every word processor does this and its absence is felt immediately:
       // without it there is no way out of a list except changing the kind by
       // hand.
-      const blk = this.store.block(c.id);
+      if (ends && own && TEXT_KINDS.has(own.kind)) { this.#replaceSpan(ends.a, ends.b, '', true); return; }
+      const blk = own;
       if (blk && isList(blk.kind) && blk.text === '') {
         this.#exitList(c);
         return;
@@ -240,18 +303,26 @@ export class Editor {
       this.#splitBlock(c);
       return;
     }
-    if (c.to !== undefined && c.to !== c.at) return;          // a range inside one block: the browser's
-    const kind = e.inputType;
-    const gone = kind.startsWith('delete') ? this.#markers(kind) : null;
+    const gone = kind.startsWith('delete') ? this.#units(e) : null;
     if (gone) {
       if (!e.cancelable) return;                              // the browser takes it out, and `input` reads that
       e.preventDefault();
       const { a, b, from } = gone, by = this.#by();
       this.#structural(d => {
         const p = deleteSpan(d, a, b, '', by);
-        if (p) d.body[p.k].text = spacedAt(d.body[p.k].text, p.at);
+        if (p) d.body[p.k].text = spacedAt(d.body[p.k], p.at);
         return p && { id: d.body[p.k].id, at: p.at, left: a.left };
       }, { before: from, scope: { block: a.id } });
+      return;
+    }
+    if (ends) {
+      // Typing over a stretch with a marker or a formula in it. Over words
+      // alone it is the browser's, and part of the typing around it.
+      const text = kind === 'insertText' || kind === 'insertReplacementText' ? e.data ?? e.dataTransfer?.getData('text/plain') : null;
+      if (text && e.cancelable && holdsUnit(this.#el(c.id)!, getSelection()!.getRangeAt(0))) {
+        e.preventDefault();
+        this.#replaceSpan(ends.a, ends.b, text, false);
+      }
       return;
     }
     // Backspace at the start of a block joins it onto the one before; forward
@@ -278,32 +349,40 @@ export class Editor {
   };
 
   /**
-   * The markers (footnotes, citations, references, fields) this deletion takes
-   * and nothing else: the ones selected, or the one the caret is right behind
-   * or in front of. They take up no characters, so by the offset alone a caret
-   * behind the first thing in a paragraph is at its start, and Backspace there
-   * joined the paragraph onto the one above.
+   * What this deletion takes, when that takes in anything drawn in place of
+   * text (a footnote, citation, reference, field or formula); null when it is
+   * words alone, which are the browser's. The browser's own way with such a
+   * thing is to take its element out, and with the last thing in a paragraph
+   * the paragraph too. And markers take up no characters, so by the offset
+   * alone a caret behind the first thing in a paragraph is at its start, and
+   * Backspace there joined the paragraph onto the one above.
    */
-  #markers(kind: string): { a: Spot; b: Spot; from: Spot } | null {
-    const sel = getSelection();
+  #units(e: InputEvent): { a: Spot; b: Spot; from: Spot } | null {
+    const kind = e.inputType, sel = getSelection();
     if (!sel?.rangeCount) return null;
-    const r = sel.getRangeAt(0);
-    const a = this.#resolve(r.startContainer, r.startOffset, 'start'), b = this.#resolve(r.endContainer, r.endOffset, 'end');
-    if (!a || !b || a.id !== b.id || a.at !== b.at) return null;
-    if (ATOM_KEYS.some(key => (a.left?.[key] ?? 0) !== (b.left?.[key] ?? 0))) return { a, b, from: b };
+    const r = sel.getRangeAt(0), block = this.#blockOf(r.startContainer);
+    if (!block || this.#blockOf(r.endContainer) !== block) return null;
+    const ends = (x: AbstractRange) => ({ a: this.#spot(block, x.startContainer, x.startOffset), b: this.#spot(block, x.endContainer, x.endOffset) });
+    if (!r.collapsed) {
+      if (!holdsUnit(block, r)) return null;
+      const { a, b } = ends(r);
+      return { a, b, from: b };
+    }
     const back = kind.endsWith('Backward');
     if (!back && !kind.endsWith('Forward')) return null;
-    // A word or a line, in the middle of the text, is the browser's to find.
-    if (!kind.startsWith('deleteContent') && a.at !== (back ? 0 : this.store.block(a.id)?.text.length)) return null;
-    const here = markersAt(this.#el(a.id)!, a.at);
-    const n = ATOM_KEYS.reduce((sum, key) => sum + (a.left?.[key] ?? 0), 0);
-    const side = back ? here.slice(0, n) : here.slice(n);
-    const take = kind.includes('Line') ? side : back ? side.slice(-1) : side.slice(0, 1);
-    if (!take.length) return null;
-    const far: AtomCounts = { ...a.left };
-    for (const m of take) far[m.key] = (far[m.key] ?? 0) + (back ? -1 : 1);
-    const end: Spot = { ...a, left: far };
-    return back ? { a: end, b: a, from: a } : { a, b: end, from: a };
+    const from = this.#spot(block, r.startContainer, r.startOffset);
+    if (!kind.startsWith('deleteContent')) {
+      // a word or a line: how far that goes is the browser's to say
+      const t = e.getTargetRanges?.()[0];
+      if (t && !t.collapsed && this.#blockOf(t.startContainer) === block && this.#blockOf(t.endContainer) === block && holdsUnit(block, t)) {
+        return { ...ends(t), from };
+      }
+    }
+    const el = unitBeside(block, r.startContainer, r.startOffset, back);
+    if (!el) return null;
+    const i = Array.prototype.indexOf.call(el.parentNode!.childNodes, el);
+    const far = this.#spot(block, el.parentNode!, back ? i : i + 1);
+    return back ? { a: far, b: from, from } : { a: from, b: far, from };
   }
 
   // ─────────────────────────────────────────────────── paste, drop, many lines
@@ -398,8 +477,7 @@ export class Editor {
     for (let n: Node | null = node; n && n !== this.host; n = n.parentNode) {
       const id = n.nodeType === 1 ? (n as HTMLElement).dataset.id : undefined;
       if (!id || !this.store.block(id)) continue;
-      const el = n as HTMLElement, at = offsetIn(el, node, offset);
-      return { id, at, left: this.#atomsBefore(el, node, offset, at) };
+      return this.#spot(n as HTMLElement, node, offset);
     }
     return this.#resolve(node, offset, 'end') ?? this.#resolve(node, offset, 'start');
   }
@@ -412,10 +490,7 @@ export class Editor {
     for (const { el, key } of markersAt(block, at)) {
       if (el.contains(node)) {
         // a selection may end inside what an atom shows: past all of it is past the atom
-        const rest = document.createRange();
-        rest.selectNodeContents(el);
-        rest.setStart(node, offset);
-        if (rest.toString()) continue;
+        if (!pastAll(el, node, offset)) continue;
       } else if (point.comparePoint(el, el.childNodes.length) >= 0) continue;
       left[key] = (left[key] ?? 0) + 1;
     }
@@ -587,12 +662,8 @@ export class Editor {
    * beginning of the next block, the end to the end of the previous one.
    */
   #resolve(node: Node, offset: number, side: 'start' | 'end'): Spot | null {
-    const spot = (el: HTMLElement, n: Node, o: number): Spot => {
-      const at = offsetIn(el, n, o);
-      return { id: el.dataset.id!, at, left: this.#atomsBefore(el, n, o, at) };
-    };
     const own = this.#blockOf(node);
-    if (own) return spot(own, node, offset);
+    if (own) return this.#spot(own, node, offset);
     const point = document.createRange();
     point.setStart(node, offset);
     const els = [...this.host.querySelectorAll<HTMLElement>('[data-id]')].filter(el => this.#blockOf(el.parentNode!) === null);
@@ -601,7 +672,7 @@ export class Editor {
       return el ? { id: el.dataset.id!, at: 0, left: {} } : null;
     }
     const el = els.filter(x => point.comparePoint(x, x.childNodes.length) <= 0).pop();
-    return el ? spot(el, el, el.childNodes.length) : null;
+    return el ? this.#spot(el, el, el.childNodes.length) : null;
   }
 
   /**
@@ -615,16 +686,21 @@ export class Editor {
    * paragraph would break the grid) and a tracked document (the deletion is
    * recorded as struck-through text, and a paragraph break cannot be).
    */
-  #replaceSpan(a: { id: string; at: number }, b: { id: string; at: number }, text: string, split: boolean): void {
+  #replaceSpan(a: Spot, b: Spot, text: string, split: boolean): void {
     const by = this.#by();
     // typed text arrives here as one line; a line break would need a split
     const line = text.replace(/\r?\n/g, ' ');
+    const src = this.store.block(a.id);
+    // what is typed over words looks like the first of them
+    const style = src && line ? typedMarks(src, a.at, a.id !== b.id || a.at < b.at) : [];
     this.#structural(d => {
       const p = deleteSpan(d, a, b, line, by);
       if (!p) return null;
-      const tailId = split ? splitIn(d, p.k, p.at) : null;
-      return tailId ? { id: tailId, at: 0 } : { id: d.body[p.k].id, at: p.at };
-    });
+      const blk = d.body[p.k];
+      if (style.length) blk.marks = normalize([...(blk.marks ?? []), ...style.map(m => ({ ...m, from: p.at - line.length, to: p.at }))], blk.text.length);
+      const tailId = split ? splitIn(d, p.k, p.at, line ? undefined : a.left) : null;
+      return tailId ? { id: tailId, at: 0 } : { id: blk.id, at: p.at, left: line ? undefined : a.left };
+    }, a.id === b.id && !split ? { scope: { block: a.id } } : {});
   }
 
   /** Whom a tracked edit made now belongs to; null when the document is not tracked. */
@@ -652,7 +728,7 @@ export class Editor {
     const i = this.store.doc.body.findIndex(b => b.id === c.id);
     if (i < 0) return;
     this.#structural(d => {
-      const tailId = splitIn(d, i, c.at);
+      const tailId = splitIn(d, i, c.at, c.left);
       return tailId ? { id: tailId, at: 0 } : null;
     });
   }
@@ -704,7 +780,7 @@ export class Editor {
       if (marks.length) b.marks = marks; else delete b.marks;
     }, { scope: { block: c.id } });
     this.render();
-    this.setCaret({ id: c.id, at: from, to });
+    this.setCaret(c);
     this.onChange?.();
   }
 
@@ -731,7 +807,7 @@ export class Editor {
       if (marks.length) b.marks = marks; else delete b.marks;
     }, { scope: { block: c.id } });
     this.render();
-    this.setCaret({ id: c.id, at: from, to });
+    this.setCaret(c);
     this.onChange?.();
   }
 

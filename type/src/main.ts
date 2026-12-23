@@ -333,7 +333,7 @@ store.on(() => {
 // any particular feature is.
 const featureCtx: FeatureContext = {
   store, editor,
-  refresh: () => { editor.render(); schedule(); },
+  refresh: () => { editor.redraw(); schedule(); },
   toast: (m: string) => toast(m),
   showPanel: (id: string) => {
     document.querySelector('.t-main')!.classList.remove('t-side-off');

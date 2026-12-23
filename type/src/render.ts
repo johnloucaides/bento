@@ -110,6 +110,21 @@ export const isNoteAtom = (el: Element) =>
   el.hasAttribute('data-derived');
 
 /**
+ * What an element drawn in place of text stands for in the block's text, or
+ * null for one whose text is its own.
+ *
+ * THE one rule for what counts as a character. A footnote, a citation, a
+ * reference and a field stand for none, whatever they show; a formula stands
+ * for its source. Reading a block back, the caret, comments, find and links
+ * all ask here: while they each had a rule, typing beside a formula put its
+ * glyphs in the document in place of its source.
+ */
+export function standsFor(el: Element): string | null {
+  if (isNoteAtom(el) || isXrefAtom(el) || isCiteAtom(el) || isFieldAtom(el)) return '';
+  return el.classList.contains('t-math') ? el.getAttribute('data-tex') : null;
+}
+
+/**
  * Decorators — a feature's chance to add derived content to a block.
  *
  * ONE hook, consulted by blockHtml, so the editor and print cannot drift: both
@@ -327,6 +342,14 @@ export function renderBody(doc: TypeDoc, host: HTMLElement): void {
   fillFields(host, doc);
 }
 
+/** What the markers in one block show, after that block alone was drawn again. */
+export function fillMarkers(host: HTMLElement, el: HTMLElement, doc: TypeDoc): void {
+  if (el.querySelector('sup.t-note')) numberNotes(host, doc);
+  if (el.querySelector('.t-xref,.t-cap-num')) numberXrefs(el, doc);
+  if (el.querySelector('.t-cite')) paintCitations(el, doc);
+  fillFields(el, doc);
+}
+
 /**
  * Number the footnote markers in document order and put the number in the
  * marker. Numbering is DERIVED, never stored: inserting a note renumbers
@@ -351,8 +374,10 @@ export function numberNotes(host: HTMLElement, _doc: TypeDoc): string[] {
  * nothing that has no place to go.
  */
 export function readBlock(el: HTMLElement, prev: Block): Block {
-  const { text, marks, atoms } = fromDom(el,
-    el2 => isNoteAtom(el2) || isXrefAtom(el2) || isCiteAtom(el2) || isFieldAtom(el2));
+  // A picture or an equation is one box, drawn from the document. Nothing in it
+  // is typed, so there is nothing in it to read.
+  if (el.dataset.atomic) return { ...prev, id: el.dataset.id || prev.id };
+  const { text, marks, atoms } = fromDom(el, standsFor);
   const out: Block = { ...prev, id: el.dataset.id || prev.id, text };
   const kind = el.dataset.kind as Block['kind'] | undefined;
   if (kind && kind in TAG) out.kind = kind;

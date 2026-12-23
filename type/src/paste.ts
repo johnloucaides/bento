@@ -130,7 +130,7 @@ class Reader {
     const from = b.text.length;
     b.text += s;
     for (const m of marks) {
-      const open = b.marks.find(x => x.to === from && x.t === m.t && x.href === m.href && x.family === m.family && x.size === m.size);
+      const open = m.t !== 'math' && b.marks.find(x => x.to === from && x.t === m.t && x.href === m.href && x.family === m.family && x.size === m.size);
       if (open) open.to = b.text.length; else b.marks.push({ ...m, from, to: b.text.length });
     }
   }
@@ -260,11 +260,14 @@ class Reader {
     const rows = Array.from(el.rows);
     const grid: Array<Array<Fragment | null>> = rows.map(() => []);
     let cols = 0;
-    rows.forEach((tr, r) => {
+    for (const [r, tr] of rows.entries()) {
       let c = 0;
       for (const td of Array.from(tr.cells)) {
         while (grid[r][c] !== undefined) c++;
         const w = Math.max(1, Math.min(td.colSpan || 1, MAX_TABLE_COLS + 1)), h = Math.max(1, td.rowSpan || 1);
+        // Before anything is read or filled: a cell may claim every row below it,
+        // and thousands that do would be filled for each row in turn.
+        if (c + w > MAX_TABLE_COLS) return false;
         const cell = new Reader(this.#doc);
         cell.inline = true;
         cell.#element(td, { ...ctx, kind: 'para', level: 0 });
@@ -275,9 +278,9 @@ class Reader {
         c += w;
       }
       cols = Math.max(cols, c, grid[r].length);
-      if (cols > MAX_TABLE_COLS) return;
-    });
-    if (cols > MAX_TABLE_COLS || cols * rows.length < 2) return false;
+      if (cols > MAX_TABLE_COLS) return false;
+    }
+    if (cols * rows.length < 2) return false;
     this.flush();
     if (el.caption) { this.#element(el.caption, { ...ctx, kind: 'para', level: 0 }); this.flush(); }
     const table = uid('t');

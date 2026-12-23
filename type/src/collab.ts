@@ -97,7 +97,7 @@ export function initCollab(store: Store, editor: Editor): void {
   const session = new SyncSession(
     store,
     () => ({ block: editor.caret()?.id ?? '' }),
-    () => { editor.render(); repaint(); },
+    () => { editor.redraw(); repaint(); },
   );
 
   // Connect to the relay if the current doc is live AND share-eligible.

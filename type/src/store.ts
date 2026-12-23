@@ -150,6 +150,9 @@ export class Store {
     this.#emit();
   }
 
+  /** Whether a commit with this run would still join the last undo step. */
+  inRun(run: string | null): boolean { return run !== null && run === this.#run; }
+
   /** End the current typing run, so the next edit starts a new undo step. */
   breakRun(): void { this.#run = null; }
 

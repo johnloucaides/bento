@@ -239,7 +239,7 @@ interface Target { id: string; from: number; to: number }
 
 /** Commit a link change and put the caret back where the author left it. */
 function applyLink(ctx: FeatureContext, tgt: Target, href: string | null,
-                   caret: { id: string; at: number; to?: number }): void {
+                   caret: Parameters<FeatureContext['editor']['setCaret']>[0]): void {
   const blk = ctx.store.block(tgt.id);
   if (!blk) return;
   ctx.store.breakRun();          // its own undo step, not folded into typing
@@ -474,7 +474,7 @@ if (typeof document !== 'undefined') {
     if (!blk) return;
     const hit = autolinkAt(blk.text, c.at, blk.marks ?? []);
     if (!hit) return;
-    applyLink(ctx, { id: c.id, from: hit.from, to: hit.to }, hit.href, { id: c.id, at: c.at });
+    applyLink(ctx, { id: c.id, from: hit.from, to: hit.to }, hit.href, c);
   });
 
   // Clicking away, or scrolling the page under it, dismisses the popover —

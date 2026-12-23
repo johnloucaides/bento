@@ -8,23 +8,22 @@
 // shows characters the document does not hold, so a reader that counted them,
 // or counted them differently, would put its highlight on the wrong words.
 
-import { isNoteAtom } from './render.ts';
-import { isXrefAtom } from './xref.ts';
+import { standsFor } from './render.ts';
 import { isCiteAtom } from './cite.ts';
 import { isFieldAtom } from './fields.ts';
 import type { ATOM_KEYS } from './blocksplice.ts';
 
 export interface Point { node: Node; offset: number }
 
-/**
- * How many characters of the block's text an element drawn in place of text
- * stands for, or null for one whose text is its own. A footnote, a citation, a
- * reference and a field stand for none, whatever they show; a formula stands
- * for its source.
- */
-export function opaque(el: Element): number | null {
-  if (isNoteAtom(el) || isXrefAtom(el) || isCiteAtom(el) || isFieldAtom(el)) return 0;
-  return el.classList.contains('t-math') ? el.getAttribute('data-tex')?.length ?? null : null;
+/** How many characters of the block's text an element drawn in place of text stands for (render.ts `standsFor`); null for one whose text is its own. */
+export const opaque = (el: Element): number | null => standsFor(el)?.length ?? null;
+
+/** Whether (node, offset), inside `el`, is past everything `el` shows. */
+export function pastAll(el: Element, node: Node, offset: number): boolean {
+  const rest = document.createRange();
+  rest.selectNodeContents(el);
+  rest.setStart(node, offset);
+  return !rest.toString();
 }
 
 /** Characters before (container, offset) inside this block. */
@@ -34,6 +33,8 @@ export function offsetIn(block: HTMLElement, container: Node, offset: number): n
     if (done) return;
     if (n === container && n.nodeType !== 3) {
       // an element container: offset counts CHILDREN, not characters
+      const w = n.nodeType === 1 && n !== block ? opaque(n as Element) : null;
+      if (w !== null) { if (pastAll(n as Element, container, offset)) count += w; done = true; return; }
       for (let i = 0; i < offset && i < n.childNodes.length; i++) walk(n.childNodes[i]);
       done = true; return;
     }
@@ -42,7 +43,12 @@ export function offsetIn(block: HTMLElement, container: Node, offset: number): n
       count += n.nodeValue!.length; return;
     }
     const w = n.nodeType === 1 ? opaque(n as Element) : null;
-    if (w !== null) { if (n.contains(container)) done = true; else count += w; return; }
+    if (w !== null) {
+      const within = n.contains(container);
+      if (!within || pastAll(n as Element, container, offset)) count += w;
+      if (within) done = true;
+      return;
+    }
     for (const c of Array.from(n.childNodes)) { walk(c); if (done) return; }
   };
   // From the block ITSELF: a boundary can sit on the block element (Chrome's
@@ -96,6 +102,14 @@ export function rangeOf(block: HTMLElement, from: number, to: number): Range | n
   return r;
 }
 
+/**
+ * What of the document this element draws in place of text; null for text, and
+ * for a section or caption number, which is drawn like these and is not in it.
+ */
+const drawn = (el: Element): typeof ATOM_KEYS[number] | 'math' | null =>
+  opaque(el) === null ? null : el.matches('sup.t-note') ? 'notes' : el.matches('span.t-xref') ? 'refs'
+    : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : el.matches('.t-math') ? 'math' : null;
+
 export interface Marker { el: Element; key: typeof ATOM_KEYS[number] }
 
 /** The footnotes, citations, references and fields at offset `at`, in page order. */
@@ -108,12 +122,36 @@ export function markersAt(block: HTMLElement, at: number): Marker[] {
     if (n.nodeType !== 1) return;
     const el = n as Element, w = opaque(el);
     if (w === null) { for (const c of Array.from(n.childNodes)) walk(c); return; }
-    // section and caption numbers are derived: drawn like these, and not in the document
-    const key = w || count !== at ? null : el.matches('sup.t-note') ? 'notes' : el.matches('span.t-xref') ? 'refs'
-      : isCiteAtom(el) ? 'cites' : isFieldAtom(el) ? 'fields' : null;
-    if (key) out.push({ el, key });
+    const key = count === at ? drawn(el) : null;
+    if (key && key !== 'math') out.push({ el, key });
     count += w;
   };
   walk(block);
   return out;
+}
+
+const units = (block: HTMLElement): Element[] => Array.from(block.querySelectorAll('*')).filter(drawn);
+
+/** Whether this stretch of the page takes in, or cuts into, something drawn in place of text. */
+export const holdsUnit = (block: HTMLElement, r: AbstractRange): boolean => {
+  const live = document.createRange();
+  live.setStart(r.startContainer, r.startOffset);
+  live.setEnd(r.endContainer, r.endOffset);
+  return units(block).some(el => live.intersectsNode(el));
+};
+
+/** What is drawn in place of text right before (or after) this point, with no text of the block between; null when a character is nearer. */
+export function unitBeside(block: HTMLElement, node: Node, offset: number, before: boolean): Element | null {
+  const at = document.createRange();
+  at.setStart(node, offset);
+  const near = units(block).filter(el => {
+    if (el.contains(node)) return pastAll(el, node, offset) === before;
+    return before ? at.comparePoint(el, el.childNodes.length) < 0 : at.comparePoint(el, 0) > 0;
+  });
+  const el = before ? near.pop() : near[0];
+  if (!el) return null;
+  if (el.contains(node)) return el;
+  const gap = document.createRange();
+  if (before) { gap.setStartAfter(el); gap.setEnd(node, offset); } else { gap.setStart(node, offset); gap.setEndBefore(el); }
+  return gap.toString() ? null : el;
 }

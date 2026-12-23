@@ -79,8 +79,19 @@ export interface Span { head: number; removed: string; added: string }
  * of the restored text — and computing that from a second, slightly different
  * diff is how the caret ends up one character off on some edits and not others.
  */
-export function editSpan(prev: Block, next: Block): Span {
+export function editSpan(prev: Block, next: Block, end?: number): Span {
   const a = prev.text, b = next.text;
+  // Where the edit ends in `next`, when that is known (the caret after a
+  // keystroke). By the words alone a letter typed beside the same letter could
+  // be either one, and what lies between them (a footnote, the start of a
+  // formula) would change sides.
+  const rest = end === undefined ? -1 : b.length - end;
+  if (rest >= 0 && rest <= a.length && a.slice(a.length - rest) === b.slice(end)) {
+    let head = 0;
+    const most = Math.min(a.length - rest, end!);
+    while (head < most && a[head] === b[head]) head++;
+    return { head, removed: a.slice(head, a.length - rest), added: b.slice(head, end) };
+  }
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
@@ -92,9 +103,9 @@ export function editSpan(prev: Block, next: Block): Span {
 /** Where the caret belongs after `trackEdit` — past anything just typed. */
 export const caretAfter = (s: Span): number => s.head + s.added.length;
 
-export function trackEdit(prev: Block, next: Block, by: string, at: string): Block {
+export function trackEdit(prev: Block, next: Block, by: string, at: string, end?: number): Block {
   if (prev.text === next.text) return next;
-  const { head, removed, added } = editSpan(prev, next);
+  const { head, removed, added } = editSpan(prev, next, end);
 
   // Typing INSIDE an existing deletion would otherwise put new words in the
   // middle of struck-through text, where they read as also deleted. The edit
@@ -107,7 +118,25 @@ export function trackEdit(prev: Block, next: Block, by: string, at: string): Blo
   if (removed) {
     // put the characters back, immediately after the insertion, and mark them
     const restoreAt = head + added.length;
+    const without = out;
     out = spliceText(out, restoreAt, 0, removed);
+    // With the marks they had and no others. A formula put back as bare words is
+    // not a formula; and an insertion they are only beside does not take them in.
+    const beside = (without.marks ?? []).flatMap(m => m.to <= restoreAt ? [m]
+      : m.from >= restoreAt ? [{ ...m, from: m.from + removed.length, to: m.to + removed.length }]
+        : [{ ...m, to: restoreAt }, { ...m, from: restoreAt + removed.length, to: m.to + removed.length }]);
+    const own = (prev.marks ?? []).filter(m => m.t !== 'del' && m.from < head + removed.length && m.to > head)
+      .map(m => ({ ...m, from: Math.max(m.from, head) + added.length, to: Math.min(m.to, head + removed.length) + added.length }));
+    out = { ...out, marks: normalize([...beside, ...own], out.text.length) };
+    // And each marker where it was among them. The edit took none out, so the
+    // ones there are now are the ones there were, in order.
+    for (const key of ['notes', 'refs', 'cites', 'fields'] as const) {
+      const inOrder = (b: Block) => [...((b[key] ?? []) as Array<{ at: number }>)].sort((x, y) => x.at - y.at);
+      const now = inOrder(without), was = inOrder(prev);
+      if (!now.length || now.length !== was.length) continue;
+      (out as unknown as Record<string, unknown>)[key] = now.map((x, k) =>
+        x.at < restoreAt ? x : { ...x, at: was[k].at > head ? was[k].at + added.length : restoreAt });
+    }
     out = markRange(out, restoreAt, restoreAt + removed.length, 'del', by, at);
     // A deletion of text that was itself an untracked INSERTION by the same
     // author is just a correction: drop both rather than showing someone
@@ -133,19 +162,25 @@ function markRange(b: Block, from: number, to: number, t: 'ins' | 'del', by: str
   return out;
 }
 
-/** An `ins` range fully covered by a `del` by the same author cancels out. */
+/** Where an `ins` and a `del` by the same author meet, they cancel out. */
 function collapseSelfDeletes(b: Block): Block {
   const marks = b.marks ?? [];
   const ins = marks.filter(m => m.t === 'ins');
   const del = marks.filter(m => m.t === 'del');
   for (const d of del) {
-    const hit = ins.find(i => i.by === d.by && i.from >= d.from && i.to <= d.to);
-    if (!hit) continue;
-    // remove the text the pair covers, and both marks with it
-    const cut = spliceText(b, d.from, d.to - d.from, '');
-    cut.marks = (cut.marks ?? []).filter(m => !(m.t === 'del' && m.from === d.from && m.to === d.from));
-    if (!cut.marks.length) delete cut.marks;
-    return cut;
+    const i = ins.find(x => x.by === d.by && x.from < d.to && x.to > d.from);
+    if (!i) continue;
+    const hit = { from: Math.max(i.from, d.from), to: Math.min(i.to, d.to) };
+    // Remove the insertion and nothing else: a deletion can reach further than
+    // it, over words that were there before, and those must stay to be asked
+    // for again. An empty mark goes with its text.
+    // A marker among it was not typed: it stays, as it does among words struck out.
+    const kept = { ...b };
+    for (const key of ['notes', 'refs', 'cites', 'fields'] as const) {
+      if (b[key]) (kept as unknown as Record<string, unknown>)[key] = (b[key] as Array<{ at: number }>)
+        .map(x => x.at > hit.from && x.at < hit.to ? { ...x, at: hit.from } : x);
+    }
+    return collapseSelfDeletes(spliceText(kept, hit.from, hit.to - hit.from, ''));
   }
   return b;
 }
