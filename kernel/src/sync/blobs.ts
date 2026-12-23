@@ -303,6 +303,17 @@ export async function putBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, bytes: Ui
   }
 }
 
+/** Is this blob on the relay? 'unknown' = it did not say (offline, refused,
+ *  busy), which is not a reason to upload. */
+export async function hasBlob(e: BlobEndpoint, key: string, signal?: AbortSignal): Promise<'here' | 'missing' | 'unsupported' | 'unknown'> {
+  try {
+    const { status } = await netFetch(url(e, key), { method: 'HEAD', signal }, RELAY)
+    return status === 200 ? 'here' : status === 404 ? 'missing' : status === 501 ? 'unsupported' : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 /** Does `plain` actually hash to the address we asked for? One SHA-256 plus
  *  one HMAC over bytes we have just decrypted anyway — negligible beside the
  *  AES-GCM pass that produced them. It runs on every fetch and on every cache

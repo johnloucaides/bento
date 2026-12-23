@@ -17,7 +17,10 @@
 //                      middle, edits are made while it is away, and everyone
 //                      has everything after it is back; one large edit
 //   [picture]          a picture too large for an edit goes by the picture
-//                      store, and is still there for someone joining later
+//                      store, and is still there for someone joining later; a
+//                      second person whose copy is older than the picture gets it
+//                      after the data was deleted and after both moved to another
+//                      server, whoever opens first
 //   [show]             a broadcast: the audience sees the slides and the
 //                      presenter's moves, never the notes, before and after a
 //                      restart, and it ends when the presenter ends it
@@ -45,18 +48,24 @@ const until = async (fn: () => Any, ms = 12000) => { const end = Date.now() + ms
 const tmp = mkdtempSync(join(tmpdir(), 'bento-local-clients-'))
 execFileSync(process.execPath, [join(root, 'scripts/build-local-sync.mjs'), '--out', tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
 const file = join(tmp, readdirSync(tmp).find((f) => f.endsWith('.mjs'))!)
-const port: number = await new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)) }) })
+const freePort = (): Promise<number> => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)) }) })
+const port = await freePort()
 const HERE = `ws://localhost:${port}`
 let server: ChildProcess | null = null
 // stopped from outside (a time limit, Ctrl+C): do not leave the server running
 process.on('exit', () => { server?.kill('SIGKILL'); rmSync(tmp, { recursive: true, force: true }) })
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
-async function up() {
-  server = spawn(process.execPath, [file, '--port', String(port)], { stdio: ['ignore', 'pipe', 'inherit'] })
+async function serve(port: number, data: string): Promise<ChildProcess> {
+  const p = spawn(process.execPath, [file, '--port', String(port), '--data', data], { stdio: ['ignore', 'pipe', 'inherit'] })
   let out = ''
-  server.stdout!.on('data', (d) => { out += d })
+  p.stdout!.on('data', (d) => { out += d })
   if (!(await until(() => out.includes('press Ctrl+C')))) throw new Error('the server did not start: ' + out)
+  return p
 }
+const data = join(tmp, 'data')
+let second: ChildProcess | null = null
+process.on('exit', () => { second?.kill('SIGKILL') })
+async function up() { server = await serve(port, data) }
 async function kill() {
   const p = server!
   const gone = new Promise((r) => p.once('exit', r))
@@ -90,9 +99,9 @@ async function peer(app: string, doc: Any = null): Promise<Peer> {
 }
 const clone = (x: Any) => JSON.parse(JSON.stringify(x))
 /** the way a person's document gets here: through the page's relink */
-function toHere(doc: Any): Any {
+function toHere(doc: Any, here = HERE): Any {
   const html = `<script type="application/bento+json" id="bento-doc">${JSON.stringify(doc).replace(/</g, '\\u003c')}</script>`
-  const r = relink(html, HERE) as { html?: string; problem?: string }
+  const r = relink(html, here) as { html?: string; problem?: string }
   if (!r.html) throw new Error('relink: ' + r.problem)
   return JSON.parse(/id="bento-doc">([\s\S]*?)<\/script>/.exec(r.html)![1])
 }
@@ -214,6 +223,37 @@ try {
     const c = await peer('slides', clone(doc))
     ok(!!(await until(async () => (await c.doc()).assets?.pic === uri, 20000)), 'and after a restart it is there for someone who comes later')
     await c.end()
+
+    // Two saved files: A's has the picture, B's is from before it.
+    const uri2 = 'data:image/png;base64,' + Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString('base64').repeat(5)
+    const has = async (p: Peer) => { const d = await p.doc(); return d.assets?.pic2 === uri2 && d.slides[0].elements.some((e: Any) => e.id === 'img-pic2') }
+    const b0 = await peer('slides', clone(doc))
+    await until(async () => (await b0.doc()).assets?.pic === uri, 20000)
+    const fileB = await b0.saved(); await b0.end()
+    const a0 = await peer('slides', clone(doc))
+    await isOpen(a0)
+    await a0.picture('pic2', uri2)
+    await until(async () => (await a0.doc()).blobs?.pic2, 20000)
+    const fileA = await a0.saved()
+    ok(!!fileA.blobs?.pic2 && !fileB.blobs?.pic2 && !!fileA.collab.sync, 'two saved copies: one with a new picture, one from before it')
+
+    // the data folder is deleted while A's document is open
+    await kill(); rmSync(data, { recursive: true }); await up()
+    await isOpen(a0)
+    const b1 = await peer('slides', clone(fileB))
+    ok(!!(await until(() => has(b1), 25000)), 'the server’s data was deleted under an open document: the other person still gets it')
+    await a0.end(); await b1.end()
+
+    // both files moved to another server, the one without the picture opened first
+    const other = await freePort()
+    second = await serve(other, join(tmp, 'other'))
+    const b2 = await peer('slides', toHere(clone(fileB), `ws://localhost:${other}`))
+    await isOpen(b2)
+    const a2 = await peer('slides', toHere(clone(fileA), `ws://localhost:${other}`))
+    ok(!!(await until(() => has(b2), 25000)), 'both copies moved to another server, the older one opened first: it gets the picture too')
+    ok(!(await a2.notices()).length && !(await b2.notices()).length, 'and nobody was told of a problem')
+    await a2.end(); await b2.end()
+    second.kill('SIGKILL')
   }
 
   console.log('\n[show]')
@@ -253,6 +293,7 @@ try {
 } finally {
   for (const w of threads) await w.terminate()
   server?.kill('SIGKILL')
+  second?.kill('SIGKILL')
   rmSync(tmp, { recursive: true, force: true })
 }
 console.log(`\n${checks - failures}/${checks} checks passed`)

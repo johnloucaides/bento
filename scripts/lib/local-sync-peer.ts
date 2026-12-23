@@ -56,6 +56,8 @@ const calls: Record<string, (...a: Any[]) => Any> = {
   status: () => online.onlineTransport()?.status ?? 'none',
   me: () => online.onlineTransport()?.myPub ?? null,
   doc: bare,
+  /** what the saved file would hold, sharing keys and edit history included */
+  saved: () => { const d = JSON.parse(JSON.stringify(store.doc)); session.stampInto(d); return d },
   notices: () => notices.splice(0),
   shows: () => shows.splice(0),
   peers: () => session.peers().length,

@@ -36,7 +36,7 @@ import {
 // Re-exported: these are DOCUMENT-FORMAT types and live with the engine, but
 // every consumer meets them through the session.
 export type { BlobRef, CollabCreds, SyncDoc }
-import { putBlob, getBlob, dataUriToBytes, bytesToDataUri, encodedSize, MAX_BLOB } from './blobs.ts'
+import { putBlob, getBlob, hasBlob, blobKey, dataUriToBytes, bytesToDataUri, encodedSize, MAX_BLOB, type PutResult } from './blobs.ts'
 import { mintCollab, cachedMemberPub, cachedMemberIdentity, importSignKey } from './online.ts'
 import { KeyProofs, signProof, roomIdOf, type KeyProof } from './keyproof.ts'
 import { IdProofs, proofHash, idNonce, idProveText, ID_PROOF_REFRESH_MS, type IdKeyProof } from './idproof.ts'
@@ -521,6 +521,10 @@ export class SyncSession {
     this.state.adopt(doc)
     this.captureShadow(doc)
     this.assetInfo.clear()
+    this.restoreDue = false
+    this.restoreRoom = null
+    this.restoreHold = { at: 0, n: 0 }
+    this.missingHold = { at: 0, n: 0 }
     this.log = []
     this.logChanges++
     this.peersMap.clear()
@@ -539,6 +543,8 @@ export class SyncSession {
     this.heartbeat = window.setInterval(() => {
       this.pushPresence()
       this.sweepPeers()
+      if (this.restoreDue) void this.offloadAssets()
+      this.retryMissing()
     }, HEARTBEAT_MS)
   }
 
@@ -617,6 +623,7 @@ export class SyncSession {
       do {
         this.offloadAgain = false
         await this.offloadPass()
+        await this.restorePass()
       } while (this.offloadAgain)
     } finally {
       this.offloading = false
@@ -656,21 +663,9 @@ export class SyncSession {
     })
     const picks = assetsToOffload(entries, BLOB_INLINE_MAX, INLINE_TOTAL_MAX)
     if (!picks.size) return
-    const src = this.blobSource()
-    // An upload sent before the socket finished `ready` goes out with the room
-    // token instead of the write ticket, and a ticket-latched room 403s it.
-    // Bounded: a relay that never answers must not wedge the latch above.
-    if (src?.tr.writeReady) {
-      const ready = await Promise.race([
-        src.tr.writeReady().then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), OFFLOAD_READY_WAIT_MS)),
-      ])
-      if (!ready) return // the next edit tries again
-    }
-    // Credentials from the transport that became ready, not whichever one
-    // blobCreds() finds now: a transport swapped during the wait would hand
-    // over a room token that is not yet allowed to write.
-    const creds = src ? ((src.tr as { blobCreds?: () => BlobCredsT | null }).blobCreds?.() ?? null) : null
+    const up = await this.uploadCreds()
+    if (!up) return // the next edit tries again
+    const creds = up.creds
     // A different room (rotation, rejoin) starts every asset afresh: a hold
     // earned against the old room says nothing about the new one.
     if (creds && creds.room !== this.offloadRoom) {
@@ -689,17 +684,7 @@ export class SyncSession {
       if (hold && Date.now() < hold.at) continue
       const parsed = dataUriToBytes(info.value)
       if (!parsed) continue
-      // ABORTED, not merely raced: a PUT that never answers (a half-open socket
-      // after sleep or a network change) would otherwise hold the single-flight
-      // latch for the rest of the session, and a timer that only stopped
-      // waiting would free the latch with the old PUT still in flight, which is
-      // the concurrent same-key write all over again. Aborting ends the request
-      // and lands in the 'network' backoff below.
-      const ac = new AbortController()
-      const timer = setTimeout(() => ac.abort(), this.offloadPutTimeoutMs)
-      const res = await putBlob(
-        { base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, parsed.bytes, ac.signal,
-      ).finally(() => clearTimeout(timer))
+      const res = await this.uploadBlob(creds, parsed.bytes)
       if (!res.ok) {
         // 'unsupported' = relay has no blob storage. Not an error: small assets
         // still inline, and same-origin tabs resolve from the local cache.
@@ -719,6 +704,116 @@ export class SyncSession {
         ;(d.blobs ??= {})[k] = { key: res.key, mime: parsed.mime, size: parsed.bytes.length }
       })
     }
+  }
+
+  /** Credentials to upload with, once the socket may. Null: it was not ready in
+   *  time. `creds: null`: no transport reaches a relay. */
+  private async uploadCreds(): Promise<{ creds: BlobCredsT | null } | null> {
+    const src = this.blobSource()
+    // An upload sent before the socket finished `ready` goes out with the room
+    // token instead of the write ticket, and a ticket-latched room 403s it.
+    // Bounded: a relay that never answers must not wedge the latch above.
+    if (src?.tr.writeReady) {
+      const ready = await Promise.race([
+        src.tr.writeReady().then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), OFFLOAD_READY_WAIT_MS)),
+      ])
+      if (!ready) return null
+    }
+    // Credentials from the transport that became ready, not whichever one
+    // blobCreds() finds now: a transport swapped during the wait would hand
+    // over a room token that is not yet allowed to write.
+    return { creds: src ? ((src.tr as { blobCreds?: () => BlobCredsT | null }).blobCreds?.() ?? null) : null }
+  }
+
+  /** `ask` with a signal that aborts it after offloadPutTimeoutMs. */
+  private async bounded<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    // ABORTED, not merely raced: a PUT that never answers (a half-open socket
+    // after sleep or a network change) would otherwise hold the single-flight
+    // latch for the rest of the session, and a timer that only stopped
+    // waiting would free the latch with the old PUT still in flight, which is
+    // the concurrent same-key write all over again. Aborting ends the request
+    // and lands in the 'network' backoff.
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), this.offloadPutTimeoutMs)
+    try { return await ask(ac.signal) } finally { clearTimeout(timer) }
+  }
+
+  private uploadBlob(creds: BlobCredsT, bytes: Uint8Array): Promise<PutResult> {
+    return this.bounded((signal) => putBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, bytes, signal))
+  }
+
+  /** Set when the relay was (re)joined: does it still have our pictures? */
+  private restoreDue = false
+  /** the room where every one of them has been asked for */
+  private restoreRoom: string | null = null
+  private restoreHold = { at: 0, n: 0 }
+
+  /**
+   * Put back pictures the relay no longer has. A `blobs` reference says that the
+   * bytes were uploaded ONCE. A room expires, a relay's data is deleted, or the
+   * document moves to another relay, and then every copy that never fetched the
+   * picture shows an empty element, while the copies that have the bytes saw a
+   * reference and never sent them again.
+   *
+   * One HEAD per picture at the first join of a room. Rooms lose their pictures
+   * all together, so a later rejoin asks for one, and for the rest only when
+   * that one is gone. It writes nothing to the document: the references stand.
+   */
+  private async restorePass() {
+    if (!this.restoreDue || Date.now() < this.restoreHold.at) return
+    const doc = this.store.doc
+    const role = doc.collab?.role
+    const ours = role === 'reader' || role === 'audience' ? []
+      : Object.entries(doc.blobs ?? {}).filter(([k, ref]) => typeof ref?.key === 'string' && typeof doc.assets?.[k] === 'string')
+    if (!ours.length) { this.restoreDue = false; return }
+    const docId = this.docId
+    const creds = (await this.uploadCreds())?.creds
+    if (!creds || this.docId !== docId) return // the heartbeat asks again
+    this.restoreDue = false
+    let known = this.restoreRoom === creds.room
+    const asked = new Set<string>()
+    for (const [k, ref] of ours) {
+      if (asked.has(ref.key)) continue
+      asked.add(ref.key)
+      const there = await this.bounded((signal) => hasBlob(creds, ref.key, signal))
+      if (this.docId !== docId) return
+      if (there === 'unsupported') return
+      if (there === 'here') { if (known) return; continue }
+      let failed = there === 'unknown'
+      if (!failed) {
+        known = false
+        this.restoreRoom = null // if this stops half way, the next pass asks for all
+        let bytes: Uint8Array | undefined
+        try { bytes = dataUriToBytes(doc.assets?.[k] ?? '')?.bytes } catch { /* malformed data URI */ }
+        // only the picture the reference names, never whatever stands there now
+        if (!bytes || await blobKey(creds.rawKey, bytes) !== ref.key) continue
+        const res = await this.uploadBlob(creds, bytes)
+        if (this.docId !== docId) return
+        failed = !res.ok && (res.reason === 'network' || res.reason === 'forbidden')
+      }
+      if (failed) {
+        // not reachable, or a write ticket from before the room was made anew
+        const n = this.restoreHold.n + 1
+        this.restoreHold = { at: Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS), n }
+        this.restoreDue = true
+        return
+      }
+    }
+    this.restoreRoom = creds.room
+    this.restoreHold = { at: 0, n: 0 }
+  }
+
+  private missingHold = { at: 0, n: 0 }
+  /** A picture that was not on the relay may be put back by someone who has it
+   *  (restorePass), and nothing announces that: ask again, less and less often. */
+  private retryMissing() {
+    const doc = this.store.doc
+    if (!Object.keys(doc.blobs ?? {}).some((k) => !doc.assets?.[k])) { this.missingHold = { at: 0, n: 0 }; return }
+    if (Date.now() < this.missingHold.at || !this.blobCreds()) return
+    const n = this.missingHold.n + 1
+    this.missingHold = { at: Date.now() + Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS), n }
+    void this.resolveBlobs()
   }
 
   /**
@@ -881,6 +976,7 @@ export class SyncSession {
     switch (f.t) {
       case 'hello': {
         const newcomer = !this.peersMap.has(f.a)
+        if (newcomer) this.missingHold = { at: 0, n: 0 } // they may have what we miss
         this.notePresence(f.a, f.p, f.kp, f)
         // answer so the newcomer learns us + catch them up from our log,
         // AND tell them our vv so ops they minted before connecting (which
@@ -1603,6 +1699,10 @@ export class SyncSession {
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
     const fork = this.forkPending
     this.forkPending = false
+    this.restoreDue = true
+    void this.offloadAssets()
+    this.missingHold = { at: 0, n: 0 }
+    void this.resolveBlobs()
     return fork
   }
 

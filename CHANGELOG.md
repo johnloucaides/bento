@@ -11,6 +11,12 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **Pictures come back after a live session has expired.** If the sync server no
+  longer had a large picture, because nobody opened the deck for 30 days or the
+  deck moved to another server, someone whose copy was older than the picture saw
+  an empty box. A copy that has the picture now sends it again when it is opened,
+  and the others pick it up.
+
 ## [1.3.2] — 2026-12-10
 
 - **Security: update this file. This release fixes issues in live editing
