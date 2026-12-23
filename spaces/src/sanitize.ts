@@ -75,14 +75,20 @@ export function externalHref(raw: unknown): string {
 export const UNWRAP = new Set([
   'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE',
   'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'DL', 'DT', 'DD', 'MAIN', 'HEADER', 'FOOTER',
-  'NAV', 'ASIDE', 'FIGURE', 'FIGCAPTION', 'ADDRESS', 'DETAILS', 'SUMMARY', 'CENTER', 'FORM', 'FIELDSET', 'LEGEND',
+  'NAV', 'ASIDE', 'FIGURE', 'FIGCAPTION', 'ADDRESS', 'DETAILS', 'SUMMARY', 'CENTER', 'FIELDSET', 'LEGEND',
   // these sit INSIDE a line, so no gap is owed where they were (RUNS_ON)
   'FONT', 'SMALL', 'BIG', 'KBD', 'SAMP', 'VAR', 'TT', 'ABBR', 'ACRONYM', 'CITE', 'Q', 'DFN', 'TIME', 'DATA', 'LABEL',
-  'DEL', 'INS', 'STRIKE', 'BDI', 'BDO', 'NOBR',
+  'INS', 'BDI', 'BDO', 'NOBR',
 ])
 const RUNS_ON = new Set([...UNWRAP].slice([...UNWRAP].indexOf('FONT')))
 /** The tags that end a line of text: a paste starts a new block at each (paste.ts). */
 export const BLOCK_TAGS = new Set([...UNWRAP].filter((tag) => !RUNS_ON.has(tag)))
+/** Other spellings of `<s>`. Unwrapped, struck-out words would read as live ones. */
+const STRUCK = new Set(['DEL', 'STRIKE'])
+/** Does the line of text run on through this tag? Find (findreplace.ts) asks,
+ *  so what it matches across is what the sanitizer leaves joined. */
+export const joinsLine = (tag: string): boolean =>
+  (ALLOWED.has(tag) && tag !== 'BR') || RUNS_ON.has(tag) || STRUCK.has(tag) || /[-:]/.test(tag)
 
 /**
  * Parse untrusted html into an INERT document, and never into a live element.
@@ -100,10 +106,31 @@ export const BLOCK_TAGS = new Set([...UNWRAP].filter((tag) => !RUNS_ON.has(tag))
  * before it can strip it, so the payload ran BEFORE the strip, at render time,
  * on opening a space someone sent you. Every entry point for untrusted html
  * goes through here, which is why it is exported: `render.ts` needs it too.
+ *
+ * NO `<form>` COMES OUT OF IT, AND THE BODY IS THE REAL ONE. A form and a
+ * document answer to the NAMES of what is in them: with `<input name=childNodes>`
+ * in a form, `form.childNodes` is that input, so a walk cleans the input and
+ * never sees the `<img onerror>` beside it; with `<form name=body>`,
+ * `document.body` is the form (by the standard; Chromium spares a document
+ * nobody is looking at). So the body is read by the prototype's getter,
+ * and each form becomes a `<div>`, moved with calls no name can stand in for.
+ * Every other element's properties are its own.
  */
 export function inertBody(html: string): HTMLElement {
-  return new DOMParser().parseFromString(html, 'text/html').body
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const body = Object.getOwnPropertyDescriptor(Document.prototype, 'body')!.get!.call(doc) as HTMLElement
+  for (const form of body.querySelectorAll('form')) {
+    const div = make(doc, 'div')
+    const all = new Range()
+    all.selectNodeContents(form)
+    div.append(all.extractContents())
+    Element.prototype.replaceWith.call(form, div)
+  }
+  return body
 }
+
+/** `createElement`, whatever the document's own names say (inertBody). */
+const make = (doc: Document, tag: string): HTMLElement => Document.prototype.createElement.call(doc, tag)
 
 /** Is there text right beside `el`, with no space or line break between? Looked
  *  for past the edges of the inline marks around it: in `x<b><p>y</p></b>` the
@@ -140,18 +167,22 @@ export function sanitizeInline(html: string): string {
 
       if (!ALLOWED.has(tag)) {
         walk(el)
+        if (STRUCK.has(tag)) {
+          const s = make(el.ownerDocument, 's')
+          while (el.firstChild) s.append(el.firstChild)
+          el.replaceWith(s)
+          continue
+        }
         // (`<o:p>`, `<my-thing>`: a name nobody defined is a wrapper round words)
         if (UNWRAP.has(tag) || /[-:]/.test(tag)) {
           // a block boundary inside inline content becomes a space, not a join,
           // on BOTH sides: "a<p>b</p>c" must not become "ab c"
           const block = BLOCK_TAGS.has(tag)
           const text = el.textContent ?? ''
-          // el.ownerDocument, not `document`: the host lives in the inert
-          // parsed document now. Cross-document insert would work (DOM4 adopts
-          // implicitly) but relying on that is a trap for the next edit.
-          const gap = () => el.ownerDocument.createTextNode(' ')
-          if (block && !/^\s/.test(text) && touches(el, host, 'previousSibling')) el.parentNode!.insertBefore(gap(), el)
-          if (block && /\S$/.test(text) && touches(el, host, 'nextSibling')) el.after(gap())
+          // a string, so the text node is made in the inert document the host
+          // lives in, and not by a method that document's names can hide
+          if (block && !/^\s/.test(text) && touches(el, host, 'previousSibling')) el.before(' ')
+          if (block && /\S$/.test(text) && touches(el, host, 'nextSibling')) el.after(' ')
           while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el)
         }
         el.remove()
