@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+// The sync server people run on their own computer (server/local-sync).
+//
+//   node scripts/test-local-sync.mjs
+//
+// The relay's own rules have their own rigs, and this one runs them again on
+// this server's storage ([relay]). What is new here is the ground under it, so
+// that is what the rows are about:
+//
+//   [built]    the versioned file runs alone in an empty folder, says its
+//              address, and listens to this computer only until told otherwise
+//   [page]     the status page; the data folder is not told to other computers
+//   [who]      pages of other websites and borrowed names are refused
+//   [paths]    nothing in an address chooses a file
+//   [frames]   the WebSocket framing, against raw bytes and Node's own client
+//   [floods]   connections, messages and readers that never read are bounded,
+//              and a refused connection leaves no room behind
+//   [stored]   an ack means stored: kill -9 straight after it, and the edit is
+//              there; a full disk is never acknowledged, and recovers
+//   [expiry]   30 idle days end a room and its pictures; time the server was
+//              switched off does not end it at the next start
+//   [show]     a show whose presenter was cut off by a restart ends
+//   [pictures] upload, fetch, dedupe, cut-off uploads, limits
+//   [quiet]    nothing printed names a document or a token
+//   [relink]   the page's "use this server" changes the address and nothing else
+
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const { LocalRelay, lanAddresses } = await import('../server/local-sync/src/host.mjs')
+const { statusPage } = await import('../server/local-sync/src/page.mjs')
+const { relink } = await import('../server/local-sync/src/relink.mjs')
+
+let checks = 0, failures = 0
+const ok = (c, m) => { checks++; if (!c) failures++; console.log(`  ${c ? 'ok  ' : 'FAIL'}  ${m}`) }
+const H = (s) => console.log(`\n${s}`)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const until = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await sleep(10) } }
+
+const tmp = mkdtempSync(join(tmpdir(), 'bento-local-sync-'))
+let dirs = 0
+const newDir = () => join(tmp, `d${++dirs}`)
+const opened = new Set()
+const start = async (o = {}) => {
+  const r = await new LocalRelay({ dir: newDir(), port: 0, ...o }).start()
+  opened.add(r)
+  return r
+}
+const stop = async (r) => { opened.delete(r); await r.stop() }
+
+const TOK = 'tok0123456789abcd'
+/** Node's own WebSocket client, an implementation we did not write. */
+async function join_(port, room, { tok = TOK, query = '', headers, wait = true } = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/d/${room}?tok=${tok}${query}`, headers ? { headers } : undefined)
+  const c = { ws, got: [], code: null, open: false }
+  ws.onmessage = (e) => c.got.push(e.data === 'pong' ? { pong: 1 } : JSON.parse(e.data))
+  ws.onopen = () => { c.open = true }
+  ws.onclose = (e) => { c.code ||= e.code }
+  ws.onerror = () => { c.code ??= 0 } // refused before it opened: no close event follows
+  c.send = (o) => ws.send(typeof o === 'string' ? o : JSON.stringify(o))
+  c.find = (f) => until(() => c.got.find(f))
+  if (wait) await until(() => c.code !== null || c.got.some((f) => f.ctl === 'ready'))
+  return c
+}
+
+/** A client of raw bytes, for what no real client would send. */
+async function raw(port, room = 'rRAW', { headers = '', tok = TOK } = {}) {
+  const s = net.connect(port, '127.0.0.1')
+  const c = { s, in: Buffer.alloc(0), closed: false }
+  s.on('error', () => {})
+  s.on('close', () => { c.closed = true })
+  s.on('data', (b) => { c.in = Buffer.concat([c.in, b]) })
+  s.write(`GET /d/${room}?tok=${tok} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${headers}\r\n`)
+  await until(() => c.in.includes('\r\n\r\n') || c.closed)
+  const end = c.in.indexOf('\r\n\r\n')
+  c.head = c.in.subarray(0, end).toString()
+  c.in = c.in.subarray(end + 4)
+  c.frame = (b0, payload, { mask = true, len } = {}) => {
+    const p = Buffer.from(payload)
+    const n = len ?? p.length
+    const h = n < 126 ? Buffer.from([b0, n]) : n < 65536 ? Buffer.from([b0, 126, n >> 8, n & 255]) : Buffer.concat([Buffer.from([b0, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b })()])
+    if (!mask) return s.write(Buffer.concat([h, p]))
+    h[1] |= 0x80
+    const k = Buffer.from([1, 2, 3, 4])
+    s.write(Buffer.concat([h, k, p.map((x, i) => x ^ k[i & 3])]))
+  }
+  /** the server's frames so far: [opcode, payload] */
+  c.frames = () => {
+    const out = []
+    let b = c.in
+    while (b.length >= 2) {
+      let n = b[1] & 127, at = 2
+      if (n === 126) { n = b.readUInt16BE(2); at = 4 } else if (n === 127) { n = Number(b.readBigUInt64BE(2)); at = 10 }
+      if (b.length < at + n) break
+      out.push([b[0] & 15, b.subarray(at, at + n)])
+      b = b.subarray(at + n)
+    }
+    return out
+  }
+  c.closeCode = () => until(() => { const f = c.frames().find((x) => x[0] === 8); return f ? f[1].readUInt16BE(0) : c.closed ? -1 : 0 })
+  return c
+}
+
+const http = (port, path, init) => new Promise((res, rej) => {
+  // not fetch: it tidies the path and refuses to send some headers
+  const s = net.connect(port, '127.0.0.1')
+  let b = Buffer.alloc(0)
+  s.on('data', (d) => { b = Buffer.concat([b, d]) })
+  s.on('error', rej)
+  s.on('close', () => { const t = b.toString('latin1'); res({ status: Number(t.slice(9, 12)), text: t }) })
+  const h = { host: 'localhost', connection: 'close', ...init?.headers }
+  s.write(`${init?.method ?? 'GET'} ${path} HTTP/1.1\r\n${Object.entries(h).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n`)
+  if (init?.body) s.write(init.body)
+})
+const op = (n, size = 20) => ({ k: `f${n}`, p: 1, i: `iv${n}`, d: 'x'.repeat(size) })
+
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
+const children = new Set()
+// stopped from outside (a time limit, Ctrl+C): do not leave a server running
+process.on('exit', () => { for (const p of children) p.kill('SIGKILL'); rmSync(tmp, { recursive: true, force: true }) })
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
+async function run(file, args) {
+  const p = spawn(process.execPath, [file, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+  children.add(p)
+  const c = { p, out: '', code: null }
+  p.stdout.on('data', (d) => { c.out += d })
+  p.stderr.on('data', (d) => { c.out += d })
+  p.on('exit', (code, sig) => { c.code = code ?? sig; children.delete(p) })
+  await until(() => c.code !== null || c.out.includes('press Ctrl+C'), 10000)
+  return c
+}
+
+try {
+  console.log('\n[relay] the relay’s own rigs start on this server’s storage; their result is below')
+  // side by side with the rest: they are most of this rig's time
+  const relayRigs = ['test-relay-auth.ts', 'test-relay-broadcast.ts'].map((rig) => new Promise((done) => {
+    execFile(process.execPath, [join(root, 'scripts', rig)], { env: { ...process.env, BENTO_RELAY_STORE: 'local' }, maxBuffer: 1e8 }, (e, out, err) => done({ rig, good: !e && /ALL PASS \(\d+ checks\)/.test(out), said: /ALL PASS.*|\d+ FAILURES.*/.exec(out)?.[0] ?? err.slice(0, 300) }))
+  }))
+
+  H('[built] one file, on its own')
+  const { version } = JSON.parse(readFileSync(join(root, 'server/local-sync/package.json'), 'utf8'))
+  const made = spawnSync(process.execPath, [join(root, 'scripts/build-local-sync.mjs'), '--out', join(tmp, 'build')], { encoding: 'utf8' })
+  ok(made.status === 0, `it builds ${made.stderr.trim()}`)
+  const names = readdirSync(join(tmp, 'build'))
+  ok(names.length === 4 && names.every((n) => n.includes(`-v${version}.`)), `every file is named with version ${version}: ${names.join(', ')}`)
+  const built = readFileSync(join(tmp, 'build', `bento-sync-server-v${version}.mjs`), 'utf8')
+  const lines = (s) => new Set(s.split('\n').map((l) => l.trim().replace(/['"]/g, '').replace(/[;,]$/, '')).filter((l) => l && !l.startsWith('//')))
+  const have = lines(built)
+  const relaySrc = readFileSync(join(root, 'server/sync-worker/src/worker.js'), 'utf8')
+  const mustHave = [...relaySrc.matchAll(/ctl === '(\w+)'|code, '([\w-]+)'|refuse\(ws, '([\w-]+)'/g)].map((m) => m[1] ?? m[2] ?? m[3])
+  ok(mustHave.length > 8 && mustHave.every((w) => built.includes(`"${w}"`)) && have.size > 500, `the relay inside it is server/sync-worker’s (${new Set(mustHave).size} protocol words found)`)
+  const alone = newDir() + '-alone'
+  spawnSync('mkdir', ['-p', alone])
+  const file = join(alone, `bento-sync-server-v${version}.mjs`)
+  copyFileSync(join(tmp, 'build', `bento-sync-server-v${version}.mjs`), file)
+  const port = await freePort()
+  let srv = await run(file, ['--port', String(port)])
+  ok(srv.out.includes(`ws://localhost:${port}`) && srv.out.includes(`http://localhost:${port}/`), 'it starts with nothing beside it and says its address')
+  ok(!/warning/i.test(srv.out), 'with no warnings to puzzle over')
+  ok(existsSync(join(alone, 'bento-sync-data', 'rooms.sqlite')), 'its data is in bento-sync-data beside it')
+  const lan = lanAddresses()[0]
+  const reach = (h) => new Promise((r) => { const s = net.connect({ port, host: h, timeout: 1500 }); s.on('connect', () => { s.destroy(); r(true) }); s.on('error', () => r(false)); s.on('timeout', () => { s.destroy(); r(false) }) })
+  ok(await reach('127.0.0.1'), 'this computer reaches it')
+  if (lan) ok(!(await reach(lan)), 'by its network address nobody does (no --lan)')
+  else console.log('  note  this computer has no network address, so there is none to refuse')
+  const again = await run(file, ['--port', String(port), '--data', newDir()])
+  ok(again.code === 1 && again.out.includes('already in use') && !again.out.includes('    at '), 'a second one on the same port says so in words')
+  const two = await run(file, ['--port', String(await freePort())])
+  ok(two.code === 1 && two.out.includes('already running'), 'and one on the same data folder too')
+  const bad = await run(file, ['--prot', '1'])
+  ok(bad.code === 1 && bad.out.includes('not an option'), 'an unknown option is refused, not ignored')
+
+  if (process.platform !== 'win32') {
+    const s = spawnSync('sh', [join(tmp, 'build', `start-bento-sync-server-v${version}.sh`), '--version'], { input: '\n', encoding: 'utf8' })
+    ok(s.status === 0 && s.stdout.startsWith(version + '\n'), 'the Linux starter starts it')
+  }
+  if (lan) {
+    const r = await start({ lan: true })
+    const page = await http(r.port, '/', { headers: { host: `${lan}:${r.port}` } })
+    const there = await new Promise((yes) => { const w = new WebSocket(`ws://${lan}:${r.port}/d/rLAN?tok=${TOK}`); w.onmessage = () => { yes(true); w.close() }; w.onerror = () => yes(false) })
+    ok(there && page.status === 200 && page.text.includes(`ws://${lan}:${r.port}`), 'with --lan its network address works, and the page names it')
+    await stop(r)
+  }
+
+  H('[stored] an ack means stored')
+  {
+    const a = await join_(port, 'rCRASH')
+    for (let n = 1; n <= 40; n++) a.send(op(n, 5000))
+    await until(() => a.got.filter((f) => f.ctl === 'ack').length >= 15)
+    srv.p.kill('SIGKILL')
+    const acked = a.got.filter((f) => f.ctl === 'ack').length
+    await until(() => srv.code !== null && a.code !== null)
+    srv = await run(file, ['--port', String(port)])
+    const b = await join_(port, 'rCRASH')
+    const ops = b.got.filter((f) => f.d)
+    ok(acked >= 15 && ops.length >= acked, `killed with ${acked} edits acknowledged: ${ops.length} are there after the restart`)
+    ok(ops.every((f, x) => f.q === x + 1 && f.i === `iv${x + 1}`) && b.got.at(-1).q === ops.length, 'in order, with no gap, and the room’s count agrees')
+    ok((await join_(port, 'rCRASH', { tok: 'someothertoken000' })).code !== null, 'and the room still knows its token')
+    b.ws.close()
+  }
+  {
+    const r = await start()
+    const a = await join_(r.port, 'rFULL')
+    a.send(op(1)); await a.find((f) => f.ctl === 'ack')
+    const pages = r.store.db.prepare('PRAGMA page_count').get().page_count
+    r.store.db.exec(`PRAGMA max_page_count = ${pages + 2}`)
+    a.send(op(2, 200_000))
+    await until(() => a.code !== null)
+    ok(a.code === 1011 && a.got.filter((f) => f.ctl === 'ack').length === 1, `a full disk: the edit is not acknowledged and the connection ends (${a.code})`)
+    ok(statusPage(r.status(true)).html.includes('could not save'), 'and the status page says so')
+    r.store.db.exec('PRAGMA max_page_count = 1000000')
+    const b = await join_(r.port, 'rFULL', { query: '&since=0' })
+    ok(b.got.filter((f) => f.d).length === 1, 'nothing half-stored is left')
+    b.send(op(3)); const ack = await b.find((f) => f.ctl === 'ack')
+    ok(ack?.q === 2, 'and with space again it goes on where it was')
+    await stop(r)
+  }
+
+  H('[page] the status page')
+  {
+    const r = await start({ version: '9.9.9' })
+    const p = await http(r.port, '/')
+    ok(p.status === 200 && p.text.includes('Running') && p.text.includes('9.9.9') && p.text.includes(`ws://localhost:${r.port}`), 'says it runs, its version and the address')
+    ok(p.text.includes(r.store.dir) && !statusPage(r.status(false)).html.includes(r.store.dir), 'this computer is told the data folder, others are not')
+    ok(/content-security-policy: default-src 'none'/.test(p.text) && !/https?:\/\/(?!localhost)/.test(p.text.split('\r\n\r\n')[1].replace(/\^\(wss\?.*/g, '')), 'it loads nothing from anywhere')
+    ok((await http(r.port, '/favicon.ico')).status === 404, 'there is nothing else to ask for')
+    await stop(r)
+  }
+
+  H('[who] other websites, borrowed names')
+  {
+    const r = await start({ origins: ['https://docs.example'] })
+    const blob = `/b/rX/${'k'.repeat(24)}?tok=${TOK}`
+    const knock = async (origin) => { const c = await raw(r.port, 'rWHO', { headers: `Origin: ${origin}\r\n` }); c.s.destroy(); return c.head.slice(9, 12) }
+    const from = async (origin) => [await knock(origin), String((await http(r.port, blob, { headers: { origin } })).status), String((await http(r.port, blob, { method: 'OPTIONS', headers: { origin } })).status)].join(' ')
+    ok(await from('https://evil.example') === '403 403 403', 'a page of another website: no socket, no picture, no preflight')
+    ok(await from('http://192.168.1.9') === '403 403 403', 'nor one of another machine')
+    for (const o of ['null', 'file://', 'http://localhost:5173', 'https://docs.example']) ok(await from(o) === '101 403 204', `${o} is let in (and still needs the document’s token)`)
+    for (const h of ['evil.example', 'localhost.evil.example', '']) ok((await http(r.port, '/', { headers: { host: h } })).status >= 400, `called "${h}": refused`)
+    for (const h of [`localhost:${r.port}`, '127.0.0.1', `[::1]:${r.port}`]) ok((await http(r.port, '/', { headers: { host: h } })).status === 200, `called "${h}": answered`)
+    await stop(r)
+  }
+
+  H('[paths] an address never chooses a file')
+  {
+    const r = await start()
+    const key = 'k'.repeat(24)
+    for (const p of ['/../../etc/passwd', '/%2e%2e/%2e%2e/etc/passwd', '/rooms.sqlite', `/b/../${key}?tok=${TOK}`, `/b/%2e%2e/${key}?tok=${TOK}`, `/b/..%2f..%2fx/${key}?tok=${TOK}`, `/b/rX/..%2f..%2f${key}?tok=${TOK}`, `//evil/b/rX/${key}`, 'http://evil/b/rX/' + key]) {
+      const a = await http(r.port, p)
+      ok(a.status >= 400 && !/root:|SQLite/.test(a.text), `${p.slice(0, 40)} → ${a.status}`)
+    }
+    const c = await join_(r.port, '..')
+    ok(c.got.length === 0, 'a room called ".." is not one')
+    const d = await join_(r.port, 'r..')
+    ok(d.got[0]?.ctl === 'ready', 'one called "r.." is just a name')
+    const body = Buffer.from('ciphertext')
+    ok((await http(r.port, `/b/r../${key}?tok=${TOK}`, { method: 'PUT', headers: { 'content-length': body.length }, body })).status === 200, 'and takes a picture')
+    const stored = readdirSync(join(r.store.dir, 'pictures'), { recursive: true }).map(String)
+    ok(stored.length === 2 && /[0-9a-f]{64}$/.test(stored.find((x) => x.length > 2)), 'stored under a name made of 0-9 and a-f only')
+    await stop(r)
+  }
+
+  H('[frames] the WebSocket framing')
+  {
+    const r = await start()
+    const a = await raw(r.port)
+    ok(a.head.startsWith('HTTP/1.1 101') && /sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/i.test(a.head), 'the handshake answers RFC 6455’s own example')
+    const peer = await join_(r.port, 'rRAW')
+    const text = JSON.stringify({ i: 'é', d: '𝔘nicode' })
+    const bytes = Buffer.from(text)
+    a.frame(0x01, bytes.subarray(0, 8)); a.frame(0x89, 'hi'); a.frame(0x00, bytes.subarray(8, 9)); a.frame(0x80, bytes.subarray(9))
+    const got = await peer.find((f) => f.d)
+    ok(got?.i === 'é' && got.d === '𝔘nicode', 'a message in pieces, cut inside a character, with a ping between, arrives whole')
+    ok(a.frames().some((f) => f[0] === 10 && f[1].toString() === 'hi'), 'and the ping is answered')
+    a.frame(0x81, 'ping'); await until(() => a.frames().some((f) => f[1].toString() === 'pong'))
+    ok(a.frames().some((f) => f[0] === 1 && f[1].toString() === 'pong'), 'so is the client’s own keepalive')
+    a.frame(0x88, Buffer.from([0x03, 0xe8]))
+    ok(await a.closeCode() === 1000 && await until(() => a.closed), 'a goodbye is answered, and the line closed')
+    const one = async (what, code, fn) => { const c = await raw(r.port); fn(c); const g = await c.closeCode(); ok(g === code && await until(() => c.closed, 7000), `${what} → ${g}`) }
+    await one('not masked', 1002, (c) => c.frame(0x81, '{}', { mask: false }))
+    await one('a reserved bit', 1002, (c) => c.frame(0xc1, '{}'))
+    await one('an unknown kind', 1002, (c) => c.frame(0x83, '{}'))
+    await one('a piece of nothing', 1002, (c) => c.frame(0x80, '{}'))
+    await one('a ping in pieces', 1002, (c) => c.frame(0x09, '{}'))
+    await one('a long ping', 1002, (c) => c.frame(0x89, 'x'.repeat(126)))
+    await one('not UTF-8', 1007, (c) => c.frame(0x81, Buffer.from([0xff, 0xfe])))
+    await one('a message that says it is 33 MB', 1009, (c) => c.frame(0x82, 'start', { len: 33 * 1024 * 1024 }))
+    await one('one that says it is 2^63 bytes', 1009, (c) => c.s.write(Buffer.from([0x81, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4])))
+    peer.send(op('big', 2_500_000))
+    const no = await peer.find((f) => f.ctl === 'refused')
+    ok(no?.code === 'too-large' && no.k === 'fbig' && peer.code === null, 'a 2.5 MB edit is refused by the relay, by name, and the line stays up')
+    peer.send(op('ok', 1_800_000))
+    ok(!!(await peer.find((f) => f.ctl === 'ack')), 'and 1.8 MB goes through')
+    ok((await until(() => r.budget.used === 0)) !== false && r.budget.used === 0, `the memory count comes back to nothing (${r.budget.used})`)
+    for (const h of ['Sec-WebSocket-Key: short\r\n']) {
+      const c = await raw(r.port, 'rRAW', { headers: h })
+      ok(!c.head.startsWith('HTTP/1.1 101'), 'a broken handshake is refused')
+    }
+    await stop(r)
+  }
+
+  H('[floods] everything has an end')
+  {
+    const r = await start({ limits: { connections: 6, connectionsPerAddress: 5, messages: 300, backlog: 3_000_000, stallMs: 300, silenceMs: 600, rooms: 3 } })
+    const many = await Promise.all(Array.from({ length: 9 }, () => join_(r.port, 'rMANY')))
+    ok(many.filter((c) => c.open).length === 5, `nine connections from one computer, five let in (${many.filter((c) => c.open).length})`)
+    for (const c of many) c.ws.close()
+    await until(() => r.conns.size === 0)
+    const f = await join_(r.port, 'rMANY')
+    for (let n = 0; n < 400; n++) f.send({ i: 'a', d: 'b' })
+    await until(() => f.code !== null)
+    ok(f.code === 1013, `400 messages at once end the connection (${f.code})`)
+    // refused by the relay: it must not leave anything on the disk
+    const before = r.store.rooms
+    for (const q of ['&w=short', `&w=${'A'.repeat(87)}`, `&ivr=audience&w=${'A'.repeat(87)}`]) await join_(r.port, 'w' + 'B'.repeat(43), { query: q })
+    await sleep(50)
+    ok(r.store.rooms === before && !r.store.has('w' + 'B'.repeat(43)), 'connections the relay refuses leave no room behind')
+    await join_(r.port, 'rTWO'); await join_(r.port, 'rTHREE')
+    const full = await join_(r.port, 'rFOUR')
+    ok(!full.open && (await join_(r.port, 'rTWO')).open, 'past the limit new documents are refused and known ones are not')
+    // someone who takes nothing
+    for (const c of [...r.conns.keys()]) c.terminate()
+    await until(() => r.conns.size === 0)
+    const slow = await raw(r.port, 'rTWO'); slow.s.pause()
+    const quick = await join_(r.port, 'rTWO')
+    for (let n = 0; n < 5; n++) quick.send(op(n, 1_500_000))
+    ok(await until(() => r.conns.size === 1, 4000) && quick.code === null, 'a reader that never reads is cut off, the others go on')
+    const mute = await raw(r.port, 'rTWO')
+    ok(await until(() => mute.closed, 3000), 'and so is one that never answers a ping')
+    ok(quick.code === null, 'while one that does answer stays')
+    await stop(r)
+  }
+
+  H('[expiry] 30 idle days')
+  {
+    const dir = newDir()
+    let r = await start({ dir })
+    const key = 'p'.repeat(24)
+    for (const room of ['rOLD', 'rNEW']) {
+      const c = await join_(r.port, room); c.send(op(1)); await c.find((f) => f.ctl === 'ack')
+      await http(r.port, `/b/${room}/${key}?tok=${TOK}`, { method: 'PUT', headers: { 'content-length': 4 }, body: 'data' })
+    }
+    const due = r.store.alarms().map((a) => Math.round((a[1] - Date.now()) / 86400e3))
+    ok(due.length === 2 && due.every((d) => d === 30), `both rooms are kept for ${due[0]} days`)
+    await stop(r)
+    const age = () => {
+      const db = new DatabaseSync(join(dir, 'rooms.sqlite'))
+      const { id } = db.prepare("SELECT id FROM room WHERE name = 'rOLD'").get()
+      db.prepare("UPDATE kv SET value = '1000' WHERE room = ? AND key = 'al:idle'").run(id)
+      db.prepare('UPDATE room SET alarm = 1000 WHERE id = ?').run(id)
+      db.close()
+    }
+    const pics = () => readdirSync(join(dir, 'pictures'), { recursive: true }).filter((x) => String(x).length > 60).length
+    age()
+    r = await start({ dir })
+    await sleep(100)
+    ok(r.store.rooms === 2, 'time ran out while it was off: the room is still there at the start')
+    await join_(r.port, 'rOLD')
+    ok(r.alarms.get('rOLD') > Date.now() + 29 * 86400e3, 'and opening the document gives it 30 more days')
+    await stop(r)
+    age()
+    r = await start({ dir, limits: { overdueMs: 50 } })
+    ok(await until(() => r.store.rooms === 1) && !r.store.has('rOLD'), 'nobody came: the room is gone')
+    ok(pics() === 1 && r.store.has('rNEW'), 'with its picture, and the other room untouched')
+    await stop(r)
+  }
+
+  H('[show] a restart in the middle of a show')
+  {
+    const dir = newDir()
+    let r = await start({ dir })
+    const c = await join_(r.port, 'rSHOW')
+    await r.roomFor('rSHOW').run(async (o) => { await o.state.storage.put('show:live', 1); await o.state.storage.put('show:presenter', 'sid') })
+    c.ws.close()
+    await stop(r)
+    r = await start({ dir })
+    const grace = r.alarms.get('rSHOW') - Date.now()
+    ok(grace > 50_000 && grace <= 60_000, `the presenter gets the relay’s usual minute to come back (${Math.round(grace / 1000)} s), then it ends`)
+    await stop(r)
+  }
+
+  H('[pictures] the encrypted pictures')
+  {
+    const r = await start()
+    const at = (k, tok = TOK) => `/b/rPIC/${k.repeat(24)}?tok=${tok}`
+    const put = (path, body, extra = {}) => http(r.port, path, { method: 'PUT', headers: { 'content-length': body.length, ...extra }, body })
+    const pic = Buffer.alloc(3_000_000, 7)
+    ok((await put(at('a'), pic)).status === 403, 'no room, no upload')
+    await join_(r.port, 'rPIC')
+    ok((await put(at('a'), pic)).status === 200 && (await http(r.port, at('a'), { method: 'HEAD' })).text.includes('content-length: 3000000'), 'stored, and its size is known')
+    const back = Buffer.from(await (await fetch(`http://127.0.0.1:${r.port}${at('a')}`)).arrayBuffer())
+    ok(back.equals(pic), 'the same bytes come back')
+    ok((await put(at('a'), pic)).text.includes('deduped') && r.store.blobs.bytes === pic.length, 'sending it again stores nothing')
+    ok((await http(r.port, at('a', 'wrongtoken0123'))).status === 403, 'another token does not get it')
+    ok((await http(r.port, at('A'))).status === 404, 'and an address in capitals is another picture')
+    const s = net.connect(r.port, '127.0.0.1')
+    s.write(`PUT ${at('b')} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000000\r\n\r\n`); s.write(Buffer.alloc(5000)); await sleep(80); s.destroy()
+    await sleep(80)
+    ok((await http(r.port, at('b'))).status === 404 && !readdirSync(join(r.store.dir, 'pictures'), { recursive: true }).some((f) => String(f).endsWith('.part')), 'an upload cut off half way leaves nothing')
+    ok((await put(at('b'), pic)).status === 200, 'and can be sent again')
+    const both = await Promise.all([put(at('c'), pic), put(at('c'), pic), put(at('c'), pic)])
+    ok(both.every((x) => x.status === 200) && r.store.blobs.bytes === 3 * pic.length, 'three at once of one picture are one picture')
+    ok((await http(r.port, at('d'), { method: 'PUT', headers: { 'content-length': 9_000_000 } })).status === 413, 'over 8 MB is refused before it is sent')
+    await stop(r)
+  }
+
+  H('[quiet] what it prints')
+  {
+    const c = await join_(port, 'rSECRETROOM', { tok: 'secrettoken000001' })
+    c.send(op(1)); await c.find((f) => f.ctl === 'ack')
+    await http(port, `/b/rSECRETROOM/${'q'.repeat(24)}?tok=secrettoken000001`)
+    await http(port, '/d/rSECRETROOM?tok=secrettoken000001')
+    srv.p.kill('SIGINT')
+    await until(() => srv.code !== null)
+    ok(srv.code === 0 && c.code === 1001 && srv.out.includes('Stopping'), `Ctrl+C ends it cleanly and tells the documents (${srv.code}, ${c.code})`)
+    ok(!/SECRETROOM|secrettoken|CRASH/.test(srv.out), 'no document and no token was printed')
+  }
+
+  H('[relay] and those rigs')
+  for (const r of await Promise.all(relayRigs)) ok(r.good, `${r.rig} passes (${r.said})`)
+
+  H('[relink] "Use this server with a document"')
+  {
+    const doc = { format: 'bento/slides', title: 'The "room": "wss://old.example/d/wABC" trick <b>', collab: { room: 'wss://old.example/d/wABC', key: 'K', on: true }, z: [1, 'ü'] }
+    const body = JSON.stringify(doc).replace(/</g, '\\u003c')
+    const page = (b) => `<html><script>var a="bento-doc"</script><script type="application/bento+json" id="bento-doc">${b}</script><p>"room":"wss://old.example/d/wABC"</p></html>`
+    const r = relink(page(body), 'ws://localhost:8787')
+    ok(r.html === page(body.replace('"room":"wss://old.example/d/wABC","key"', '"room":"ws://localhost:8787/d/wABC","key"')) && r.from === 'wss://old.example', 'the address changes and every other byte stays')
+    ok(relink(r.html, 'ws://localhost:8787').problem === 'same', 'doing it twice says there is nothing to do')
+    ok(relink(page(''), 'ws://x').problem === 'no-keys' && relink(page('{"format":"bento/enc"}'), 'ws://x').problem === 'password' && relink('<p>', 'ws://x').problem === 'not-bento' && relink(page('{"collab":{"room":"http://x/"}}'), 'ws://x').problem === 'odd', 'what it cannot do, it says')
+  }
+} catch (e) {
+  ok(false, `the rig ran to its end (${e.stack})`)
+} finally {
+  for (const p of children) p.kill('SIGKILL')
+  for (const r of opened) await r.stop().catch(() => {})
+  rmSync(tmp, { recursive: true, force: true })
+}
+console.log(`\n${checks - failures}/${checks} checks passed`)
+process.exit(failures ? 1 : 0)

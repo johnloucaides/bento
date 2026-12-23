@@ -1,0 +1,115 @@
+# Run the sync server on your own computer
+
+People who have the same bento document open see each other's changes through a
+sync server. Normally that is the public one, `sync.bento.page`. This is the same
+server as one file you start yourself. It needs no internet and no account.
+
+## Start it
+
+You need [Node](https://nodejs.org) 22.13 or newer. Installing Node is the only
+step that needs the internet.
+
+1. Get `bento-sync-server-v0.1.0.mjs` (see [Build the file](#build-the-file)) and
+   put it in a folder of its own.
+2. Open a terminal in that folder and type:
+
+   ```sh
+   node bento-sync-server-v0.1.0.mjs
+   ```
+
+3. Open <http://localhost:8787/>. The page says it is running.
+
+Leave the window open while you work. Ctrl+C stops it. If it stops, documents
+stay open and keep your changes, and send them when it is back.
+
+The files named `start-…` do step 2 with a double-click. They need to sit beside
+the server file:
+
+- **Mac** (`.command`): the first time, macOS may refuse a file that came from
+  the internet. Right-click it and choose Open.
+- **Windows** (`.bat`): Windows may show a blue warning the first time. Choose
+  More info, then Run anyway.
+- **Linux** (`.sh`): some file managers open it as text. Choose "Run as a
+  program", or use the command above.
+
+Only the Linux one has been run by us so far.
+
+## Use it with a document
+
+A document remembers which server it uses, so an existing one keeps using the
+public server until you change that:
+
+1. On the server's page, under "Use this server with a document", choose the
+   file and press **Make a copy**.
+2. Work in the copy, and give other people copies of the copy.
+
+The file you chose is not changed. Copies you gave out earlier still use the old
+server, so their changes do not arrive here. A document with a password needs its
+password removed first; you can put it back afterwards.
+
+A document that has never been saved has no keys yet. Save it once, then choose
+the saved file.
+
+## Let other people on your network use it
+
+```sh
+node bento-sync-server-v0.1.0.mjs --lan
+```
+
+It prints the address to use, such as `ws://192.168.1.20:8787`. Choose that one
+when you make the copy. Your firewall may ask whether to allow Node; say yes for
+private networks.
+
+- **Keep the address the same.** It is written into the documents. If your
+  computer gets a new number from the router, people cannot connect until it has
+  the old one back or you make new copies. Most routers can reserve a number for a
+  computer. On many networks the `….local` name also works and does not change.
+- **Open documents as files**, from a folder. A bento opened from a web page
+  (`https://…`) is held back: the browser asks for permission to reach your network,
+  and the server refuses other websites unless you name them with
+  `--allow-site https://that-site`.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `--lan` | Lets other computers on your network connect. Without it, only this computer can. |
+| `--port 9000` | Uses another port. Documents remember it, so choose once. |
+| `--data <folder>` | Keeps the data somewhere else. |
+| `--allow-site <address>` | Lets documents opened from that website connect. |
+
+## Your data
+
+Everything is in the folder `bento-sync-data`, beside the server file. To back it up
+or move it, stop the server and copy the whole folder. Deleting it does not harm
+any document: each file holds its own content.
+
+A document that nobody opens for 30 days is forgotten by the server, as on the
+public one. The file is not affected, and opening it brings it back.
+
+## What is safe, and what is not
+
+- The server cannot read documents. They are encrypted before they are sent, and
+  the keys are only in the files. It does see who connects, when, and how much they
+  send.
+- Anyone who has a copy of a document can open it, as with the public server.
+- With `--lan`, anyone on the network can connect and take up space, but cannot
+  open a document they have no copy of. There are limits on connections, speed and
+  disk use (20 GB). Do not use it on a network you do not trust, and do not open it
+  to the internet: it has no `https` of its own.
+- Other websites cannot use it. There is one gap: a document opened as a file looks
+  the same to the server as a page that hides where it comes from. Such a page could
+  take up space. It could not read or change your documents.
+
+Tested with Chromium. Firefox and Safari have not been tried yet.
+
+## Build the file
+
+```sh
+npm ci --prefix slides                # once, for the bundler
+node scripts/build-local-sync.mjs     # writes server/local-sync/dist/
+```
+
+The relay inside it is `server/sync-worker/src/worker.js`, unchanged. The code around
+it is in `server/local-sync/src/`, and
+`node scripts/test-local-sync.mjs` checks it.

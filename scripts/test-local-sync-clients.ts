@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+// The real clients on the sync server people run themselves (server/local-sync).
+//
+//   node scripts/test-local-sync-clients.ts
+//
+// The server is the BUILT file, in its own process, on this computer only. Each
+// document is a thread running its app's own store, session and online
+// transport (scripts/lib/local-sync-peer.ts): slides on the kernel transport,
+// dash on its own. Documents get to the server the way a person's do: their
+// keys are minted for the public relay, and relink() points them here.
+//
+//   [slides] / [dash]  two people edit and converge; one who comes later gets
+//                      it all; a read-only copy sees edits and cannot make them;
+//                      a removed member is cut off; the server is killed in the
+//                      middle, edits are made while it is away, and everyone
+//                      has everything after it is back; one large edit
+//   [picture]          a picture too large for an edit goes by the picture
+//                      store, and is still there for someone joining later
+//   [show]             a broadcast: the audience sees the slides and the
+//                      presenter's moves, never the notes, before and after a
+//                      restart, and it ends when the presenter ends it
+
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const { relink } = await import('../server/local-sync/src/relink.mjs')
+const { collabForReader, collabForInvite } = await import('../kernel/src/docfields.ts')
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = any
+let checks = 0, failures = 0
+const ok = (c: boolean, m: string) => { checks++; if (!c) failures++; console.log(`  ${c ? 'ok  ' : 'FAIL'}  ${m}`) }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const until = async (fn: () => Any, ms = 12000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await sleep(40) } }
+
+// --- the server ------------------------------------------------------------------
+const tmp = mkdtempSync(join(tmpdir(), 'bento-local-clients-'))
+execFileSync(process.execPath, [join(root, 'scripts/build-local-sync.mjs'), '--out', tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
+const file = join(tmp, readdirSync(tmp).find((f) => f.endsWith('.mjs'))!)
+const port: number = await new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)) }) })
+const HERE = `ws://localhost:${port}`
+let server: ChildProcess | null = null
+// stopped from outside (a time limit, Ctrl+C): do not leave the server running
+process.on('exit', () => { server?.kill('SIGKILL'); rmSync(tmp, { recursive: true, force: true }) })
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
+async function up() {
+  server = spawn(process.execPath, [file, '--port', String(port)], { stdio: ['ignore', 'pipe', 'inherit'] })
+  let out = ''
+  server.stdout!.on('data', (d) => { out += d })
+  if (!(await until(() => out.includes('press Ctrl+C')))) throw new Error('the server did not start: ' + out)
+}
+async function kill() {
+  const p = server!
+  const gone = new Promise((r) => p.once('exit', r))
+  p.kill('SIGKILL')
+  await gone
+}
+
+// --- the people ------------------------------------------------------------------
+type Peer = Record<string, (...a: Any[]) => Promise<Any>> & { end(): Promise<unknown> }
+const threads = new Set<Worker>()
+async function peer(app: string, doc: Any = null): Promise<Peer> {
+  const w = new Worker(new URL('./lib/local-sync-peer.ts', import.meta.url), { workerData: { app, doc } })
+  threads.add(w)
+  const wait = new Map<number, [(v: Any) => void, (e: Error) => void]>()
+  let n = 0
+  await new Promise<void>((res, rej) => {
+    w.once('error', rej)
+    w.on('message', (m: Any) => {
+      if (m.ready) return res()
+      const [yes, no] = wait.get(m.id)!
+      wait.delete(m.id)
+      if (m.err) no(new Error(m.err))
+      else yes(m.out)
+    })
+  })
+  return new Proxy({} as Peer, {
+    get: (_t, fn: string) => fn === 'then' ? undefined
+      : fn === 'end' ? () => { threads.delete(w); return w.terminate() }
+        : (...args: Any[]) => new Promise((yes, no) => { const id = ++n; wait.set(id, [yes, no]); w.postMessage({ id, fn, args }) }),
+  })
+}
+const clone = (x: Any) => JSON.parse(JSON.stringify(x))
+/** the way a person's document gets here: through the page's relink */
+function toHere(doc: Any): Any {
+  const html = `<script type="application/bento+json" id="bento-doc">${JSON.stringify(doc).replace(/</g, '\\u003c')}</script>`
+  const r = relink(html, HERE) as { html?: string; problem?: string }
+  if (!r.html) throw new Error('relink: ' + r.problem)
+  return JSON.parse(/id="bento-doc">([\s\S]*?)<\/script>/.exec(r.html)![1])
+}
+/** `modified` is each copy's own clock, and is not synced */
+const same = async (a: Peer, b: Peer) => { const [x, y] = [await a.doc(), await b.doc()]; delete x.modified; delete y.modified; return JSON.stringify(sorted(x)) === JSON.stringify(sorted(y)) }
+const sorted = (x: Any): Any => Array.isArray(x) ? x.map(sorted) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sorted(x[k])])) : x
+const isOpen = (p: Peer) => until(async () => (await p.status()) === 'open')
+
+const DECK = {
+  format: 'bento/slides', version: 1, docId: 'local-sync-deck', title: 'Deck', aspect: '16:9',
+  slides: [
+    { id: 's1', notes: 'SECRET NOTES', transition: 'fade', elements: [
+      { id: 'e1', type: 'text', x: 0, y: 0, w: 600, h: 100, html: 'One' }, { id: 'e2', type: 'text', x: 0, y: 200, w: 600, h: 100, html: 'Two' }] },
+  ],
+}
+const BOOK = {
+  format: 'bento/dash', version: 1, policy: 'bento-dash-1', docId: 'local-sync-book', title: 'Book',
+  sheets: [{
+    id: 'sh', kind: 'table', name: 'Data', rids: [[1, 40]], nextRid: 41,
+    columns: [{ id: 'v', name: 'Value', type: 'number' }, { id: 't', name: 'Text', type: 'text' }],
+    data: { v: { enc: 'raw', v: Array(40).fill(1) }, t: { enc: 'raw', v: Array(40).fill('a') } }, steps: [],
+  }],
+}
+const pad = (n: number) => Array.from({ length: n / 8 }, () => Math.random().toString(36).slice(2, 10).padEnd(8, 'x')).join('')
+
+/** What each app's rows need: an edit in one place, one in another, and how to read them. */
+const APPS: Record<string, Any> = {
+  slides: {
+    base: DECK,
+    edit: (p: Peer, slot: number, v: string) => p.text(`e${slot}`, v),
+    read: (d: Any, slot: number) => d.slides[0].elements.find((e: Any) => e.id === `e${slot}`)?.html,
+  },
+  dash: {
+    base: BOOK,
+    edit: (p: Peer, slot: number, v: string) => p.cells('t', [slot], [v]),
+    read: (d: Any, slot: number) => { const c = d.sheets[0].data.t; return c.enc === 'dict' ? c.dict[c.v[slot - 1]] : c.v[slot - 1] },
+  },
+}
+
+try {
+  await up()
+  for (const [app, how] of Object.entries(APPS)) {
+    console.log(`\n[${app}]`)
+    const maker = await peer(app)
+    const collab = await maker.mint()
+    const invite = await maker.invite(collab.ownerPriv, 'writer')
+    ok(collab.room.startsWith('wss://sync.bento.page/d/w'), 'its keys were made for the public relay')
+    const doc = toHere({ ...clone(how.base), collab })
+    ok(doc.collab.room.startsWith(HERE + '/d/w'), 'and the copy points here')
+    await maker.end()
+    const has = async (p: Peer, slot: number, v: string, ms?: number) => !!(await until(async () => how.read(await p.doc(), slot) === v, ms))
+
+    const owner = await peer(app, clone(doc))
+    const member = await peer(app, { ...clone(doc), collab: collabForInvite(doc.collab, invite) })
+    ok(await isOpen(owner) && await isOpen(member), 'the owner and a member connect')
+    await Promise.all([how.edit(owner, 1, 'from the owner'), how.edit(member, 2, 'from the member')])
+    ok(await has(member, 1, 'from the owner') && await has(owner, 2, 'from the member'), 'each gets what the other wrote at the same moment')
+    ok(!!(await until(() => same(owner, member))), 'and the two documents are the same')
+
+    const late = await peer(app, clone(doc))
+    ok(await has(late, 1, 'from the owner') && await has(late, 2, 'from the member') && !!(await until(() => same(owner, late))), 'someone who opens an old copy later gets all of it')
+    await late.end()
+
+    // read-only is kept by the relay and by every other copy
+    const reader = await peer(app, { ...clone(doc), collab: collabForReader(doc.collab) })
+    ok(await has(reader, 2, 'from the member'), 'a read-only copy sees the document')
+    await how.edit(reader, 1, 'from the reader')
+    await how.edit(owner, 2, 'after the reader')
+    ok(await has(member, 2, 'after the reader') && how.read(await member.doc(), 1) === 'from the owner' && how.read(await owner.doc(), 1) === 'from the owner', 'and what it changes reaches nobody')
+    const after = await peer(app, clone(doc))
+    ok(await has(after, 2, 'after the reader') && how.read(await after.doc(), 1) === 'from the owner', 'nor is it stored')
+    await after.end(); await reader.end()
+
+    // the server dies in the middle
+    await how.edit(owner, 3 - 1, 'just before')
+    await has(member, 2, 'just before')
+    await kill()
+    await how.edit(owner, 1, 'owner, while it was away')
+    await how.edit(member, 2, 'member, while it was away')
+    await sleep(300)
+    await up()
+    ok(await isOpen(owner) && await isOpen(member), 'killed and started again: both come back by themselves')
+    ok(await has(owner, 2, 'member, while it was away') && await has(member, 1, 'owner, while it was away') && !!(await until(() => same(owner, member))), 'with what each did meanwhile')
+    const fresh = await peer(app, clone(doc))
+    ok(await has(fresh, 1, 'owner, while it was away') && await has(fresh, 2, 'member, while it was away'), 'and the server has it too')
+    await fresh.end()
+
+    // slides sends text a character at a time, so this is 1.3 MB on the wire, not
+    // far under the relay's 1.9 MB
+    const big = pad(240_000)
+    await how.edit(owner, 1, big)
+    ok(await has(member, 1, big, 20000), 'an edit of 240,000 characters arrives')
+    ok(!(await owner.notices()).length, 'and nothing was refused')
+
+    // removal
+    const key = await member.me()
+    ok(await owner.revoke(key, doc.collab.owner, doc.collab.ownerPriv), 'the owner removes the member')
+    ok(!!(await until(async () => (await member.status()) === 'closed')), 'whose connection ends')
+    await how.edit(member, 2, 'after removal')
+    await how.edit(owner, 1, 'the owner goes on')
+    await sleep(1500)
+    ok(how.read(await owner.doc(), 2) !== 'after removal' && how.read(await member.doc(), 1) !== 'the owner goes on' && (await member.status()) === 'closed', 'and stays ended, in both directions')
+    await owner.end(); await member.end()
+  }
+
+  console.log('\n[picture]')
+  {
+    const maker = await peer('slides')
+    const doc = toHere({ ...clone(DECK), docId: 'local-sync-pic', collab: await maker.mint() })
+    await maker.end()
+    const a = await peer('slides', clone(doc)), b = await peer('slides', clone(doc))
+    await isOpen(a); await isOpen(b)
+    const uri = 'data:image/png;base64,' + Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString('base64').repeat(40)
+    await a.picture('pic', uri)
+    ok(!!(await until(async () => (await b.doc()).assets?.pic === uri, 20000)), `a picture of ${(uri.length * 0.75 / 1e6).toFixed(1)} MB reaches the other person whole`)
+    ok(!!(await a.doc()).blobs?.pic, 'by the picture store, not as an edit')
+    await a.end(); await b.end()
+    await kill(); await up()
+    const c = await peer('slides', clone(doc))
+    ok(!!(await until(async () => (await c.doc()).assets?.pic === uri, 20000)), 'and after a restart it is there for someone who comes later')
+    await c.end()
+  }
+
+  console.log('\n[show]')
+  {
+    const maker = await peer('slides')
+    const collab = await maker.mint()
+    const ticket = { key: await maker.roomKey(), invite: await maker.invite(collab.ownerPriv, 'audience') }
+    await maker.end()
+    const doc = toHere({ ...clone(DECK), docId: 'local-sync-show', collab })
+    const presenter = await peer('slides', clone(doc))
+    await isOpen(presenter)
+    const seat = await presenter.ticket(ticket)
+    const early = await peer('slides', clone(seat))
+    ok(!!(await until(async () => (await early.shows()).some((e: Any) => e.t === 'closed' && e.code === 4002))), 'before the show, the audience is told to wait')
+    await presenter.present(ticket)
+    await presenter.text('e1', 'Live now')
+    ok(!!(await until(async () => APPS.slides.read(await early.doc(), 1) === 'Live now', 20000)), 'then it starts, and they see an edit made on stage')
+    await presenter.nav({ slide: 's1', step: 2 })
+    ok(!!(await until(async () => (await early.shows()).some((e: Any) => e.kind === 'nav' && e.payload?.step === 2))), 'and the presenter’s moves')
+    const late = await peer('slides', clone(seat))
+    ok(!!(await until(async () => APPS.slides.read(await late.doc(), 1) === 'Live now')) && !!(await until(async () => (await late.shows()).some((e: Any) => e.kind === 'nav'))), 'someone who comes late sees where it is')
+    ok(!JSON.stringify([await early.doc(), await late.doc()]).includes('SECRET'), 'nobody in the audience has the notes')
+    await early.text('e1', 'from a seat')
+    await sleep(400)
+    ok(APPS.slides.read(await presenter.doc(), 1) === 'Live now' && APPS.slides.read(await late.doc(), 1) === 'Live now', 'and nothing they do gets out')
+    ok(!!(await until(async () => (await presenter.shows()).some((e: Any) => e.t === 'count' && e.n === 2))), 'the presenter is told how many are watching')
+    await kill(); await up()
+    await isOpen(presenter)
+    await presenter.text('e2', 'After the restart')
+    ok(!!(await until(async () => APPS.slides.read(await early.doc(), 2) === 'After the restart' && APPS.slides.read(await late.doc(), 2) === 'After the restart', 20000)), 'the server is killed and started again: the show goes on')
+    await presenter.endShow()
+    ok(!!(await until(async () => (await late.shows()).some((e: Any) => e.t === 'closed' && e.code === 4001))), 'and it ends for everyone when the presenter ends it')
+    await presenter.end(); await early.end(); await late.end()
+  }
+} catch (e) {
+  ok(false, `the rig ran to its end (${(e as Error).stack})`)
+} finally {
+  for (const w of threads) await w.terminate()
+  server?.kill('SIGKILL')
+  rmSync(tmp, { recursive: true, force: true })
+}
+console.log(`\n${checks - failures}/${checks} checks passed`)
+process.exit(failures ? 1 : 0)

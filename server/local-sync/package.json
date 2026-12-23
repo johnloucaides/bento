@@ -1,0 +1,9 @@
+{
+  "name": "bento-sync-server",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "The bento sync relay on your own computer, with no internet and no account",
+  "engines": { "node": ">=22.13" }
+}

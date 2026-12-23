@@ -660,6 +660,21 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-relay-blob-errors.ts
 
+    - name: The sync server people run on their own computer
+      # server/local-sync runs the relay's worker.js unchanged on Node: the
+      # relay rigs again on its storage, then the ground under it (framing
+      # against raw bytes, who may connect, limits, kill -9 after an ack,
+      # expiry, pictures, what it prints) and the built, versioned file.
+      shell: bento-step {0}
+      run: node scripts/test-local-sync.mjs
+
+    - name: The real slides and dash clients on that server
+      # Each app's own store, session and online transport against the built
+      # file: converge, late joiner, read-only, revoked member, a show,
+      # pictures, a large edit, and the server killed in the middle.
+      shell: bento-step {0}
+      run: node scripts/test-local-sync-clients.ts
+
     - name: bento/id over the frame's port, and the peer resolver
       # kernel/src/identityport.ts: the identity agent a document in a host's
       # sandboxed frame reaches over a transferred port (closed ops, exact

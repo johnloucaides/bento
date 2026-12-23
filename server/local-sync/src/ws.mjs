@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+// The server half of a WebSocket (RFC 6455), as small as the relay needs.
+//
+// Node has a WebSocket client built in but no server. The relay speaks text
+// frames only, offers no extensions and no subprotocols, so what is left is the
+// framing below. Everything a peer can send is bounded: a message is refused by
+// its DECLARED length before a byte of it is kept, control frames are at most
+// 125 bytes, and a peer that stops reading is cut off instead of queued for.
+
+import { createHash } from 'node:crypto'
+import { isUtf8 } from 'node:buffer'
+
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+export const acceptKey = (key) => createHash('sha1').update(key + GUID).digest('base64')
+
+/** Null when `req` is a WebSocket handshake we can answer, else { status, text }. */
+export function handshakeProblem(req) {
+  const h = req.headers
+  if (req.method !== 'GET') return { status: 405, text: 'method not allowed' }
+  if (String(h.upgrade ?? '').toLowerCase() !== 'websocket') return { status: 400, text: 'not a websocket' }
+  if (!/(?:^|,)\s*upgrade\s*(?:,|$)/i.test(String(h.connection ?? ''))) return { status: 400, text: 'not an upgrade' }
+  if (h['sec-websocket-version'] !== '13') return { status: 426, text: 'websocket version 13 only', headers: { 'sec-websocket-version': '13' } }
+  if (!/^[A-Za-z0-9+/]{22}==$/.test(String(h['sec-websocket-key'] ?? ''))) return { status: 400, text: 'bad websocket key' }
+  return null
+}
+
+const OP = { CONT: 0, TEXT: 1, BINARY: 2, CLOSE: 8, PING: 9, PONG: 10 }
+const EMPTY = Buffer.alloc(0)
+
+function header(op, len) {
+  let h
+  if (len < 126) { h = Buffer.alloc(2); h[1] = len } else if (len < 65536) {
+    h = Buffer.alloc(4); h[1] = 126; h.writeUInt16BE(len, 2)
+  } else { h = Buffer.alloc(10); h[1] = 127; h.writeBigUInt64BE(BigInt(len), 2) }
+  h[0] = 0x80 | op
+  return h
+}
+
+/** Codes an endpoint may put on the wire (RFC 6455 §7.4). */
+const validCode = (c) => (c >= 1000 && c <= 1014 && c !== 1004 && c !== 1005 && c !== 1006) || (c >= 3000 && c <= 4999)
+
+// One frame often goes to every socket in a room: encode it once.
+let lastText = null
+let lastBytes = EMPTY
+function encode(text) {
+  if (text !== lastText) { lastBytes = Buffer.from(text, 'utf8'); lastText = text.length > 65536 ? null : text }
+  return lastBytes
+}
+
+/** Bytes held by every connection of one server, in and out. */
+export class Budget {
+  constructor(max) { this.max = max; this.used = 0 }
+}
+
+/**
+ * One accepted connection. `on` = { message(text|Uint8Array), close() }; close
+ * is called exactly once, when the TCP socket is gone.
+ */
+export class WsConn {
+  constructor(socket, { maxMessage, maxBacklog, stallMs, budget, on }) {
+    this.socket = socket
+    this.maxMessage = maxMessage
+    this.maxBacklog = maxBacklog
+    this.stallMs = stallMs
+    this.budget = budget
+    this.on = on
+    this.chunks = []
+    this.buffered = 0
+    this.msg = null // the fragmented message being assembled: { op, buf, len }
+    this.held = 0 // bytes of `msg` counted against the budget
+    this.backlog = 0 // bytes written and not yet taken by the network
+    this.moved = Date.now() // when the peer last took bytes
+    this.heard = Date.now() // when the peer last sent any
+    this.closing = false // our close frame is out
+    this.broken = false // no more input is read
+    this.gone = false
+    this.paused = false
+    socket.setNoDelay(true)
+    socket.setTimeout(0)
+    socket.on('data', (b) => this.#data(b))
+    socket.on('error', () => { /* 'close' follows */ })
+    socket.on('end', () => { if (this.closing) socket.end(); else this.terminate() })
+    socket.on('close', () => {
+      if (this.gone) return
+      this.gone = true
+      clearTimeout(this.closeTimer)
+      this.budget.used -= this.held + this.backlog + this.buffered
+      this.held = this.backlog = this.buffered = 0
+      this.chunks = []
+      this.msg = null
+      this.on.close()
+    })
+  }
+
+  // --- out -------------------------------------------------------------------
+
+  send(text) {
+    if (this.closing || this.gone) return
+    this.#write(OP.TEXT, encode(text))
+  }
+
+  ping() { if (!this.closing && !this.gone) this.#write(OP.PING, EMPTY) }
+
+  /** Start the closing handshake; the peer has 5 s to finish it. */
+  close(code = 1000, reason = '') {
+    if (this.closing || this.gone) return
+    let why = Buffer.from(String(reason), 'utf8')
+    if (why.length > 123) why = why.subarray(0, 0)
+    const body = Buffer.alloc(2 + why.length)
+    body.writeUInt16BE(validCode(code) ? code : 1000, 0)
+    why.copy(body, 2)
+    this.#write(OP.CLOSE, body)
+    this.closing = true
+    this.msg = null
+    this.resume() // the peer's own close frame has to be read
+    this.closeTimer = setTimeout(() => this.terminate(), 5000)
+    this.closeTimer.unref()
+  }
+
+  terminate() { this.socket.destroy() }
+
+  /** Called now and then: has the peer stopped taking what it is sent? */
+  stalled(now) { return this.backlog > 0 && now - this.moved > this.stallMs }
+
+  #write(op, payload) {
+    const size = payload.length + 10
+    if (this.backlog + size > this.maxBacklog || this.budget.used + size > this.budget.max) { this.terminate(); return }
+    if (this.backlog === 0) this.moved = Date.now()
+    this.backlog += size
+    this.budget.used += size
+    const done = () => {
+      if (this.gone) return // the close handler gave the whole backlog back
+      this.backlog -= size
+      this.budget.used -= size
+      this.moved = Date.now()
+    }
+    const head = header(op, payload.length)
+    if (payload.length < 16384) this.socket.write(Buffer.concat([head, payload]), done)
+    else { this.socket.cork(); this.socket.write(head); this.socket.write(payload, done); this.socket.uncork() }
+  }
+
+  // --- in --------------------------------------------------------------------
+
+  pause() { if (!this.paused && !this.closing) { this.paused = true; this.socket.pause() } }
+  resume() {
+    if (!this.paused) return
+    this.paused = false
+    this.socket.resume()
+    setImmediate(() => this.#parse())
+  }
+
+  #data(b) {
+    if (this.gone) return
+    this.heard = Date.now()
+    if (this.broken) return // nothing after a fatal error or a close is read
+    this.chunks.push(b)
+    this.buffered += b.length
+    this.budget.used += b.length
+    if (this.budget.used > this.budget.max) return this.#fail(1013, 'busy')
+    this.#parse()
+  }
+
+  #peek(n) {
+    if (this.chunks[0].length < n) this.chunks = [Buffer.concat(this.chunks)]
+    return this.chunks[0]
+  }
+
+  #take(n) {
+    this.buffered -= n
+    this.budget.used -= n
+    if (n === 0) return EMPTY
+    const first = this.chunks[0]
+    if (first.length > n) { this.chunks[0] = first.subarray(n); return first.subarray(0, n) }
+    if (first.length === n) { this.chunks.shift(); return first }
+    const out = Buffer.allocUnsafe(n)
+    let at = 0
+    let used = 0
+    while (at < n) {
+      const c = this.chunks[used]
+      const want = Math.min(c.length, n - at)
+      c.copy(out, at, 0, want)
+      at += want
+      if (want === c.length) used++
+      else this.chunks[used] = c.subarray(want)
+    }
+    this.chunks.splice(0, used)
+    return out
+  }
+
+  #fail(code, reason) {
+    this.chunks = []
+    this.budget.used -= this.buffered
+    this.buffered = 0
+    this.broken = true
+    this.close(code, reason)
+    this.socket.end()
+  }
+
+  #parse() {
+    while (!this.gone && !this.broken && !this.paused && this.buffered >= 2) {
+      let h = this.#peek(2)
+      const fin = (h[0] & 0x80) !== 0
+      const op = h[0] & 0x0f
+      if (h[0] & 0x70) return this.#fail(1002, 'reserved bits')
+      if (!(h[1] & 0x80)) return this.#fail(1002, 'unmasked')
+      let len = h[1] & 0x7f
+      const ext = len === 126 ? 2 : len === 127 ? 8 : 0
+      const headLen = 2 + ext + 4
+      const control = op >= 8
+      if (control ? (op > OP.PONG || !fin || ext) : op > OP.BINARY) return this.#fail(1002, 'bad frame')
+      if (this.buffered < headLen) return
+      h = this.#peek(headLen)
+      if (ext === 2) len = h.readUInt16BE(2)
+      else if (ext === 8) {
+        const big = h.readBigUInt64BE(2)
+        if (big > BigInt(this.maxMessage)) return this.#fail(1009, 'message too big')
+        len = Number(big)
+      }
+      if (!control && (op === OP.CONT) !== (this.msg !== null)) return this.#fail(1002, 'bad fragment')
+      if (!control && (this.msg?.len ?? 0) + len > this.maxMessage) return this.#fail(1009, 'message too big')
+      if (this.buffered < headLen + len) return
+      const mask = Buffer.from(this.#take(headLen).subarray(headLen - 4))
+      const data = this.#take(len)
+      for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3]
+      if (control) this.#control(op, data)
+      else this.#fragment(op, data, fin)
+    }
+  }
+
+  #fragment(op, data, fin) {
+    if (this.closing) return // we said goodbye: nothing more is delivered
+    let whole = data
+    if (this.msg || !fin) {
+      // one growing buffer, so a million one-byte fragments cost their bytes only
+      const m = this.msg ??= { op, buf: EMPTY, len: 0 }
+      const need = m.len + data.length
+      if (need > m.buf.length) {
+        const grown = Buffer.allocUnsafe(Math.min(this.maxMessage, Math.max(need, m.buf.length * 2, 4096)))
+        m.buf.copy(grown, 0, 0, m.len)
+        this.budget.used += grown.length - m.buf.length
+        this.held += grown.length - m.buf.length
+        m.buf = grown
+      }
+      data.copy(m.buf, m.len)
+      m.len = need
+      if (this.budget.used > this.budget.max) return this.#fail(1013, 'busy')
+      if (!fin) return
+      whole = m.buf.subarray(0, m.len)
+      op = m.op
+      this.msg = null
+      this.budget.used -= this.held
+      this.held = 0
+    }
+    if (op === OP.BINARY) return this.on.message(new Uint8Array(whole))
+    if (!isUtf8(whole)) return this.#fail(1007, 'not utf-8')
+    this.on.message(whole.toString('utf8'))
+  }
+
+  #control(op, data) {
+    if (op === OP.PING) { if (!this.closing) this.#write(OP.PONG, Buffer.from(data)); return }
+    if (op === OP.PONG) return
+    // the peer's close: answer it if we did not start it, then hang up
+    const code = data.length >= 2 ? data.readUInt16BE(0) : 1005
+    if (data.length === 1 || (data.length >= 2 && !validCode(code)) || !isUtf8(data.subarray(2))) return this.#fail(1002, 'bad close')
+    if (!this.closing) this.close(code === 1005 ? 1000 : code)
+    this.broken = true
+    this.socket.end()
+    setTimeout(() => this.terminate(), 1000).unref()
+  }
+}

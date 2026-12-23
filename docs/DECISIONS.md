@@ -18677,3 +18677,26 @@ and its mutant rig.
 - **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
+
+## 2026-12-23 — A sync server people run on their own computer
+
+- **Decision.** `server/local-sync/` is a small Node host for the existing relay. `scripts/build-local-sync.mjs`
+  bundles both into one file, `bento-sync-server-v<version>.mjs`, started with `node`. It needs no internet, no
+  account and no install beside Node. [local-sync.md](local-sync.md) is its page.
+- **One relay, not two.** It runs `server/sync-worker/src/worker.js` unchanged. The host supplies what the worker
+  uses of Cloudflare: one queue per room, writes stored before anything is sent, alarms, hibernation, sockets and
+  the picture bucket. A second relay would drift from the one shipped files talk to. The relay rigs run on this
+  storage too (`BENTO_RELAY_STORE=local`).
+- **`node:sqlite` for the rooms.** It is part of Node from 22.13, needs no native package, and gives the one thing
+  this must have: an edit is on the disk before it is acknowledged (tested with `kill -9`). Node 22 still calls it experimental, so that
+  one warning is hidden. Pictures are plain files named by a hash.
+- **Our own WebSocket server half, not `ws`.** Node has the client half only. What the relay needs is small (text
+  messages, no extensions, about 250 lines), and it is tested against raw bytes and against Node's and Chromium's
+  clients. Taking `ws` would have been the repo's first server dependency.
+- **Safe without choosing.** It listens to this computer only; `--lan` is the one switch. Requests under a foreign
+  name or from another website are refused. `null` origins are let in, because that is what a document opened from
+  a folder sends; a sandboxed frame sends the same, and could take up space but knows no room or token.
+- **A document's address is not overridden.** The room address stays in the file, so the server's page makes a copy
+  that points here instead of adding a setting to every app. Shipped shells work as they are.
+- **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while
+  the server was off gets another hour after the start, and opening its document renews it.
