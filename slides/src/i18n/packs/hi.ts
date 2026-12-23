@@ -29,6 +29,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'हिन्दी'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "कॉपी की गई सामग्री का कुछ हिस्सा पेस्ट नहीं हो सका",
+  "That copy could not be pasted": "कॉपी की गई सामग्री पेस्ट नहीं हो सकी",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "एक बार में कॉपी करने के लिए यह बहुत ज़्यादा है। एक बार में कम स्लाइड या आइटम कॉपी करें।",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total} में से केवल पहले {n} वर्ण पेस्ट हुए। बाकी को किसी दूसरे टेक्स्ट बॉक्स में पेस्ट करें।",
+  "Part of this copy can’t be restored": "इस कॉपी का कुछ हिस्सा वापस नहीं लाया जा सकता",
+  "These parts are not valid and would be left out:": "ये हिस्से मान्य नहीं हैं और छोड़ दिए जाएंगे:",
+  "The complete copy stays in Version history.": "पूरी कॉपी वर्शन इतिहास में बनी रहेगी।",
+  "The complete copy will be downloaded as a file first.": "पूरी कॉपी पहले फ़ाइल के रूप में डाउनलोड होगी।",
+  "Restore the rest": "बाकी वापस लाएं",
   "View": "दृश्य",
   "Current slide": "वर्तमान स्लाइड",
   "Slide thumbnails": "स्लाइड थंबनेल",

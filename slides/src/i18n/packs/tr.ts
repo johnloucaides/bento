@@ -20,6 +20,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'Türkçe'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Kopyalananın bir kısmı yapıştırılamadı",
+  "That copy could not be pasted": "Kopyalanan içerik yapıştırılamadı",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Bu, tek seferde kopyalamak için çok fazla. Her seferinde daha az slayt veya öğe kopyalayın.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total} karakterin yalnızca ilk {n} karakteri yapıştırıldı. Kalanını başka bir metin kutusuna yapıştırın.",
+  "Part of this copy can’t be restored": "Bu kopyanın bir kısmı geri yüklenemiyor",
+  "These parts are not valid and would be left out:": "Bu parçalar geçerli değil ve dışarıda bırakılır:",
+  "The complete copy stays in Version history.": "Tam kopya Sürüm geçmişinde kalır.",
+  "The complete copy will be downloaded as a file first.": "Tam kopya önce dosya olarak indirilir.",
+  "Restore the rest": "Kalanını geri yükle",
   "View": "Görünüm",
   "Current slide": "Geçerli slayt",
   "Slide thumbnails": "Slayt küçük resimleri",

@@ -84,7 +84,10 @@ anim, charts, i18n, sync), shared by every app.
   doc; a mismatch shows a Restore/Discard banner. Encrypted decks are NEVER
   snapshotted to IndexedDB (plaintext-to-disk) — their file write-back stays
   encrypted. readonly players skip autosave. Version history UI from File ▸
-  Version history…; restore = `store.replaceDoc` (undoable). Keyed by docId, so recovery
+  Version history…; restore = `store.replaceDoc` (undoable), through `restoregate.ts`:
+  every shape/URL/colour check, but NO size ceiling (`withOwnSizes` — the author's own
+  work must come back whole), and whatever is still refused is named and asked about
+  first (`lost`, `confirmPartialRestore`). Keyed by docId, so recovery
   needs a stable docId (saved files) — the fresh-each-load anonymous demo won't
   cross-reload-recover, by design.
 - `src/render.ts` — single model→DOM renderer shared by editor canvas, thumbnails, and

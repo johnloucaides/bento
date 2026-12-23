@@ -142,6 +142,11 @@ export const LIMITS = {
   clipText: 64 * 1024 * 1024,
   elements: 5_000,
   slides: 500,
+  /** a copy from another deck (clipboard.ts). Whole decks are merged this way
+   *  and a traced map is many shapes, so both counts sit above real decks; the
+   *  payload as a whole is bounded by clipText. */
+  clipElements: 20_000,
+  clipSlides: 2_000,
   rows: 2_000,
   cols: 200,
   comments: 500,
@@ -153,6 +158,36 @@ export const LIMITS = {
   optionNodes: 20_000,
   optionDepth: 12,
 }
+
+/**
+ * OWN COPIES. The ceilings above are for a fragment somebody else wrote. The
+ * author's own recovery copy and versions (restoregate.ts) are held to every
+ * check in this file EXCEPT the ceilings: opening and saving a file never
+ * applied one, so applying one on restore deleted a long note, a big table or
+ * a large video that the file itself still holds.
+ *
+ * What this admits is bounded by the stored string, which was already read and
+ * parsed whole before any check ran, and every check walks its value once (the
+ * patterns are single passes over one character class). Nesting is the one
+ * ceiling that stays, raised: it guards the call stack, not the size.
+ */
+let ownSizes = false
+const OWN_DEPTH = 64
+export function withOwnSizes<T>(fn: () => T): T {
+  const prev = ownSizes
+  ownSizes = true
+  try { return fn() } finally { ownSizes = prev }
+}
+/** Is `n` past a ceiling? Never, for the author's own copy (withOwnSizes). */
+export const over = (n: number, max: number): boolean => !ownSizes && n > max
+/** The element count one slide may hold: a clip's own ceiling inside withClipCounts. */
+let slideElements: number = LIMITS.elements
+export function withClipCounts<T>(fn: () => T): T {
+  const prev = slideElements
+  slideElements = LIMITS.clipElements
+  try { return fn() } finally { slideElements = prev }
+}
+const depth = (max: number): number => (ownSizes ? OWN_DEPTH : max)
 
 /**
  * Characters that end a CSS value or an HTML attribute early. A colour, a
@@ -178,10 +213,10 @@ const bool: Check = tag((v) => (typeof v === 'boolean' ? v : DROP), { type: 'boo
 const oneOf = (...allowed: string[]): Check => tag((v) =>
   typeof v === 'string' && allowed.includes(v) ? v : DROP, { type: 'string', enum: allowed })
 /** Free text that reaches the DOM as text, never as markup. */
-const str = (max: number): Check => tag((v) => (typeof v === 'string' && v.length <= max ? v : DROP), { type: 'string', maxLength: max })
+const str = (max: number): Check => tag((v) => (typeof v === 'string' && !over(v.length, max) ? v : DROP), { type: 'string', maxLength: max })
 /** A value that ends up inside a CSS declaration or an HTML attribute. */
 const cssValue = (max = LIMITS.scalar): Check => tag((v) =>
-  typeof v === 'string' && v.length <= max && !CSS_BREAKOUT.test(v) ? v : DROP,
+  typeof v === 'string' && !over(v.length, max) && !CSS_BREAKOUT.test(v) ? v : DROP,
   { type: 'string', maxLength: max, pattern: '^[^"\'<>{};]*$' })
 /**
  * A COLOUR, judged by exactly the rule render.ts:cssColor applies when it
@@ -199,7 +234,7 @@ const COLOR_TRICKS = /url\s*\(|expression|@|\\/i
 const color = (max = LIMITS.color): Check => tag((v) => {
   if (typeof v !== 'string') return DROP
   const s = v.trim()
-  return s && s.length <= max && COLOR_CHARS.test(s) && !COLOR_TRICKS.test(s) ? v : DROP
+  return s && !over(s.length, max) && COLOR_CHARS.test(s) && !COLOR_TRICKS.test(s) ? v : DROP
 }, { type: 'string', maxLength: max, description: 'CSS colour; no url()' })
 /**
  * An svg PAINT (`fill` / `stroke`): a colour, or a reference to a gradient or
@@ -213,7 +248,7 @@ const color = (max = LIMITS.color): Check => tag((v) => {
  */
 const LOCAL_PAINT_REF = /^url\(\s*(?:"#[\w.:-]+"|'#[\w.:-]+'|#[\w.:-]+)\s*\)$/
 const paint: Check = tag((v) =>
-  typeof v === 'string' && v.length <= LIMITS.color && LOCAL_PAINT_REF.test(v.trim()) ? v : color()(v),
+  typeof v === 'string' && !over(v.length, LIMITS.color) && LOCAL_PAINT_REF.test(v.trim()) ? v : color()(v),
   { type: 'string', maxLength: LIMITS.color, description: 'CSS colour or url(#local-id)' })
 /**
  * A font stack, which legitimately quotes multi-word families ('Segoe UI').
@@ -222,10 +257,10 @@ const paint: Check = tag((v) =>
  * semicolon still ends a declaration, so those are not.
  */
 const fontStack: Check = tag((v) =>
-  typeof v === 'string' && v.length <= LIMITS.fontStack && !/[<>{};]/.test(v) ? v : DROP,
+  typeof v === 'string' && !over(v.length, LIMITS.fontStack) && !/[<>{};]/.test(v) ? v : DROP,
   { type: 'string', maxLength: LIMITS.fontStack })
 const pathData: Check = tag((v) =>
-  typeof v === 'string' && v.length <= LIMITS.html && PATH_DATA.test(v) ? v : DROP,
+  typeof v === 'string' && !over(v.length, LIMITS.html) && PATH_DATA.test(v) ? v : DROP,
   { type: 'string', maxLength: LIMITS.html, description: 'SVG path data' })
 /**
  * src / poster: a data: URI, an asset: key, a URL, or a relative path.
@@ -241,7 +276,7 @@ const pathData: Check = tag((v) =>
  * because the safety lives at the call site, not in this value.
  */
 const mediaRef: Check = tag((v) => {
-  if (typeof v !== 'string' || v.length > LIMITS.asset) return DROP
+  if (typeof v !== 'string' || over(v.length, LIMITS.asset)) return DROP
   if (HAS_SCHEME.test(v)) return SAFE_SCHEME.test(v) ? v : DROP
   return CSS_BREAKOUT.test(v) ? DROP : v // a bare path still lands in an attribute
 }, { type: 'string', maxLength: LIMITS.asset, description: 'data: URI, asset:<key> or URL' })
@@ -292,7 +327,7 @@ export function objectSchema(
  * data with its labels — and silently closing a hole would misalign the rest.
  */
 const list = (max: number, item: Check): Check => tag((v) => {
-  if (!Array.isArray(v) || v.length > max) { note(null, Array.isArray(v) ? `more than ${max} entries` : 'not a list'); return DROP }
+  if (!Array.isArray(v) || over(v.length, max)) { note(null, Array.isArray(v) ? `more than ${max} entries` : 'not a list'); return DROP }
   const out: unknown[] = []
   for (let i = 0; i < v.length; i++) {
     const val = within(String(i), () => item(v[i]))
@@ -375,24 +410,24 @@ const tableRows = list(LIMITS.rows, shape(MODEL_KEYS.tableRow, {
  */
 const chartOption: Check = tag((v) => {
   if (!isPlainObject(v)) return DROP
-  let nodes = LIMITS.optionNodes
-  const pure = (node: unknown, depth: number): boolean => {
-    if (--nodes < 0 || depth < 0) return false
+  let nodes = ownSizes ? Infinity : LIMITS.optionNodes
+  const pure = (node: unknown, left: number): boolean => {
+    if (--nodes < 0 || left < 0) return false
     if (node === null) return true
     switch (typeof node) {
       case 'boolean': return true
       case 'number': return Number.isFinite(node)
-      case 'string': return node.length <= LIMITS.html
+      case 'string': return !over(node.length, LIMITS.html)
       case 'object': break
       default: return false // functions and symbols never survive JSON anyway
     }
-    if (Array.isArray(node)) return node.every((entry) => pure(entry, depth - 1))
+    if (Array.isArray(node)) return node.every((entry) => pure(entry, left - 1))
     if (!isPlainObject(node)) return false
     return Object.keys(node).every(
-      (key) => key !== PROTO && key.length <= LIMITS.scalar && pure(node[key], depth - 1),
+      (key) => key !== PROTO && !over(key.length, LIMITS.scalar) && pure(node[key], left - 1),
     )
   }
-  return pure(v, LIMITS.optionDepth) ? v : DROP
+  return pure(v, depth(LIMITS.optionDepth)) ? v : DROP
 }, { type: 'object', description: 'ECharts-shaped option, plain JSON' })
 
 /**
@@ -409,7 +444,7 @@ const chartOption: Check = tag((v) => {
 // quotes, and the one consumer assigns it as a DOM property (`iframe.src`),
 // where it is a value and never re-parsed as markup (the mediaRef argument).
 const webUrl: Check = tag((v) =>
-  typeof v === 'string' && v.length <= LIMITS.prose && isWebUrl(v) ? v : DROP,
+  typeof v === 'string' && !over(v.length, LIMITS.prose) && isWebUrl(v) ? v : DROP,
   { type: 'string', maxLength: LIMITS.prose, pattern: '^https?://' })
 // An embedded document is another deck's JSON, and a deck's envelope carries
 // its collaboration secrets: `collab` (room, read key, private halves, and the
@@ -474,18 +509,18 @@ const themeRefsFor = (tokenKeys: ReadonlySet<string>): Check => tag((v) => {
   const out: Record<string, string> = {}
   let n = 0
   for (const key of Object.keys(v)) {
-    if (++n > LIMITS.themeRefs) break
+    if (over(++n, LIMITS.themeRefs)) { note(null, `more than ${LIMITS.themeRefs} references`); break }
     const token = v[key]
-    if (typeof token !== 'string' || token.length > LIMITS.scalar) continue
-    if (key.length > LIMITS.scalar) continue
+    if (typeof token !== 'string' || over(token.length, LIMITS.scalar)) { note(key, 'invalid reference'); continue }
+    if (over(key.length, LIMITS.scalar)) { note(key, 'invalid reference'); continue }
     // path segments: identifiers and array indices only
     const segs = key.split('.')
-    if (!segs.length || !segs.every((sg) => /^[A-Za-z_$][A-Za-z0-9_$]*$|^\d+$/.test(sg))) continue
-    if (segs.some((sg) => sg === PROTO || sg === 'constructor' || sg === 'prototype')) continue
+    if (!segs.length || !segs.every((sg) => /^[A-Za-z_$][A-Za-z0-9_$]*$|^\d+$/.test(sg))) { note(key, 'invalid reference'); continue }
+    if (segs.some((sg) => sg === PROTO || sg === 'constructor' || sg === 'prototype')) { note(key, 'invalid reference'); continue }
     // a palette slot is written into its path as a colour, a token as its
     // value: either way only a paint/size/spacing key may receive it — a ref
     // on `html` or `link` would overwrite content with a colour
-    if (!tokenKeys.has(segs[0]) || !(tokenName(token) || parseThemeRef(token))) continue
+    if (!tokenKeys.has(segs[0]) || !(tokenName(token) || parseThemeRef(token))) { note(key, 'invalid reference'); continue }
     out[key] = token
   }
   return Object.keys(out).length ? out : DROP
@@ -557,9 +592,9 @@ export const ELEMENT_CHECKS: Record<string, Check> = {
   bool: shape(['op', 'shapes'], {
     op: oneOf('union', 'subtract', 'intersect', 'exclude'),
     shapes: tag((v) => {
-      if (!Array.isArray(v) || v.length < 2 || v.length > LIMITS.elements) return DROP
+      if (!Array.isArray(v) || v.length < 2 || over(v.length, LIMITS.elements)) return DROP
       // a boolean of a boolean is real; one nested past BOOL_DEPTH is a stack-overflow attempt
-      if (boolDepth >= BOOL_DEPTH) return DROP
+      if (boolDepth >= depth(BOOL_DEPTH)) return DROP
       boolDepth++
       try {
         const out = v.map((el, i) => within(String(i), () => sanitizeElement(el)))
@@ -697,7 +732,7 @@ export const SLIDE_CHECKS: Record<string, Check> = {
   })),
   // elements are dropped INDIVIDUALLY: one hostile element must not cost the
   // author the rest of a legitimately copied slide
-  elements: tag((v) => (Array.isArray(v) && v.length <= LIMITS.elements
+  elements: tag((v) => (Array.isArray(v) && !over(v.length, slideElements)
     ? v.map((el, i) => within(String(i), () => sanitizeElement(el))).filter((el): el is SlideElement => el !== null)
     : DROP), { type: 'array', maxItems: LIMITS.elements, items: { $ref: '#/$defs/element' } }),
 }
@@ -733,13 +768,16 @@ export function sanitizeAssets(value: unknown): Record<string, string> {
   const out: Record<string, string> = {}
   if (!isPlainObject(value)) return out
   let n = 0
-  for (const key of Object.keys(value)) {
-    if (key === PROTO || !key || key.length > LIMITS.scalar || CSS_BREAKOUT.test(key)) continue
-    const v = value[key]
-    if (typeof v !== 'string' || v.length > LIMITS.asset) continue
-    if (++n > LIMITS.assets) break
-    out[key] = v
-  }
+  within('assets', () => {
+    for (const key of Object.keys(value)) {
+      if (key === PROTO || !key || over(key.length, LIMITS.scalar) || CSS_BREAKOUT.test(key)) { note(key, 'invalid asset name — dropped'); continue }
+      const v = value[key]
+      if (typeof v !== 'string') { note(key, 'not text — asset dropped'); continue }
+      if (over(v.length, LIMITS.asset)) { note(key, `more than ${LIMITS.asset} characters — asset dropped`); continue }
+      if (over(++n, LIMITS.assets)) { note(null, `more than ${LIMITS.assets} assets — the rest dropped`); break }
+      out[key] = v
+    }
+  })
   return out
 }
 
@@ -751,13 +789,16 @@ export function sanitizeAssets(value: unknown): Record<string, string> {
 export function sanitizeFonts(value: unknown): Array<{ family: string; asset: string }> {
   if (!Array.isArray(value)) return []
   const out: Array<{ family: string; asset: string }> = []
-  for (const entry of value.slice(0, LIMITS.assets)) {
-    const font = shape(['family', 'asset', 'weight', 'style'], {
-      family: fontStack, asset: cssValue(), weight: cssValue(64), style: cssValue(64),
-    })(entry) as Record<string, unknown> | undefined
-    if (typeof font?.family === 'string' && typeof font.asset === 'string' && font.asset) {
-      out.push(font as unknown as { family: string; asset: string })
+  within('fonts', () => {
+    for (const [i, entry] of value.entries()) {
+      if (over(i + 1, LIMITS.assets)) { note(null, `more than ${LIMITS.assets} fonts — the rest dropped`); break }
+      const font = within(String(i), () => shape(['family', 'asset', 'weight', 'style'], {
+        family: fontStack, asset: cssValue(), weight: cssValue(64), style: cssValue(64),
+      })(entry)) as Record<string, unknown> | undefined
+      if (typeof font?.family === 'string' && typeof font.asset === 'string' && font.asset) {
+        out.push(font as unknown as { family: string; asset: string })
+      } else note(String(i), 'no family or no asset — font dropped')
     }
-  }
+  })
   return out
 }

@@ -7,6 +7,15 @@
 import type { Catalog } from '../i18n'
 
 export const pt: Catalog = {
+  "Some of that copy could not be pasted": "Parte do que foi copiado não pôde ser colada",
+  "That copy could not be pasted": "Não foi possível colar o que foi copiado",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "É muito para copiar de uma vez. Copie menos slides ou itens por vez.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Só os primeiros {n} de {total} caracteres foram colados. Cole o restante em outra caixa de texto.",
+  "Part of this copy can’t be restored": "Parte desta cópia não pode ser restaurada",
+  "These parts are not valid and would be left out:": "Estas partes não são válidas e ficariam de fora:",
+  "The complete copy stays in Version history.": "A cópia completa continua no Histórico de versões.",
+  "The complete copy will be downloaded as a file first.": "A cópia completa será baixada antes como arquivo.",
+  "Restore the rest": "Restaurar o restante",
   "View": "Exibir",
   "Current slide": "Slide atual",
   "Slide thumbnails": "Miniaturas dos slides",

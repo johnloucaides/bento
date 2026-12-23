@@ -23,7 +23,12 @@
 //   4. something that is not a document, or has no slide left, is never
 //      offered;
 //   5. every restore path in the editor goes through the gate — no raw
-//      replaceDoc of stored JSON remains.
+//      replaceDoc of stored JSON remains;
+//   6. no SIZE costs content: whatever a file can hold comes back whole, while
+//      every shape, colour, URL and nesting check stays as strict, and the
+//      checks stay linear on a value of megabytes;
+//   7. what is still left out is named (`lost`), by slide and element, and the
+//      editor asks before it replaces the open document.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -32,6 +37,7 @@ import * as autosave from '../slides/src/autosave.ts'
 const { docContentKey } = autosave
 // The CI red-on-base check overlays this rig on the previous implementation.
 const sameRecoveryContent: (a: BentoDoc, b: BentoDoc) => boolean = Reflect.get(autosave, 'sameRecoveryContent') ?? ((a, b) => docContentKey(a) === docContentKey(b))
+import { LIMITS } from '../slides/src/untrusted.ts'
 import { starterDoc } from '../slides/src/starterdeck.ts'
 import { defaultChart, defaultCode, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText, newDoc, type BentoDoc } from '../slides/src/model.ts'
 
@@ -178,6 +184,79 @@ console.log('\nmedia-aware recovery comparison\n')
   console.log('Recovery comparison JSON characters: ' + serializedChars + '; avoided media characters: 270000000')
 }
 
+console.log('\nno size costs the author content\n')
+{
+  const big = (n: number) => 'The quick brown fox. '.repeat(Math.ceil(n / 21)).slice(0, n)
+  // one over-size item per deck, so one failure never hides another
+  const cases: Array<[string, (d: BentoDoc) => void]> = [
+    ['a slide of 5,001 shapes', (d) => { d.slides[0].elements = Array.from({ length: LIMITS.elements + 1 }, (_, i) => defaultShape('rect', { id: 'r' + i })) }],
+    ['a text box over 64 KiB', (d) => { d.slides[0].elements = [defaultText({ html: big(LIMITS.html + 1) })] }],
+    ['a code block over 64 KiB', (d) => { d.slides[0].elements = [defaultCode({ content: big(LIMITS.html + 1) })] }],
+    ['speaker notes over 64 KiB', (d) => { d.slides[0].notes = big(LIMITS.html + 1) }],
+    ['a table of 2,001 rows', (d) => { const t = defaultTable(); t.rows = Array.from({ length: LIMITS.rows + 1 }, () => ({ cells: t.columns.map(() => ({ html: 'x' })) })); d.slides[0].elements = [t] }],
+    ['a line chart of 10,001 points', (d) => { d.slides[0].elements = [defaultChart({ xAxis: { type: 'category', data: Array.from({ length: 10_001 }, (_, i) => 'p' + i) }, yAxis: { type: 'value' }, series: [{ type: 'line', data: Array.from({ length: 10_001 }, (_, i) => i) }] })] }],
+    ['501 comments, one over 4,000 characters', (d) => { d.slides[0].comments = Array.from({ length: LIMITS.comments + 1 }, (_, i) => ({ id: 'c' + i, author: 'A', text: i ? 'x' : big(LIMITS.prose + 1), at: '2026-01-01' })) as BentoDoc['slides'][number]['comments'] }],
+    ['a video over 32 MiB as base64', (d) => { d.assets = { clip: 'data:video/mp4;base64,' + 'A'.repeat(LIMITS.asset) }; d.slides[0].elements = [defaultMedia('video', 'asset:clip')] }],
+    ['2,001 assets', (d) => { d.assets = Object.fromEntries(Array.from({ length: LIMITS.assets + 1 }, (_, i) => ['a' + i, 'data:,x'])) }],
+    ['a title over 1,000 characters', (d) => { d.title = big(1001) }],
+    ['501 design tokens', (d) => { d.theme.tokens = { set: Object.fromEntries(Array.from({ length: 501 }, (_, i) => ['c' + i, { type: 'color', values: { default: '#123456' } }])) } as BentoDoc['theme']['tokens'] }],
+    ['501 slides', (d) => { d.slides = Array.from({ length: LIMITS.slides + 1 }, (_, i) => ({ ...clone(d.slides[0]), id: 's' + i })) }],
+  ]
+  for (const [what, make] of cases) {
+    const d = newDoc()
+    make(d)
+    const g = gateRestored(JSON.stringify(d), d)
+    ok(!!g && sameRecoveryContent(g.doc, d) && g.dropped.length === 0, `${what} comes back whole`)
+  }
+}
+{
+  // The strictness that is not about size is untouched, at any size.
+  const d = newDoc()
+  const pad = 'x'.repeat(LIMITS.html)
+  let deep: unknown = 1
+  for (let i = 0; i < 200; i++) deep = { a: deep }
+  d.slides[0].elements = [
+    defaultText({ id: 'keep' }), defaultShape('rect', { id: 'url', fill: 'url(https://evil.example/' + pad + ')' }),
+    defaultShape('rect', { id: 'css', fill: 'red;}' + pad }), defaultImage('javascript:' + pad), defaultChart(deep as never),
+    defaultShape('rect', { id: 'stroke', stroke: '" onmouseover="' + pad }),
+  ]
+  d.assets = { ['a">' + pad]: 'data:,x' }
+  const g = gateRestored(JSON.stringify(d), d)
+  const els = g?.doc.slides[0].elements ?? []
+  ok(els.map((e) => e.id).join() === 'keep,stroke' && !('stroke' in els[1]) && !Object.keys(g!.doc.assets ?? {}).length,
+    `a remote paint, a css break-out, a javascript: source and a bottomless option are still refused (kept: ${els.map((e) => e.id).join() || 'nothing'})`)
+}
+{
+  // A ceiling that is gone must not leave a pattern that goes quadratic.
+  const N = 4_000_000
+  const d = newDoc()
+  d.slides[0].elements = [
+    defaultShape('rect', { id: 'a', fill: 'url' + ' '.repeat(N) + 'x' }), defaultShape('rect', { id: 'b', fill: 'url('.repeat(N / 4) }),
+    defaultShape('rect', { id: 'c', fill: 'url(#' + 'a'.repeat(N) }), defaultText({ id: 'd', html: '<'.repeat(N), fontFamily: ' '.repeat(N) + ';' }),
+    { ...defaultShape('path'), d: 'M0 0' + ' '.repeat(N) + '!' }, defaultImage('a'.repeat(N) + '"'),
+  ]
+  const t0 = performance.now()
+  gateRestored(JSON.stringify(d), d)
+  const ms = performance.now() - t0
+  ok(ms < 10_000, `28 MB of values written to stall a pattern pass the gate in ${Math.round(ms)} ms`)
+}
+
+console.log('\nwhat is left out is named\n')
+{
+  type Lost = { slide?: number; type?: string; field?: string }
+  const lostOf = (d: unknown) => ((gateRestored(JSON.stringify(d), live) as unknown as { lost?: Lost[] } | null)?.lost ?? [{ field: 'no report' }])
+    .map((l) => [l.slide, l.type, l.field].filter((x) => x !== undefined).join(' '))
+  ok(lostOf(live).join() === '', 'nothing, for an honest snapshot')
+  const d = clone(live) as unknown as Record<string, any>
+  d.slides[1].elements = [{ ...defaultShape('rect'), fill: 'expression(1)' }, { ...defaultText(), color: 'url(x)', align: 'sideways' }, { type: 'text', id: 'nohtml' }]
+  d.slides[2].notes = 7
+  d.slides[2].transition = 'spin'
+  d.assets = { ...d.assets, broken: 7 }
+  d.slides[0].background = ''
+  const lost = lostOf(d)
+  ok(lost.join(' | ') === '2 shape | 2 text color | 2 text align | 3 transition | assets/broken | 2 elements', `by slide, element and field; an empty value is not a loss (${lost.join(' | ')})`)
+}
+
 console.log('\nnot a document → never offered\n')
 ok(gateRestored('not json', live) === null, 'unparseable text')
 ok(gateRestored('[]', live) === null, 'a JSON array')
@@ -198,6 +277,9 @@ console.log('\nevery restore path uses the gate\n')
   ok(/gateRestored\(snap\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(banner), 'Restore gates against the CURRENT document, then applies the gated one')
   ok(/gateRestored\((?:v|snapshot)\.json, this\.store\.doc\)[\s\S]*replaceDoc\(gated\.doc\)/.test(history), 'Version history restore gates the same way')
   ok(/listVersionSummaries\(doc\.docId\)/.test(history) && /await readVersion\(doc\.docId, v\.id\)/.test(history), 'Version history loads only the selected version body')
+  for (const [name, body] of [['Restore', banner], ['Version history', history]] as const) {
+    ok(/gated\.lost\.length[\s\S]*confirmPartialRestore\(gated\.lost[\s\S]*replaceDoc\(gated\.doc\)/.test(body), `${name} names a loss and asks before it replaces the document`)
+  }
   ok(!/replaceDoc\((recovered|JSON\.parse\(v\.json\)|JSON\.parse\(snap\.json\))\)/.test(src), 'no raw replaceDoc of stored JSON remains')
 }
 

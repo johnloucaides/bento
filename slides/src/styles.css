@@ -2853,6 +2853,7 @@ dialog.ed-pwdialog label {
 }
 dialog.ed-pwdialog input { display: block; width: 100%; margin-top: 4px; }
 dialog.ed-pwdialog .ed-pwerr { color: #C33; }
+dialog.ed-restore-loss ul { margin: 0 0 10px; padding-inline-start: 18px; line-height: 1.5; overflow-wrap: anywhere; }
 .ed-dialog-actions {
   display: flex;
   justify-content: flex-end;

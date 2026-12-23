@@ -29,6 +29,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'العربية'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "تعذّر لصق جزء من المحتوى المنسوخ",
+  "That copy could not be pasted": "تعذّر لصق المحتوى المنسوخ",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "هذا أكثر مما يمكن نسخه دفعة واحدة. انسخ عددًا أقل من الشرائح أو العناصر في كل مرة.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "لُصق أول {n} من أصل {total} حرفًا فقط. الصق الباقي في مربع نص آخر.",
+  "Part of this copy can’t be restored": "تعذّرت استعادة جزء من هذه النسخة",
+  "These parts are not valid and would be left out:": "هذه الأجزاء غير صالحة وسيتم استبعادها:",
+  "The complete copy stays in Version history.": "تبقى النسخة الكاملة في سجلّ الإصدارات.",
+  "The complete copy will be downloaded as a file first.": "ستُنزَّل النسخة الكاملة كملف أولًا.",
+  "Restore the rest": "استعادة الباقي",
   "View": "عرض",
   "Current slide": "الشريحة الحالية",
   "Slide thumbnails": "الصور المصغرة للشرائح",

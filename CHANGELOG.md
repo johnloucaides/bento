@@ -11,6 +11,19 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **Restoring your work brings all of it back.** Restore, after a crash or from
+  Version history, silently left out large content: a video over about 24 MB, a
+  text box or notes over 64 KB, a table over 2,000 rows, a chart of thousands
+  of points, a slide of more than 5,000 elements. They now come back whole. If
+  a part of a copy is damaged and can't be restored, Bento names it and asks
+  first, and the complete copy stays in Version history.
+- **Pasting long text keeps it.** Text pasted onto a slide was cut at 4,000
+  characters without a word, and long fenced code lost its box. A text box now
+  takes about 65,000, and past that the message says how much was pasted.
+- **Copying more than 500 slides works.** Pasting them put a box of raw data on
+  the slide. Up to 2,000 slides (or 20,000 elements) now paste as copied; past
+  that, the copy says it is too much.
+
 ## [1.3.2] — 2026-12-10
 
 - **Security: update this file. This release fixes issues in live editing

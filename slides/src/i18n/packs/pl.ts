@@ -20,6 +20,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'Polski'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Nie udało się wkleić części skopiowanej zawartości",
+  "That copy could not be pasted": "Nie udało się wkleić skopiowanej zawartości",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "To za dużo, by skopiować naraz. Kopiuj mniej slajdów lub elementów jednocześnie.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Wklejono tylko pierwsze {n} z {total} znaków. Wklej resztę do innego pola tekstowego.",
+  "Part of this copy can’t be restored": "Części tej kopii nie można przywrócić",
+  "These parts are not valid and would be left out:": "Te części są nieprawidłowe i zostałyby pominięte:",
+  "The complete copy stays in Version history.": "Pełna kopia pozostaje w Historii wersji.",
+  "The complete copy will be downloaded as a file first.": "Pełna kopia zostanie najpierw pobrana jako plik.",
+  "Restore the rest": "Przywróć resztę",
   "View": "Widok",
   "Current slide": "Bieżący slajd",
   "Slide thumbnails": "Miniatury slajdów",

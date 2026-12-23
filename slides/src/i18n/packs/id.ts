@@ -19,6 +19,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'Bahasa Indonesia'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Sebagian salinan itu tidak dapat ditempelkan",
+  "That copy could not be pasted": "Salinan itu tidak dapat ditempelkan",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Terlalu banyak untuk disalin sekaligus. Salin lebih sedikit slide atau item setiap kali.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Hanya {n} dari {total} karakter pertama yang ditempelkan. Tempelkan sisanya di kotak teks lain.",
+  "Part of this copy can’t be restored": "Sebagian salinan ini tidak dapat dipulihkan",
+  "These parts are not valid and would be left out:": "Bagian ini tidak valid dan akan dihilangkan:",
+  "The complete copy stays in Version history.": "Salinan lengkap tetap ada di Riwayat versi.",
+  "The complete copy will be downloaded as a file first.": "Salinan lengkap akan diunduh sebagai file terlebih dahulu.",
+  "Restore the rest": "Pulihkan sisanya",
   "View": "Tampilan",
   "Current slide": "Slide saat ini",
   "Slide thumbnails": "Thumbnail slide",

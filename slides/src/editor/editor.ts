@@ -20,7 +20,7 @@ import { CHART_PRESETS } from '../charts'
 import { cssColor, renderSlide, renderThumbnail, thumbnailFrame } from '../render'
 import { ThumbnailChanges } from './thumbchanges'
 import { printPages } from '../printpages'
-import { openExportImagesDialog } from './exportimages'
+import { downloadBlob, openExportImagesDialog } from './exportimages'
 import { adoptComponents, components, detach, mainsLost, makeComponent, promoteCopy, resetOverrides } from '../components'
 import { goToMain, selectedComponent } from './inspector/component'
 import { activeMode, bindToken, modesOf } from '../tokens'
@@ -64,7 +64,8 @@ import { projectDoc, projectOp, type AudienceTicket } from '../audience'
 import { stripCollabSecrets } from '../envelope'
 import { compactJson } from '../compact'
 import { parseDocInputReport } from '../compactload'
-import { gateRestored, guardOpenedDoc } from '../restoregate'
+import { gateRestored, guardOpenedDoc, type Lost } from '../restoregate'
+import { LIMITS } from '../untrusted'
 import { lsGet, lsJson, lsSet } from '../../../kernel/src/storage.ts'
 import { hostRelay } from '../../../kernel/src/net.ts'
 import { shrinkImageFile, shrinkEnabled, setShrinkEnabled, shrinkNote, fmtBytes, type ShrinkResult } from './shrink'
@@ -3637,13 +3638,7 @@ export class Editor {
     const sealedAfter = password === undefined ? isBodySealed() : password !== null
     let kept = false
     if (!isBodySealed() && !sealedAfter) {
-      // addVersion reports nothing (no IndexedDB here is silent), so the toast's
-      // claim is checked against the timeline, never assumed
-      const mine = this.store.doc, at = Date.now()
-      try {
-        await addVersion(mine)
-        kept = ((await listVersionSummaries(mine.docId))[0]?.at ?? 0) >= at
-      } catch (err) { console.error(err) }
+      kept = await this.keepVersion(this.store.doc)
     }
 
     if (password !== undefined) {
@@ -3723,6 +3718,50 @@ export class Editor {
     })
   }
 
+  /**
+   * The gate would leave something out of a stored copy: name it, and ask,
+   * while the open document is still untouched. `where` says what becomes of
+   * the complete copy. Resolves true to restore the rest.
+   */
+  private confirmPartialRestore(lost: Lost[], where: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const TYPE: Record<string, string> = { text: t('Text'), shape: t('Shape'), image: t('Image'), svg: 'SVG', chart: t('Chart'), table: t('Table'), media: t('Media'), embed: t('Embed'), code: t('Code') }
+      const FIELD: Record<string, string> = { notes: t('Notes'), comments: t('Comments') }
+      const dlg = document.createElement('dialog')
+      dlg.className = 'ed-dialog ed-pwdialog ed-restore-loss'
+      const h = document.createElement('h2')
+      h.textContent = t('Part of this copy can’t be restored')
+      const p = document.createElement('p')
+      p.textContent = t('These parts are not valid and would be left out:')
+      const ul = document.createElement('ul')
+      const row = (text: string) => { const li = document.createElement('li'); li.textContent = text; ul.appendChild(li) }
+      const SHOWN = 8
+      for (const l of lost.slice(0, SHOWN)) {
+        const what = [l.type && (TYPE[l.type] ?? l.type), l.field && (FIELD[l.field] ?? l.field.slice(0, 80))].filter(Boolean).join(', ')
+        row(l.slide ? [t('Slide {n}', { n: l.slide }), what].filter(Boolean).join(': ') : what)
+      }
+      if (lost.length > SHOWN) row(`+ ${lost.length - SHOWN}`)
+      const fine = document.createElement('p')
+      fine.textContent = where
+      const actions = div('ed-dialog-actions')
+      const cancel = document.createElement('button')
+      cancel.className = 'cancel'
+      cancel.textContent = t('Cancel')
+      const ok = document.createElement('button')
+      ok.className = 'ok ed-primary'
+      ok.textContent = t('Restore the rest')
+      actions.append(cancel, ok)
+      dlg.append(h, p, ul, fine, actions)
+      document.body.appendChild(dlg)
+      const done = (v: boolean) => { dlg.close(); dlg.remove(); resolve(v) }
+      cancel.addEventListener('click', () => done(false))
+      ok.addEventListener('click', () => done(true))
+      dlg.addEventListener('cancel', () => done(false))
+      dlg.showModal()
+      cancel.focus()
+    })
+  }
+
   private showRecoveryBanner(snap: Snapshot) {
     document.querySelector('.ed-recover')?.remove()
     const bar = div('ed-recover')
@@ -3740,13 +3779,29 @@ export class Editor {
     const restore = document.createElement('button')
     restore.className = older ? 'ed-btn' : 'ed-btn ed-btn-primary'
     restore.textContent = older ? t('Restore anyway') : t('Restore')
-    restore.addEventListener('click', () => {
+    let keptWhole: boolean | undefined // the complete copy is in Version history
+    restore.addEventListener('click', async () => {
       // gated again against the document as it is NOW: the live session may
       // have been joined or rotated since the banner appeared, and the identity
       // re-attached must be the current one
-      const gated = gateRestored(snap.json, this.store.doc)
+      let gated = gateRestored(snap.json, this.store.doc)
       if (!gated) { bar.remove(); return }
       if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
+      if (gated.lost.length) {
+        // The restore's own auto-save writes over the stored copy, so the
+        // complete one goes to Version history first (or to a file, where this
+        // browser cannot keep it). A sealed deck keeps no plaintext anywhere.
+        restore.disabled = true
+        keptWhole ??= !isBodySealed() && await this.keepVersion({ ...JSON.parse(snap.json), docId: this.store.doc.docId })
+        const asFile = !keptWhole && !isBodySealed()
+        const go = await this.confirmPartialRestore(gated.lost, keptWhole ? t('The complete copy stays in Version history.')
+          : asFile ? t('The complete copy will be downloaded as a file first.') : '')
+        restore.disabled = false
+        if (!go || !bar.isConnected) return
+        if (asFile) downloadBlob(new Blob([snap.json], { type: 'application/json' }), 'recovered-copy.json')
+        gated = gateRestored(snap.json, this.store.doc) // a live session may have moved on while the dialog was open
+        if (!gated) return
+      }
       this.store.replaceDoc(gated.doc)
       this.canvas.render()
       bar.remove()
@@ -3768,6 +3823,16 @@ export class Editor {
     dismiss.addEventListener('click', () => { void clearRecovery(this.store.doc.docId); bar.remove() })
     bar.append(msg, restore, dismiss)
     document.body.appendChild(bar)
+  }
+
+  /** Add `doc` to Version history and say whether it is really there: addVersion
+   *  reports nothing (no IndexedDB here is silent), so ask the timeline. */
+  private async keepVersion(doc: Store['doc']): Promise<boolean> {
+    const at = Date.now()
+    try {
+      await addVersion(doc)
+      return ((await listVersionSummaries(doc.docId))[0]?.at ?? 0) >= at
+    } catch (err) { console.error(err); return false }
   }
 
   /** Browse and restore the locally-kept auto-save timeline for this deck. */
@@ -3804,9 +3869,14 @@ export class Editor {
             const snapshot = await readVersion(doc.docId, v.id)
             if (!overlay.isConnected || this.store.doc !== doc || isBodySealed()) return
             if (!snapshot) throw new Error('version unavailable')
-            const gated = gateRestored(snapshot.json, this.store.doc) // foreign input, as above
+            let gated = gateRestored(snapshot.json, this.store.doc) // foreign input, as above
             if (!gated) throw new Error('not a document')
             if (gated.dropped.length) console.info('[bento] restore: dropped', gated.dropped)
+            if (gated.lost.length) {
+              if (!await this.confirmPartialRestore(gated.lost, t('The complete copy stays in Version history.'))) return
+              if (!overlay.isConnected || this.store.doc !== doc || isBodySealed()) return
+              gated = gateRestored(snapshot.json, this.store.doc)!
+            }
             this.store.replaceDoc(gated.doc)
             this.canvas.render()
             close()

@@ -4,6 +4,15 @@
 import type { Catalog } from '../i18n'
 
 export const zhHant: Catalog = {
+  "Some of that copy could not be pasted": "部分複製內容無法貼上",
+  "That copy could not be pasted": "複製的內容無法貼上",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "一次複製的內容太多。請減少每次複製的投影片或項目。",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "僅貼上了 {total} 個字元中的前 {n} 個。請將其餘內容貼到另一個文字方塊。",
+  "Part of this copy can’t be restored": "此副本的一部分無法還原",
+  "These parts are not valid and would be left out:": "以下部分無效，將被捨棄：",
+  "The complete copy stays in Version history.": "完整副本會保留在版本歷程中。",
+  "The complete copy will be downloaded as a file first.": "會先將完整副本下載為檔案。",
+  "Restore the rest": "還原其餘部分",
   "View": "檢視",
   "Current slide": "目前投影片",
   "Slide thumbnails": "投影片縮圖",

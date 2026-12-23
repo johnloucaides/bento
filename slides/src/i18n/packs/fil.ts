@@ -38,6 +38,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'Filipino'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Hindi na-paste ang ilang bahagi ng kinopya",
+  "That copy could not be pasted": "Hindi na-paste ang kinopya",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Masyadong marami ito para kopyahin nang sabay-sabay. Mas kaunting slide o item ang kopyahin sa bawat pagkakataon.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Ang unang {n} lang sa {total} character ang na-paste. I-paste ang natitira sa ibang text box.",
+  "Part of this copy can’t be restored": "Hindi maibabalik ang isang bahagi ng kopyang ito",
+  "These parts are not valid and would be left out:": "Hindi wasto ang mga bahaging ito at hindi isasama:",
+  "The complete copy stays in Version history.": "Mananatili ang buong kopya sa Kasaysayan ng bersyon.",
+  "The complete copy will be downloaded as a file first.": "Ida-download muna ang buong kopya bilang file.",
+  "Restore the rest": "Ibalik ang natitira",
   "View": "View",
   "Current slide": "Kasalukuyang slide",
   "Slide thumbnails": "Mga thumbnail ng slide",

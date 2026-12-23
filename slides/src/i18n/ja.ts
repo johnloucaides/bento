@@ -4,6 +4,15 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "Some of that copy could not be pasted": "コピーした内容の一部を貼り付けられませんでした",
+  "That copy could not be pasted": "コピーした内容を貼り付けられませんでした",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "一度にコピーする量が多すぎます。スライドや項目を減らしてコピーしてください。",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total} 文字のうち最初の {n} 文字だけを貼り付けました。残りは別のテキストボックスに貼り付けてください。",
+  "Part of this copy can’t be restored": "このコピーの一部は復元できません",
+  "These parts are not valid and would be left out:": "次の部分は無効なため、除外されます:",
+  "The complete copy stays in Version history.": "完全なコピーはバージョン履歴に残ります。",
+  "The complete copy will be downloaded as a file first.": "完全なコピーを先にファイルとしてダウンロードします。",
+  "Restore the rest": "残りを復元",
   "View": "表示",
   "Current slide": "現在のスライド",
   "Slide thumbnails": "スライドのサムネイル",

@@ -18677,3 +18677,22 @@ and its mutant rig.
 - **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
+
+## 2026-12-23 — bento/slides: a restore has no size ceiling, and says what it leaves out
+
+- **Decision.** The gate a recovery copy or version passes (`slides/src/restoregate.ts` `gateRestored`) keeps
+  every check of kind: known keys, enums, colours, URL schemes, characters that break out of CSS or an
+  attribute, nesting depth. It applies none of the size and count ceilings of `untrusted.ts` `LIMITS`
+  (`withOwnSizes`). `guardOpenedDoc`, which runs on every file opened, drops them too.
+- **Why.** The ceilings are for a clip somebody else wrote. A file of any size opens and saves, so on a restore
+  they only deleted the author's own large content: a 26 MB video, a 66,000-character note, a 2,001-row table.
+- **Denial of service.** Another local file can write to this store, so the input stays untrusted. What it can
+  cost is bounded by the stored string, which is read and parsed whole before the gate runs either way; every
+  check is one pass over its value (`test-slides-restore-gate.ts` holds this with 28 MB of adversarial values);
+  and nesting keeps a ceiling (64), because that guards the stack.
+- **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
+  it and asks before the open document is replaced, and puts the complete copy in Version history first,
+  because the restore's own auto-save overwrites the recovery copy.
+- **Clips keep their ceilings**, except two counts raised to 2,000 slides and 20,000 elements. They are separate
+  names (`clipSlides`, `clipElements`), so the published schema does not change. A refused clip is told as
+  such; its JSON is never pasted as text.

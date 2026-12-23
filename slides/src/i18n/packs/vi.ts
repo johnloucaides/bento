@@ -19,6 +19,15 @@ import type { Catalog } from '../../i18n'
 export const label = 'Tiếng Việt'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Không thể dán một phần nội dung đã sao chép",
+  "That copy could not be pasted": "Không thể dán nội dung đã sao chép",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Quá nhiều để sao chép một lần. Hãy sao chép ít trang chiếu hoặc mục hơn mỗi lần.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Chỉ dán được {n} ký tự đầu trong tổng số {total}. Hãy dán phần còn lại vào hộp văn bản khác.",
+  "Part of this copy can’t be restored": "Không thể khôi phục một phần của bản sao này",
+  "These parts are not valid and would be left out:": "Các phần này không hợp lệ và sẽ bị bỏ qua:",
+  "The complete copy stays in Version history.": "Bản sao đầy đủ vẫn nằm trong Lịch sử phiên bản.",
+  "The complete copy will be downloaded as a file first.": "Bản sao đầy đủ sẽ được tải xuống dưới dạng tệp trước.",
+  "Restore the rest": "Khôi phục phần còn lại",
   "View": "Hiển thị",
   "Current slide": "Trang chiếu hiện tại",
   "Slide thumbnails": "Hình thu nhỏ trang chiếu",
