@@ -42,6 +42,19 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   `<` and `>` in the space, and a `<` in the new words became markup. A page
   renamed this way is renamed on the cards and embeds that point at it.
 
+## [0.1.2] — 2026-12-21
+
+Released as the jlbento workspace only (docs/jlbento-workspace.md): this app
+with slides, dash and draw inside it.
+
+- **A file from an app the workspace does not bundle brings its own app.**
+
+## [0.1.1] — 2026-12-20
+
+The first jlbento release (docs/jlbento-releases.md).
+
+- **Updates come from jlbento.** A file checks jlbento's own site and accepts
+  only a release signed with jlbento's key.
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start
   date to its due date, with today marked and overdue work outlined; `workload`
