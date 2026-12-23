@@ -217,6 +217,74 @@ console.log('\n4. the assets trap: undo checkpoints omit the pool\n')
   s.undo()
   ok(s.doc.assets?.photo === PHOTO, 'undo of the first use too: bytes stay (unchanged from before the kernel took over)')
 }
+{
+  // A whole-document replace DOES change the pool, so its step has to hold the
+  // one it replaced: undoing a restore of a version from before a picture
+  // brought back the picture's reference and not its bytes, and the next save
+  // wrote that into the file.
+  const LATER = 'data:image/png;base64,' + 'TEFU'.repeat(64)
+  const OLD = 'data:image/png;base64,' + 'T0xE'.repeat(64)
+  const older = mk({ assets: { old: OLD, photo: PHOTO } })
+  older.pages[0].blocks[0].html = 'older text'
+  for (const [name, replace] of [
+    ['a version restore', (s: Store) => s.replaceDoc(clone(older), 'back')],
+    ['a crash recovery', (s: Store) => s.replaceDoc(clone(older), 'recover')],
+    ['a document without pictures', (s: Store) => { const d = clone(older); delete d.assets; s.replaceDoc(d, 'back') }],
+  ] as Array<[string, (s: Store) => void]>) {
+    const s = new Store(mk())
+    s.doc.assets!.later = LATER
+    s.commit(() => { s.doc.pages[0].blocks.push({ id: 'bl', type: 'image', src: 'asset:later' } as never) })
+    const before = J(s.doc.assets), pages = J(s.doc.pages)
+    replace(s)
+    const after = J(s.doc.assets)
+    ok(text(s.doc) === 'older text' && after !== before, `${name}: its own pool is in place`)
+    // an edit on top, so the replace is not the newest step when it is undone
+    s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed after' })
+    s.undo()
+    ok(J(s.doc.assets) === after, '…and undoing a later edit does not touch it')
+    s.undo()
+    ok(J(s.doc.pages) === pages && J(s.doc.assets) === before, '…undoing it brings back every picture with its bytes')
+    s.redo()
+    ok(text(s.doc) === 'older text' && J(s.doc.assets) === after, '…redo applies it again, pool and all')
+    s.undo()
+    ok(J(s.doc.assets) === before, '…and it can be undone again')
+    s.undo()
+    s.redo()
+    ok(s.doc.pages[0].blocks.some((b) => b.id === 'bl') && s.doc.assets?.later === LATER, '…with the picture still there for the steps before it')
+  }
+}
+{
+  // The pictures a replaced document held are no part of the 24 MB for text:
+  // counted there, a restore could be undone only until the next keystroke.
+  const s = new Store(mk())
+  s.doc.assets = { big: 'B'.repeat(30 * 1024 * 1024) }
+  s.replaceDoc(mk({ assets: {} }), 'back')
+  s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed after' })
+  s.undo()
+  s.undo()
+  ok((s.doc.assets?.big ?? '').length === 30 * 1024 * 1024, 'a restore over 30 MB of pictures is undone after typing too')
+}
+{
+  // The same for a workspace whose embedded deck alone is over the 24 MB: the
+  // restore says ⌘Z undoes it, so it has to.
+  const deck = 'd'.repeat(30 * 1024 * 1024)
+  const s = new Store(mk())
+  s.commit(() => { s.doc.pages[1].app = { id: 'slides', format: 'bento/slides', block: deck } as never })
+  s.commit(() => { s.doc.pages[0].blocks[0].html = 'newer text' })
+  s.replaceDoc(mk(), 'back')
+  s.undo()
+  ok(text(s.doc) === 'newer text' && s.doc.pages[1].app?.block === deck, 'a restore over a 30 MB embedded deck is undone')
+}
+{
+  // …but they are bounded: replacing 100 MB of pictures again and again does
+  // not hold every one of them for as long as the space is open.
+  const holding = (c: string) => { const d = mk(); d.assets = { big: c.repeat(100 * 1024 * 1024) }; return d }
+  const s = new Store(holding('0'))
+  for (const c of '1234') s.replaceDoc(holding(c), 'back')
+  let n = 0
+  while (s.canUndo) { s.undo(); n++ }
+  ok(n >= 1 && n <= 3, `four replaces of 100 MB of pictures keep ${n} steps, not all of them`)
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n5. crash recovery goes RECOVER\n')

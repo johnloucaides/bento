@@ -120,10 +120,16 @@ export const joinsLine = (tag: string): boolean =>
  * A copy, one node at a time from the top, and not the forms' contents moved:
  * forms nest (`<form><div></form>` over and over), and a move costs the whole
  * of what is moved, so 36 KB of them held the page for a minute.
+ *
+ * WHITE SPACE AT THE START IS PUT BACK. A document's parser drops it, as it is
+ * before the body; in a block it is the first line's indent, and blank lines, of
+ * a piece of code.
  */
 export function inertBody(html: string): HTMLElement {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const body = Object.getOwnPropertyDescriptor(Document.prototype, 'body')!.get!.call(doc) as HTMLElement
+  const lead = /^[ \t\n\f\r]+/.exec(html)
+  if (lead) body.prepend(lead[0].replace(/\r\n?/g, '\n'))
   if (!body.querySelector('form')) return body
   const out = make(doc, 'body')
   // a list that grows, not recursion: badly closed marks nest without limit

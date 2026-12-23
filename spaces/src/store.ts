@@ -32,6 +32,11 @@ const RUN_IDLE_MS = 600
  *  The NEWEST step is kept whatever it weighs: a budget that can empty the
  *  stack is an undo that silently stops working in the documents that need it. */
 const UNDO_BUDGET = 24 * 1024 * 1024
+/** …and by what the pictures of REPLACED documents weigh (`Entry.pool`). They
+ *  are held, not copied, so they get a larger allowance of their own: counted
+ *  above, one restore in a space of pictures would be undoable only until the
+ *  next keystroke. */
+const POOL_BUDGET = 256 * 1024 * 1024
 
 /**
  * Top-level keys a whole-document restore ALWAYS takes from the LIVE document,
@@ -137,7 +142,8 @@ export const rulesFor = (direction: RestoreDirection): RestoreRules =>
  * over: undoing an image insert removes the block's `asset:` reference, never
  * the bytes (the pool is pruned on save, where nothing else can still be
  * pointing at it). Version restore and Replace from JSON carry their own pool,
- * so there `assets` follows like any content.
+ * so there `assets` follows like any content — and the step that undoes one
+ * holds the pool it replaced (`Entry.pool`).
  */
 const UNDO_RULES: RestoreRules = { ...RESTORE_RULES, keepLive: { assets: 'live' } }
 validateRestoreRules(UNDO_RULES)
@@ -176,7 +182,15 @@ const HISTORY_KEYS: readonly string[] = Object.entries(SPACES_FIELDS)
  * cannot cheaply check it. Defaulting the other way would corrupt undo for any
  * caller that forgot.
  */
-type Entry = { json: string; held: Held[]; viewId: string } & ({ kind: 'doc' } | { kind: 'page'; pageId: string })
+type Entry = { json: string; held: Held[]; viewId: string } & ({ kind: 'doc'; pool?: Pool } | { kind: 'page'; pageId: string })
+
+/**
+ * The asset pool as it was, on the one kind of step that changes it: a
+ * whole-document replace. The replacement brings its own pool, so without this
+ * undoing it brought back every picture's reference and none of its bytes.
+ * Held BY REFERENCE: nothing adds to this pool while another document is open.
+ */
+interface Pool { assets: SpacesDoc['assets'] }
 
 /**
  * An embedded app's document (`Page.app.block`) or a kept app's own file
@@ -446,6 +460,15 @@ export class Store {
       for (const h of this.undoStack[i].held) if (!seen.has(h.text)) { seen.add(h.text); bytes += h.text.length }
       if (bytes > UNDO_BUDGET && i < newest) { this.undoStack.splice(0, i + 1); break }
     }
+    if (!this.undoStack.some((e) => e.kind === 'doc' && e.pool)) return
+    const shared = new Set(Object.values(this.doc.assets ?? {}))
+    let pictures = 0
+    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+      const e = this.undoStack[i]
+      if (e.kind !== 'doc' || !e.pool) continue
+      for (const v of Object.values(e.pool.assets ?? {})) if (!shared.has(v)) { shared.add(v); pictures += v.length }
+      if (pictures > POOL_BUDGET && i < this.undoStack.length - 1) { this.undoStack.splice(0, i + 1); break }
+    }
   }
 
   private restore(entry: Entry): void {
@@ -472,6 +495,10 @@ export class Store {
         if (h.app !== undefined) this.doc.apps![h.app].html = h.text
         else this.doc.pages[h.page!].app!.block = h.text
       }
+      if (entry.pool) {
+        if (entry.pool.assets) this.doc.assets = entry.pool.assets
+        else delete this.doc.assets
+      }
     }
     this.pageId = entry.viewId
     this.reindex()
@@ -480,14 +507,20 @@ export class Store {
     this.emit('page')
   }
 
+  /** What takes `e` back: the same scope, or redo would restore a whole document
+   *  over a one-page change, and the pool where `e` is about to change it. */
+  private inverse(e: Entry): Entry {
+    const now = this.entry(e.kind)
+    if (now.kind === 'doc' && e.kind === 'doc' && e.pool) now.pool = { assets: this.doc.assets }
+    return now
+  }
+
   undo(): void {
     if (this.readOnly) return
     this.endRun()
     const entry = this.undoStack.pop()
     if (!entry) return
-    // the inverse entry is taken at the SAME scope, or redo would restore a
-    // whole document over a one-page change
-    this.redoStack.push(this.entry(entry.kind))
+    this.redoStack.push(this.inverse(entry))
     this.restore(entry)
   }
 
@@ -496,7 +529,7 @@ export class Store {
     this.endRun()
     const entry = this.redoStack.pop()
     if (!entry) return
-    this.undoStack.push(this.entry(entry.kind))
+    this.undoStack.push(this.inverse(entry))
     this.restore(entry)
   }
 
@@ -538,8 +571,16 @@ export class Store {
   replaceDoc(next: SpacesDoc, direction: RestoreDirection, at: { live?: number; incoming?: number } = {}): void {
     this.dirty = true
     this.endRun()
-    this.checkpoint()
+    const was = this.doc.assets
+    if (!this.readOnly) {
+      this.checkpoint()
+      const step = this.undoStack[this.undoStack.length - 1]
+      if (step.kind === 'doc') step.pool = { assets: was }
+    }
     this.doc = applyRestore(this.doc, next, direction, rulesFor(direction), at)
+    // The same picture in both pools is one string, not two copies in memory.
+    const now = this.doc.assets
+    if (was && now) for (const k of Object.keys(now)) if (Object.hasOwn(was, k) && now[k] === was[k]) now[k] = was[k]
     this.reindex()
     this.pageId = homePage(next)?.id ?? ''
     this.emit('doc')
