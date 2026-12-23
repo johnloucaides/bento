@@ -23,6 +23,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'ไทย'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "วางสิ่งที่คัดลอกบางส่วนไม่ได้",
+  "That copy could not be pasted": "วางสิ่งที่คัดลอกไม่ได้",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "มากเกินไปที่จะคัดลอกในครั้งเดียว โปรดคัดลอกสไลด์หรือรายการให้น้อยลงในแต่ละครั้ง",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "วางเพียง {n} อักขระแรกจาก {total} อักขระ วางส่วนที่เหลือในกล่องข้อความอื่น",
+  "Part of this copy can’t be restored": "กู้คืนบางส่วนของสำเนานี้ไม่ได้",
+  "These parts are not valid and would be left out:": "ส่วนเหล่านี้ไม่ถูกต้องและจะถูกตัดออก:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "ประวัติเวอร์ชันจะเก็บสำเนาฉบับเต็มไว้ใน 20 เวอร์ชันล่าสุด นานสูงสุด 30 วัน",
+  "Version history keeps the complete copy until you save.": "ประวัติเวอร์ชันจะเก็บสำเนาฉบับเต็มไว้จนกว่าคุณจะบันทึก",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "ไม่สามารถเก็บสำเนาฉบับเต็มไว้ที่นี่ได้ ส่วนที่ถูกตัดออกจะหายไป",
+  "Restore the rest": "กู้คืนส่วนที่เหลือ",
   "View": "มุมมอง",
   "Current slide": "สไลด์ปัจจุบัน",
   "Slide thumbnails": "ภาพขนาดย่อของสไลด์",

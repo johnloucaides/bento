@@ -4,6 +4,16 @@
 import type { Catalog } from '../i18n'
 
 export const zhHans: Catalog = {
+  "Some of that copy could not be pasted": "部分复制内容无法粘贴",
+  "That copy could not be pasted": "复制的内容无法粘贴",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "一次复制的内容太多。请减少每次复制的幻灯片或项目。",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "仅粘贴了 {total} 个字符中的前 {n} 个。请将其余内容粘贴到另一个文本框。",
+  "Part of this copy can’t be restored": "此副本的一部分无法恢复",
+  "These parts are not valid and would be left out:": "以下部分无效，将被舍弃：",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "版本历史会将完整副本保留在最近 20 个版本中，最长 30 天。",
+  "Version history keeps the complete copy until you save.": "版本历史会保留完整副本，直到您保存为止。",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "此处无法保留完整副本。未恢复的部分将会丢失。",
+  "Restore the rest": "恢复其余部分",
   "View": "视图",
   "Current slide": "当前幻灯片",
   "Slide thumbnails": "幻灯片缩略图",

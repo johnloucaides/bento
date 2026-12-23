@@ -22,6 +22,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'עברית'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "חלק מהתוכן שהועתק לא הודבק",
+  "That copy could not be pasted": "לא ניתן להדביק את התוכן שהועתק",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "זה יותר מדי להעתקה בבת אחת. העתיקו פחות שקופיות או פריטים בכל פעם.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "הודבקו רק {n} התווים הראשונים מתוך {total}. הדביקו את השאר בתיבת טקסט אחרת.",
+  "Part of this copy can’t be restored": "לא ניתן לשחזר חלק מהעותק הזה",
+  "These parts are not valid and would be left out:": "החלקים האלה אינם תקינים ויושמטו:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "היסטוריית הגרסאות שומרת את העותק המלא בין 20 הגרסאות האחרונות, עד 30 יום.",
+  "Version history keeps the complete copy until you save.": "היסטוריית הגרסאות שומרת את העותק המלא עד שתשמרו את הקובץ.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "אי אפשר לשמור כאן את העותק המלא. החלקים שהושמטו יאבדו.",
+  "Restore the rest": "שחזור השאר",
   "View": "תצוגה",
   "Current slide": "השקופית הנוכחית",
   "Slide thumbnails": "תמונות ממוזערות של שקופיות",

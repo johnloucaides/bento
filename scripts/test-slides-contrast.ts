@@ -84,6 +84,15 @@ console.log('\nrotation\n')
   ok(near(r.ratio, 1) && r.at[0] === 1, `a turned bar is the backdrop where it stands once turned — the centre column (${r.ratio.toFixed(2)}, column ${r.at[0]})`)
 }
 
+console.log('\na text of many lines\n')
+{
+  // one area per line: 10,000 lines made 250,000 samples, more than the panel could take
+  const lines = Array.from({ length: 10_000 }, (_, i) => ({ x: 100, y: 100 + i * 24, w: 60, h: 24 }))
+  const last = card({ x: 0, y: 100 + 9_999 * 24, w: 1280, h: 24, fill: '#ffffff' })
+  const r = measureContrast(text({ h: 240_000 }) as never, slide('#000000', [last, text()]), 5, lines)!
+  ok(r.samples.length <= 5_000 && near(r.ratio, 1) && r.at[1] === 2, `is sampled on some of them, the last one included (${r.samples.length} samples, ${r.ratio.toFixed(2)})`)
+}
+
 console.log('\nnothing to judge\n')
 ok(measureContrast({ id: 'i', type: 'image', x: 0, y: 0, w: 10, h: 10, rotation: 0, opacity: 1, src: '' } as never, slide('#000', [])) === null, 'a picture has no colour of its own to judge')
 
