@@ -489,13 +489,12 @@ runs:
     - name: bento/type under the shared engine
       # Convergence for the flat ('body', null, 'text') binding, AND a report
       # on whether what the replicas converge on is a legal bento/type
-      # document. Those are different questions: `text` merges token by token
-      # through the RGA while `marks` and `notes` — character offsets INTO
-      # that text — merge as ordinary registers, so two legal concurrent
-      # edits can converge on offsets that no longer describe the text they
-      # index. Reported, not asserted, exactly as the spaces tree question
-      # is: it is a format decision nobody has taken. STRICT=1 makes it a
-      # gate the day one is.
+      # document. `text` merges token by token through the RGA while `marks`
+      # and `notes`, character offsets INTO that text, merge as registers; the
+      # engine moves the winning list by the letters its author had not seen,
+      # and two people typing beside a formula must leave it whole. A footnote
+      # somebody deleted and a document everybody emptied are still reported,
+      # not asserted. STRICT=1 makes them a gate.
       shell: bento-step {0}
       run: SEEDS=250 STEPS=80 ACTORS=4 node scripts/test-sync-type.ts
 

@@ -18677,3 +18677,19 @@ and its mutant rig.
 - **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
+
+## 2026-12-23 — Offsets into merged text are anchored to its tokens (bento/type)
+
+- **Problem.** A bento/type block's `marks`, `notes`, `refs`, `cites` and `fields` are offsets into its text. The
+  text merges token by token, those lists as whole-value registers. Two people typing in front of one inline
+  formula at the same moment left its mark off by one person's letters: `Q\frac{a}{b`, the last brace plain text.
+- **Decision.** A document shape may name such lists (`DocShape.offsets`). A `set` on one then carries, beside its
+  value, which token each offset is next to (`SetOp.at`), the state keeps that for the winning value
+  (`SyncStateJSON.off`), and every replica reads the winner against the text it has. It is a function of merged
+  state alone, so replicas agree. Only bento/type names any; slides and spaces mint the bytes they always did.
+- **Text edits are finer there.** One diff with several changes in it is one text op per change, not one from the
+  first change to the last, or what lies between would be deleted and typed again under the other person's anchors.
+- **Mixed versions.** Both fields are ignored by a build that does not know them. It uses the offsets as sent, as
+  before, so until the next edit of that list its copy can show them a few characters away from a newer one's.
+- **Not solved.** Of two lists changed at the same moment one still wins whole: a formula or a bold that the other
+  person had just added loses its mark. Comments are anchored in a document-level register and are not covered.
