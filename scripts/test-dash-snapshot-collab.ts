@@ -145,6 +145,30 @@ H('a joiner converges from the stripped snapshot and keeps its own collab')
   sA.stop?.(); sB.stop?.()
 }
 
+H('a paste that adds rows AND fills them reaches the other side')
+{
+  const { insertRowsAt } = await import('../dash/src/rowcol.ts')
+  const base = book(`d-${Math.random()}`)
+  const A = new Store(clone(base)), sA = session(new SyncSession(A))
+  const B = new Store(clone(base)), sB = session(new SyncSession(B))
+  await settle(60)
+  const sheet = (s: { doc: DashDoc }) => s.doc.sheets[0] as unknown as { rids: number[][]; data: { v: { v: unknown[] } }; cells?: Rec }
+  const patches = insertRowsAt(A.doc.sheets[0] as never, 1, 2)
+  const rids = (patches[0] as { rids: number[] }).rids
+  A.commit([...patches,
+    { op: 'setCells', sheet: 'sh', col: 'v', rids: [1, rids[0]], v: [10, 20] },
+    { op: 'setOverrides', sheet: 'sh', keys: [`v:${rids[1]}`], v: [{ f: '=A1+1' }], dropEmpty: true }] as never)
+  await settle(60)
+  const same = () => JSON.stringify([sheet(A).rids, sheet(A).data.v.v, sheet(A).cells ?? {}]) === JSON.stringify([sheet(B).rids, sheet(B).data.v.v, sheet(B).cells ?? {}])
+  ok(JSON.stringify(sheet(A).data.v.v) === '[10,20,null]' && !!sheet(A).cells?.[`v:${rids[1]}`], `it lands whole here (${JSON.stringify(sheet(A).data.v.v)})`)
+  ok(same(), `and whole there (${JSON.stringify([sheet(B).data.v.v, sheet(B).cells])})`)
+  A.undo(); await settle(60)
+  ok(JSON.stringify(sheet(A).data.v.v) === '[1]' && same(), 'its undo converges')
+  A.redo(); await settle(60)
+  ok(JSON.stringify(sheet(A).data.v.v) === '[10,20,null]' && same(), `and its redo (${JSON.stringify([sheet(B).data.v.v, sheet(B).cells])})`)
+  sA.stop?.(); sB.stop?.()
+}
+
 H('a remote op or snapshot adopts no never-synced field')
 {
   const HOSTILE: Rec = {

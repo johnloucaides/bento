@@ -2891,20 +2891,24 @@ function longestIncreasing(keys: string[]): number[] {
  * collaborator has since changed), which is why the session filters rather than
  * throws — a refused inverse is a lost undo step, and a divergent workbook is
  * worse.
+ *
+ * `added` holds the rows EARLIER patches of the same commit insert, by sheet:
+ * a paste that adds rows and fills them is one commit, and so is the undo of a
+ * row delete. Without it those values were refused as edits to missing rows.
  */
-export function committable(doc: DashDoc, p: Patch): boolean {
+export function committable(doc: DashDoc, p: Patch, added?: Map<string, Set<number>>): boolean {
   const table = (id: string): TableSheet | undefined => tableOf(doc, id)
   const ridOf = (k: string) => Number(k.slice(k.indexOf(':') + 1))
   const colOf = (k: string) => k.slice(0, k.indexOf(':'))
   switch (p.op) {
     case 'setCells': {
       const s = table(p.sheet)
-      return !!s && !!s.data[p.col] && p.rids.every((r) => rleHas(s.rids, r))
+      return !!s && !!s.data[p.col] && p.rids.every((r) => rleHas(s.rids, r) || !!added?.get(p.sheet)?.has(r))
     }
     case 'setOverrides': {
       const s = table(p.sheet)
       return !!s && p.keys.every((k) =>
-        rleHas(s.rids, ridOf(k)) && s.columns.some((c) => c.id === colOf(k)))
+        (rleHas(s.rids, ridOf(k)) || !!added?.get(p.sheet)?.has(ridOf(k))) && s.columns.some((c) => c.id === colOf(k)))
     }
     case 'insertRows': {
       const s = table(p.sheet)
