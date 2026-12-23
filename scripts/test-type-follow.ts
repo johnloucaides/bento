@@ -51,6 +51,22 @@ go(['up', 'one| two', 'c'], ['a:up', 'c:c'], 'the paragraph gone, and its words 
 go(['|one'], ['a:', 'n:|one'], 'Enter at the very start, the caret there too');
 go(['a\u00a0b|c'], ['a:xa b|c'], 'a no-break space is a space');
 
+console.log('\n=== clauses that are alike, changed together ===');
+{
+  const clause = (n: number, verb: string, who: string) => `${n}. The ${who} shall ${verb} the goods for the Buyer. The ${who} bears the cost.`;
+  const all = (who: string) => ['deliver', 'insure', 'store'].map((v, i) => para('abc'[i], clause(i + 1, v, who)));
+  for (const [from, to] of [['Contractor', 'Supplier'], ['Supplier', 'Contractor']]) {
+    const old = all(from), now = all(to);
+    old.forEach((o, i) => {
+      for (const word of ['shall', 'goods', 'Buyer', 'bears', from]) {
+        const at = o.text.indexOf(word) + word.length;
+        const s = follow({ id: o.id, at }, id => old.find(b => b.id === id), now);
+        eq([s?.id, s?.at], [o.id, now[i].text.indexOf(word === from ? to : word) + (word === from ? to : word).length], `${from} to ${to} everywhere: after "${word}" in clause ${i + 1}`);
+      }
+    });
+  }
+}
+
 console.log('\n=== the side of a marker ===');
 {
   const notes = (...at: number[]) => at.map((x, i) => ({ id: String(i + 1), at: x }));

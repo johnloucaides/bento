@@ -134,6 +134,16 @@ try {
     await holds(p, ['one日本 two'], 'tracked, composed between words')
     const b = (await body(p))[0]
     eq([struck(b), struck(b, 'ins')], ['', '日本'], 'tracked: what was chosen, and none of the steps')
+    // a paste while half a word is still composed: behind it, not at the start of the paragraph
+    await p.evaluate(() => navigator.clipboard.writeText('PASTED'))
+    for (const track of [true, false]) {
+      await reset(p, { track, body: [{ id: 'a', kind: 'para', text: 'one two' }] })
+      await p.evaluate(() => window.__mk.select(0, 3))
+      const c = await p.context().newCDPSession(p)
+      await c.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 }); await c.detach()
+      await press(p, 'Mod+v')
+      await holds(p, ['oneにPASTED two'], `${track ? '' : 'not '}tracked, pasted while composing`)
+    }
     await p.done()
   })
 

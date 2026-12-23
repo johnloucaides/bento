@@ -71,18 +71,27 @@ export function follow(spot: Spot, was: (id: string) => Block | undefined, body:
   }
   let best: { block: Block; at: number } | null = now ? { block: now, at } : null;
   if (!kept) {
-    // its character is gone from here: to where most of what was around it is now
+    // its character is gone from here: to where most of what was around it is now.
+    // Only words that CAME there count: clauses are often alike, and one that says
+    // the same as before is not where this one went.
     const text = plainSpaces(old.text);
     let most = now ? shared(text, spot.at, plainSpaces(now.text), at) : 0;
     for (const b of body) {
-      const before = b.id === spot.id ? null : was(b.id);
-      if (before === null || before?.text === b.text || !TEXT_KINDS.has(b.kind)) continue;
+      const own = b.id === spot.id, before = own ? old : was(b.id);
+      if ((!own && before?.text === b.text) || !TEXT_KINDS.has(b.kind)) continue;
       // a letter or two alike are no sign of it, but in a paragraph just made they are
-      const other = plainSpaces(b.text), few = before ? Math.min(2, text.length - 1) : 0;
+      const other = plainSpaces(b.text);
+      let bar = Math.max(most, before ? Math.min(2, text.length - 1) : 0);
+      const there: number[] = [];
       for (let to = 0; to <= other.length; to++) {
         const n = shared(text, spot.at, other, to);
-        if (n > most && n > few) { most = n; best = { block: b, at: to }; }
+        if (n > bar) { bar = n; there.push(to); }
       }
+      if (!there.length) continue;
+      const then = before ? plainSpaces(before.text) : '';
+      let had = 0;
+      for (let to = 0; before && to <= then.length; to++) if (!own || to !== spot.at) had = Math.max(had, shared(text, spot.at, then, to));
+      if (bar > had) { most = bar; best = { block: b, at: there[there.length - 1] }; }
     }
   }
   return best && { id: best.block.id, at: best.at, left: side(old, spot, best.block, best.at) };

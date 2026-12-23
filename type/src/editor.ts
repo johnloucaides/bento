@@ -463,8 +463,9 @@ export class Editor {
    * split is intercepted and the new block gets a fresh id here.
    */
   #beforeInput = (e: InputEvent): void => {
-    if (!e.isComposing && !/Composition/.test(e.inputType)) this.#over();
-    if (this.#insertion(e)) return;
+    const over = !e.isComposing && !/Composition/.test(e.inputType), redrawn = over && !!this.#composed;
+    if (over) this.#over();
+    if (this.#insertion(e, redrawn)) return;
     // A selection the single-block path cannot follow — one that crosses
     // blocks, or one with an end outside every block (Select All over a
     // document that starts or ends with a table) — is
@@ -669,7 +670,7 @@ export class Editor {
    * `input` reads back only the block the caret is in: the screen showed every
    * paragraph, the document held one, and saving lost the rest.
    */
-  #insertion(e: InputEvent): boolean {
+  #insertion(e: InputEvent, redrawn = false): boolean {
     const kind = e.inputType;
     const pasted = kind === 'insertFromPaste' || kind === 'insertFromDrop' || kind === 'insertFromPasteAsQuotation';
     const text = pasted ? '' : e.data ?? (kind === 'insertReplacementText' ? e.dataTransfer?.getData('text/plain') : null) ?? '';
@@ -681,13 +682,13 @@ export class Editor {
     if (!e.cancelable) {
       // An input method may not be refused. Let the browser draw what it draws,
       // then make the edit where it began, from the text alone.
-      const at = this.#range(e);
+      const at = this.#range(e, redrawn);
       if (at) this.#pending = { at, text, composing: e.isComposing };
       return true;
     }
     e.preventDefault();
     const { pieces, plain } = pasted ? readTransfer(e.dataTransfer, this.store.doc) : { pieces: plainBlocks(text), plain: true };
-    const at = this.#range(e);
+    const at = this.#range(e, redrawn);
     if (at && pieces.length) this.#insert(at, pieces, plain);
     return true;
   }
@@ -704,10 +705,11 @@ export class Editor {
     this.setCaret(p.at.spot);
   };
 
-  /** Where an insertion goes, in the document: the point, and what it replaces. */
-  #range(e: InputEvent): Where | null {
+  /** Where an insertion goes, in the document: the point, and what it replaces. `redrawn`: the
+   *  paragraph was drawn again since the event, whose own range no longer says where. */
+  #range(e: InputEvent, redrawn = false): Where | null {
     const sel = getSelection();
-    const r = e.getTargetRanges?.()[0] ?? (sel?.rangeCount ? sel.getRangeAt(0) : null);
+    const r = (redrawn ? null : e.getTargetRanges?.()[0]) ?? (sel?.rangeCount ? sel.getRangeAt(0) : null);
     if (!r) return null;
     const over = r.startContainer !== r.endContainer || r.startOffset !== r.endOffset;
     return {
