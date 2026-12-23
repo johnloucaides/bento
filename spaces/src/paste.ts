@@ -53,10 +53,12 @@ function tableBlock(rows: string[][], header: boolean): Block {
 
 // ---- plain text --------------------------------------------------------------
 
-/** A line only markdown writes: a heading, a list item, a quote, a fence… */
+/** A line that starts the way a markdown block does… */
 const MD_LINE = /^ {0,8}(?:#{1,6}\s+\S|`{3}|~{3}|>\s|[-*+]\s+\S|\d{1,9}[.)]\s+\S)/m
-/** …or a pipe table's rule row. */
-const MD_TABLE = /^ *\|?(?: *:?-{3,}:? *\|)+(?: *:?-{3,}:? *)?$/m
+/** …which code, logs and plain notes do too. What only markdown writes: a pipe
+ *  table's rule row, a fence that closes, a link, or words in `**` pairs. */
+const MD_TABLE = /^(?=.*-{3}) *\|?(?: *:?-+:? *\|)+(?: *:?-+:? *)?$/m
+const MD_SURE = /^ {0,8}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*\n)? {0,8}\1 *$|\[[^\]\n]+\]\((?:https?:|mailto:)[^)\s]+\)|(?:^|[\s(>])\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?![\w*])/m
 
 /** Text as html that keeps its spacing: the browser's own spelling, a no-break
  *  space for every space but the last of a run. */
@@ -64,9 +66,49 @@ const spaced = (line: string): string =>
   escText(line.replace(/\t/g, '    ').trimEnd().replace(/^ | (?= )/g, '\u00a0'))
 
 /**
- * Plain text as blocks: markdown when it is marked up as markdown, a table when
- * every line has the same number of tabs (what a spreadsheet puts here), else
- * one paragraph per line, every character as it was.
+ * Lines as blocks, reading only how each one STARTS: a bullet, a number, a
+ * to-do, a heading, a quote. The rest of a line is its text, every character as
+ * it was, because one line starting with `# ` or `- ` does not say that the
+ * `__init__` and `C:\\_tmp` on the others are markup.
+ */
+function blocksFromLines(lines: string[]): Block[] {
+  const out: Block[] = []
+  /** open list items, innermost last, and the number each level has reached */
+  let open: Array<{ indent: number; id: string }> = []
+  let count = new Map<string, number>()
+  for (const raw of lines) {
+    const line = raw.replace(/\t/g, '    ')
+    const [, gap, mark, rest] = /^( *)(?:(#{1,6}|>|[-*+]|\d{1,9}[.)])\s+(?=\S))?(.*)$/.exec(line)!
+    const kind = !mark ? 'p' : mark[0] === '#' ? `h${Math.min(mark.length, 3)}` : mark === '>' ? 'quote' : /\d/.test(mark) ? 'number' : 'bullet'
+    if (kind === 'bullet' || kind === 'number') {
+      const under = open.filter((o) => o.indent < gap.length)
+      const parent = under[under.length - 1]?.id ?? ''
+      const n = (count.get(parent) ?? 0) + 1
+      // numbered by its place, so only where it would be drawn as itself
+      if (kind === 'bullet' || parseInt(mark, 10) === 1 || parseInt(mark, 10) === n) {
+        const todo = kind === 'bullet' ? /^\[([ xX])\]\s+(?=\S)(.*)$/.exec(rest) : null
+        const b = mk(todo ? 'todo' : kind, { html: spaced(todo ? todo[2] : rest), ...(todo ? { done: todo[1] !== ' ' } : {}), ...(parent ? { parent } : {}) })
+        out.push(b)
+        open = [...under, { indent: gap.length, id: b.id }]
+        if (kind === 'number') count.set(parent, n)
+        else count.delete(parent)
+        continue
+      }
+    }
+    open = []
+    count = new Map()
+    const last = out[out.length - 1]
+    if (kind === 'quote' && last?.type === 'quote') last.html += `<br>${spaced(rest)}`
+    else if (kind === 'p' || kind === 'number') out.push(mk('p', { html: spaced(line) }))
+    else out.push(mk(kind, { html: spaced(rest) }))
+  }
+  return out
+}
+
+/**
+ * Plain text as blocks: a table when every line has the same number of tabs
+ * (what a spreadsheet puts here), through the importer when it is certainly
+ * markdown, else line by line.
  */
 export function blocksFromText(text: string, resolve: (title: string) => string | undefined = () => undefined): Block[] {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').split('\n').filter((l) => l.trim())
@@ -75,7 +117,7 @@ export function blocksFromText(text: string, resolve: (title: string) => string 
   if (grid[0].length > 1 && grid.every((r) => r.length === grid[0].length)) {
     return [tableBlock(grid.map((r) => r.map((c) => escText(c.trim()))), false)]
   }
-  if (!MD_LINE.test(text) && !MD_TABLE.test(text)) return lines.map((l) => mk('p', { html: spaced(l) }))
+  if (!MD_TABLE.test(text) && !(MD_LINE.test(text) && MD_SURE.test(text))) return blocksFromLines(lines)
 
   const { blocks, images } = parseNote(text, '', { fragment: true })
   // a relative path names a file nobody handed over: say where it pointed

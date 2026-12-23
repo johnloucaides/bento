@@ -85,6 +85,9 @@ function cleanRawTag(tag: string): string | null {
  * `keepTags`: a raw tag the model cannot hold stays as the TEXT it is. An
  * import drops it (a .md file's `<div align>` is formatting); a paste must not,
  * because there it is as likely the `List<String>` somebody is writing about.
+ * For the same reason a paste keeps three spellings markdown would eat, which
+ * in pasted text are usually not markdown: a `C:\_path`, a `__dunder__`, and
+ * the stars of `*args, **kw`.
  */
 export function inlineHtml(src: string, keepTags = false): string {
   const held: string[] = []
@@ -94,6 +97,8 @@ export function inlineHtml(src: string, keepTags = false): string {
   // code spans first: their content is literal, so nothing below may see it
   s = s.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (_m, _t, code: string) =>
     hold(`<code>${esc(code.replace(/^ (.*) $/, '$1'))}</code>`))
+
+  if (keepTags) s = s.replace(/\b[A-Za-z]:\\[^\s\u0000]*|\b__[a-z][a-z\d_]*__(?!\w)/g, (m) => hold(esc(m)))
 
   // backslash escapes — held as text so the marker cannot re-trigger below
   s = s.replace(/\\([\\`*_{}[\]()#+\-.!~>|=])/g, (_m, ch: string) => hold(esc(ch)))
@@ -187,7 +192,7 @@ export function inlineHtml(src: string, keepTags = false): string {
   s = s.replace(/(^|[^\w\\])__(?=\S)([\s\S]+?)__(?!\w)/g,
     (_m, pre: string, x: string) => pre + hold('<strong>') + x + hold('</strong>'))
   s = s.replace(/(^|[^*\w])\*(?=\S)([^*]+?)\*/g,
-    (_m, pre: string, x: string) => pre + hold('<em>') + x + hold('</em>'))
+    (m, pre: string, x: string) => (keepTags && /\s$/.test(x) ? m : pre + hold('<em>') + x + hold('</em>')))
   // `_` only outside a word, or snake_case_identifiers become italics
   s = s.replace(/(^|[^\w\\])_(?=\S)([^_]+?)_(?!\w)/g,
     (_m, pre: string, x: string) => pre + hold('<em>') + x + hold('</em>'))
@@ -542,6 +547,8 @@ function imageOf(line: string): { ref: string; alt: string; caption?: string; at
  * `fragment`: the text is a PIECE of a note, pasted into a page that already
  * has a title, ids and footnotes of its own. So nothing is taken as front
  * matter, a title, a definition or an id: a leading `# Heading` is a heading.
+ * And whatever would be dropped on the way to a block stays as text: a paste is
+ * never sure it is markdown, and nobody is told what went.
  */
 export function parseNote(text: string, fileTitle: string, opts: { fragment?: boolean } = {}): ParsedNote {
   const inline = (src: string): string => inlineHtml(src, opts.fragment)
@@ -623,8 +630,12 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
   let touched: Block | null = null
   /** the id a line carried, waiting for that line to finish */
   let pendingId: string | null = null
-  const add = (b: Block, parent?: string): Block => {
+  /** the number the last item at each level is drawn with */
+  const count = new Map<string, number>()
+  const add = (b: Block, parent = ''): Block => {
     if (parent) b.parent = parent
+    if (b.type === 'number') count.set(parent, (count.get(parent) ?? 0) + 1)
+    else count.delete(parent)
     blocks.push(b)
     touched = b
     return b
@@ -682,9 +693,9 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
     // this line creates or continues (settleId, at the next line). Only a
     // plain identifier, and never a name Object.prototype already has.
     const idm = / \{#([A-Za-z][A-Za-z0-9_-]{0,63})\}$/.exec(body)
-    if (idm && !(idm[1] in Object.prototype)) {
+    if (idm && !opts.fragment && !(idm[1] in Object.prototype)) {
       body = body.slice(0, idm.index).trimEnd()
-      if (!opts.fragment) pendingId = idm[1]
+      pendingId = idm[1]
       touched = null
     }
 
@@ -732,8 +743,8 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
       // THE HEADER ROW IS THE COLUMN COUNT, which is GFM's own rule: a body row
       // with more cells is cut and one with fewer is padded (tableOf pads at
       // read time, so only the overflow is handled here). A ragged table is
-      // completely ordinary in hand-written markdown.
-      const w = Math.max(1, head.length)
+      // completely ordinary in hand-written markdown. (A pasted one is widened.)
+      const w = (opts.fragment ? raw : [head]).reduce((n, r) => Math.max(n, r.length), 1)
       const table = mk('table')
       // An EMPTY header row is how a headerless table is written in GFM — there
       // is no other way to say it — and it is what this app's own exporter
@@ -783,7 +794,7 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
     // refuse. The summary is inline markdown and goes through inlineHtml like
     // any other line (and sanitizeInline after it, in the importer).
     const det = /^<details(\s[^>]*)?>(.*)$/i.exec(body)
-    if (det) {
+    if (det && (!opts.fragment || lines.slice(i).some((l) => /<\/details\s*>/i.test(l)))) {
       para = null; quote = null
       // quoted values out first, so `title="open"` does not read as the flag
       const attrs = (det[1] ?? '').replace(/"[^"]*"|'[^']*'/g, '""')
@@ -810,7 +821,7 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
       }
       continue
     }
-    if (/^<\/details\s*>$/i.test(body)) {
+    if (/^<\/details\s*>$/i.test(body) && (folds.length || !opts.fragment)) {
       para = null; quote = null
       const f = folds.pop()
       // a stray closer (no fold open) is dropped, as the raw-tag sweep would
@@ -853,7 +864,10 @@ export function parseNote(text: string, fileTitle: string, opts: { fragment?: bo
     quote = null
 
     const item = /^([-*+]|\d{1,9}[.)])(?:\s+(.*)|\s*)$/.exec(body)
-    if (item) {
+    // a number block is numbered by its place, so a pasted `2024. was good`
+    // would lose its year: it is an item only where it would be drawn as itself
+    const n = opts.fragment && item ? parseInt(item[1], 10) : NaN
+    if (item && !(n > 1 && n !== (count.get(ownerFor(indent) ?? '') ?? 0) + 1) && n !== 0) {
       para = null
       const owner = ownerFor(indent)
       const text = item[2] ?? ''
