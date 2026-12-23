@@ -240,6 +240,39 @@ console.log('\nno size costs the author content\n')
   const ms = performance.now() - t0
   ok(ms < 10_000, `28 MB of values written to stall a pattern pass the gate in ${Math.round(ms)} ms`)
 }
+{
+  // a palette reference allows white space in five places; 4,000 spaces took 7 s
+  const long = (n: number) => {
+    const d = newDoc()
+    d.slides[0].elements = [{ ...defaultShape('rect', { id: 'r' }), themeRefs: { fill: 'accent1' + ' '.repeat(n) + 'x' } }]
+    d.slides[0].themeRefs = { background: 'accent1 +' + ' '.repeat(n) + '10' + ' '.repeat(n) + 'x' }
+    const t0 = performance.now()
+    gateRestored(JSON.stringify(d), d)
+    return performance.now() - t0
+  }
+  const ms = long(4_000)
+  ok(ms < 1_000, `a palette reference with 4,000 spaces inside passes the gate in ${Math.round(ms)} ms`)
+  if (ms < 1_000) ok(long(4_000_000) < 5_000, 'and one with 4 million')
+}
+{
+  // Nesting keeps a ceiling, for the call stack, but one no real deck reaches.
+  const nested = (n: number) => {
+    let bool = defaultShape('rect', { id: 'b0' }) as ReturnType<typeof defaultShape>
+    let option: unknown = 1
+    for (let i = 1; i <= n; i++) {
+      bool = { ...defaultShape('rect', { id: 'b' + i }), bool: { op: 'union', shapes: [bool, defaultShape('rect', { id: 'c' + i })] } } as typeof bool
+      option = { a: option }
+    }
+    const d = newDoc()
+    d.slides[0].elements = [bool, defaultChart(option as never)]
+    return { d, g: gateRestored(JSON.stringify(d), d) }
+  }
+  const real = nested(20)
+  ok(!!real.g && sameRecoveryContent(real.g.doc, real.d), 'a boolean and a chart option nested 20 deep come back whole')
+  const wild = nested(80).g as { doc: BentoDoc; lost?: Array<{ type?: string; field?: string }> } | null
+  ok(!!wild && wild.doc.slides[0].elements.length === 1 && wild.lost?.map((l) => [l.type, l.field].join(' ')).join() === 'shape bool,chart ',
+    `80 deep is refused and named (${JSON.stringify(wild?.lost)})`)
+}
 
 console.log('\nwhat is left out is named\n')
 {

@@ -168,8 +168,10 @@ export const LIMITS = {
  * a large video that the file itself still holds.
  *
  * What this admits is bounded by the stored string, which was already read and
- * parsed whole before any check ran, and every check walks its value once (the
- * patterns are single passes over one character class). Nesting is the one
+ * parsed whole before any check ran, and every check must cost in proportion to
+ * its value: with no ceiling in front of it, a pattern that backtracks over a
+ * long run freezes the tab at boot, before Restore is even offered (parseThemeRef
+ * did). test-slides-restore-gate.ts holds each one to that. Nesting is the one
  * ceiling that stays, raised: it guards the call stack, not the size.
  */
 let ownSizes = false
