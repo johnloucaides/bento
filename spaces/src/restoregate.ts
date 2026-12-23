@@ -101,7 +101,7 @@ function gateOnly(json: unknown, live: SpacesDoc): Gated {
 
   const doc = res.doc
   for (const page of doc.pages) {
-    for (const b of page.blocks) if (typeof b.html === 'string' && b.html) b.html = sanitizeInline(b.html)
+    for (const b of page.blocks) if (typeof b.html === 'string' && b.html) b.html = sanitizeInline(b.html, b.type === 'code')
   }
 
   return { ok: true, doc }

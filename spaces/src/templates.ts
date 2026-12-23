@@ -243,7 +243,7 @@ export function instantiateBlocks(tpl: PageTemplate, ctx: TokenCtx = {}): Block[
       if (to) copy.parent = to
       else delete copy.parent
     }
-    if (typeof copy.html === 'string') copy.html = sanitizeInline(expandTokens(copy.html, ctx, escapeHtml))
+    if (typeof copy.html === 'string') copy.html = sanitizeInline(expandTokens(copy.html, ctx, escapeHtml), copy.type === 'code')
     if (typeof copy.caption === 'string') copy.caption = expandTokens(copy.caption, ctx, escapeHtml)
     if (Array.isArray(copy.rows)) {
       copy.rows = copy.rows.map((row) =>

@@ -960,7 +960,7 @@ function inlineHost(b: Block, opts: RenderOpts): HTMLElement {
 // See sanitize.ts inertBody().
 const textFromHtml = (html: string | undefined): string => {
   if (!html) return ''
-  return inertBody(html).textContent ?? ''
+  return inertBody(html, true).textContent ?? ''
 }
 
 /**

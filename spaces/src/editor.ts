@@ -5947,7 +5947,7 @@ export class Editor {
     const plan = planGraft(s.doc, res.doc, { under })
     // THE security gate, in the same place the Markdown import puts it.
     for (const page of plan.pages) {
-      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html)
+      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html, b.type === 'code')
     }
     for (const [label, body] of Object.entries(plan.footnotes)) {
       plan.footnotes[label] = sanitizeInline(body)
@@ -6266,7 +6266,7 @@ export class Editor {
     // this is the app's real policy, with a real parser, run once over every
     // block before any of it reaches the document (see markdown.ts's header).
     for (const page of plan.pages) {
-      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html)
+      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html, b.type === 'code')
     }
     // A NOTE IS INLINE HTML OUT OF SOMEBODY ELSE'S FILE and goes through the
     // same gate as a block's, in the same pass, for the same reason.

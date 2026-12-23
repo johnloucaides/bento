@@ -513,6 +513,20 @@ await scene([{ id: 'p0', title: 'Page', blocks: [
   same([doc.pages[1].title, ...doc.pages[0].blocks.slice(1, 3).map((b) => b.html)], ['Dos', '<a href="#p/p1">Dos</a>', '<a href="#p/p1">Dos</a>'], '…and so is what an older version shows for them')
 })
 
+console.log('splitting a block before a space')
+await scene(onePage({ id: 'a', type: 'p', html: 'hello world' }), 'split and join', async (page) => {
+  const blocks = () => page.evaluate(() => window.bento.doc.pages[0].blocks.map((b) => b.html))
+  await page.locator('[data-edit="a"]').click()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(300)
+  same(await blocks(), ['hello', 'world', 'other'], 'Enter before a space leaves none at the start of the new block')
+  await page.keyboard.press('Backspace')
+  await page.waitForTimeout(300)
+  same(await blocks(), ['helloworld', 'other'], '…and Backspace joins the two again')
+})
+
 console.log('restoring an earlier version')
 await scene(onePage({ id: 'a', type: 'p', html: 'first' }, { id: 'c', type: 'code', html: '\n    def f(x):\n        return x' }), 'a restored version', async (page) => {
   const state = async () => page.evaluate(() => ({

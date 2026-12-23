@@ -121,14 +121,15 @@ export const joinsLine = (tag: string): boolean =>
  * forms nest (`<form><div></form>` over and over), and a move costs the whole
  * of what is moved, so 36 KB of them held the page for a minute.
  *
- * WHITE SPACE AT THE START IS PUT BACK. A document's parser drops it, as it is
- * before the body; in a block it is the first line's indent, and blank lines, of
- * a piece of code.
+ * WHITE SPACE AT THE START is dropped by a document's parser, as it comes before
+ * the body. `code` puts it back: there it is the first line's indent and the blank
+ * lines above. Not elsewhere, where it is not drawn but the caret would stand
+ * behind it, and Backspace would not join the block to the one above.
  */
-export function inertBody(html: string): HTMLElement {
+export function inertBody(html: string, code = false): HTMLElement {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const body = Object.getOwnPropertyDescriptor(Document.prototype, 'body')!.get!.call(doc) as HTMLElement
-  const lead = /^[ \t\n\f\r]+/.exec(html)
+  const lead = code && /^[ \t\n\f\r]+/.exec(html)
   if (lead) body.prepend(lead[0].replace(/\r\n?/g, '\n'))
   if (!body.querySelector('form')) return body
   const out = make(doc, 'body')
@@ -164,9 +165,9 @@ const childrenOf = (node: Node): NodeListOf<ChildNode> =>
  * text. It is also one pass, whatever the nesting: unwrapping in place moved
  * the same nodes once per level, and looked for a neighbour from each of them.
  */
-export function sanitizeInline(html: string): string {
+export function sanitizeInline(html: string, code = false): string {
   if (typeof document === 'undefined') return stripAllTags(html)
-  const body = inertBody(html)
+  const body = inertBody(html, code)
   const doc = body.ownerDocument
   const host = make(doc, 'div')
 
