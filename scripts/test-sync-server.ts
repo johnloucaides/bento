@@ -14,7 +14,7 @@
 import { register } from 'node:module'
 import { mkState, Room, req, lastServer } from './lib/relay-harness.ts'
 
-type Relay = { rooms: Map<string, { room: InstanceType<typeof Room>; queue: Promise<unknown> }>; blobs: Map<string, Uint8Array>; mute?: boolean }
+type Relay = { rooms: Map<string, { room: InstanceType<typeof Room>; queue: Promise<unknown> }>; blobs: Map<string, Uint8Array>; mute?: boolean; bytesPerMs?: number }
 const relays = new Map<string, Relay>()
 const relay = (host: string, opts: Partial<Relay> = {}): Relay => {
   const r: Relay = { rooms: new Map(), blobs: new Map(), ...opts }
@@ -52,7 +52,13 @@ class RigSocket extends EventTarget {
       this.server = lastServer()
       this.readyState = 1
       this.onopen?.()
-      const deliver = (t: string) => queueMicrotask(() => { if (this.readyState === 1) this.onmessage?.({ data: t }) })
+      const arrive = (t: string) => { if (this.readyState === 1) this.onmessage?.({ data: t }) }
+      let line = Promise.resolve() // a slow link: one message after another, each as long as it is
+      const deliver = (t: string) => {
+        const rate = at.bytesPerMs
+        if (!rate) { queueMicrotask(() => arrive(t)); return }
+        line = line.then(() => new Promise((r) => setTimeout(() => { arrive(t); r() }, t.length / rate)))
+      }
       const early = [...this.server.sent]
       this.server.send = deliver
       early.forEach(deliver)
@@ -130,6 +136,10 @@ H('what a person types becomes an address, or a reason why not')
     ['https://sync.example.com/', 'wss://sync.example.com'],
     ['wss://sync.example.com:9443', 'wss://sync.example.com:9443'],
     ['8.8.8.8:8787', 'wss://8.8.8.8:8787'],
+    // a computer's own name, and the range VPNs such as Tailscale use
+    ['mylaptop:8787', 'ws://mylaptop:8787'],
+    ['ws://office-pc:8787', 'ws://office-pc:8787'],
+    ['100.101.102.103:8787', 'ws://100.101.102.103:8787'],
   ]
   const wrong = good.filter(([i, want]) => { const r = parseServer(i); return !r.ok || r.server !== want })
   ok(wrong.length === 0, `${good.length} ways to write an address${wrong.length ? ` — wrong: ${JSON.stringify(wrong.map(([i]) => [i, parseServer(i)]))}` : ''}`)
@@ -138,12 +148,17 @@ H('what a person types becomes an address, or a reason why not')
     ['ws://me:secret@192.168.1.2', 'login'], ['me@192.168.1.2:8787', 'login'],
     ['ws://sync.example.com', 'needs-wss'], ['http://example.com', 'needs-wss'], ['ws://8.8.8.8', 'needs-wss'],
     ['ws://10.0.0.1.example.com', 'needs-wss'], ['ws://127.0.0.1.example.com', 'needs-wss'], ['ws://192.168.1.5.nip.io', 'needs-wss'],
+    ['8787', 'invalid'], ['ws://8787', 'invalid'], ['192.168.1:8787', 'invalid'], ['0x7f.1', 'invalid'], ['ws:/192.168.1.1', 'invalid'],
+    ['ws:192.168.1.1', 'invalid'], ['http:/192.168.1.1:8787', 'invalid'], ['ws:///192.168.1.1', 'invalid'], ['ws://ws://192.168.1.1', 'invalid'], ['ws:8787', 'invalid'],
+    ['ws://100.63.0.1', 'needs-wss'], ['ws://100.128.0.1', 'needs-wss'],
     ['ws://172.32.0.1', 'needs-wss'], ['ws://localhost.example.com', 'needs-wss'], ['ws://fd00.example.com', 'needs-wss'],
   ]
   const passed = bad.filter(([i, why]) => { const r = parseServer(i); return r.ok || r.why !== why })
   ok(passed.length === 0, `${bad.length} refused, each with its reason${passed.length ? ` — wrong: ${JSON.stringify(passed.map(([i]) => [i, parseServer(i)]))}` : ''}`)
   ok(isThisComputer('ws://localhost:1') && isThisComputer('ws://127.0.0.1:1') && !isThisComputer('ws://192.168.0.1:1') && !isThisComputer('ws://127.0.0.1.example.com'), 'this computer is told from the network')
   ok(isPrivateServer('ws://studio.local') && !isPrivateServer('wss://sync.bento.page'), 'and the network from the internet')
+  const flag = (s: string) => { const r = parseServer(s); return r.ok && !!r.upgraded }
+  ok(flag('sync.example.com') && !flag('wss://sync.example.com') && !flag('192.168.1.2:1'), 'an address that was given the encrypted form says so')
   ok(serverOf('wss://a.b/d/wX') === 'wss://a.b' && serverOf('/d/wX') === '' && serverOf('/relative/d/wX') === '' && serverOf(undefined) === '', 'a room names its server, or none')
   ok(withServer('wss://a.b/d/wX', 'ws://c:1') === 'ws://c:1/d/wX' && withServer('/d/wX', 'ws://c:1') === 'ws://c:1/d/wX' && withServer('wss://a.b/d/wX', '') === '/d/wX', 'only the server part of a room changes')
 }
@@ -276,7 +291,119 @@ for (const app of [slides]) {
   await online.setServer(a.session, a.store as never, 'ws://192.168.1.99:8787', 200)
   ok(c().room === before && c().on === false && !online.onlineTransport(), 'a document that was not live is put back not live')
   const [x, y] = [online.setServer(a.session, a.store as never, 'ws://192.168.1.99:8787', 300), online.setServer(a.session, a.store as never, 'ws://localhost:8787', 300)]
-  ok(await y === 'busy' && await x === 'no-answer' && c().room === before, 'a second change during the first is refused')
+  ok(await x === 'cancelled' && await y === 'ok' && c().room.startsWith('ws://localhost:8787/'), 'the right address, entered while a wrong one is still being tried, is used')
+  ok(await online.setServer(a.session, a.store as never, 'ws://192.168.1.20:8787') === 'ok' && c().room === before, 'and back again')
+
+  H('what a person does while a server is being tried is what counts')
+  {
+    const DEAD = 'ws://192.168.1.99:8787'
+    const attempt = () => online.setServer(a.session, a.store as never, DEAD, 400)
+    const live = () => online.startSharing(a.session, a.store as never)
+    let t = attempt()
+    await wait(60)
+    ok(c().room === before && c().on === true && !!online.onlineTransport(), 'until it answers, the document keeps its address and its connection')
+    a.title('Written while a server was tried')
+    ok(await until(() => third.store.doc.title === 'Written while a server was tried', 300), 'and edits go on reaching the others')
+    ok(JSON.stringify(c()).includes('192.168.1.20') && !JSON.stringify(c()).includes('192.168.1.99'), 'so a file saved now holds the address that works')
+    online.stopSharing(a.session, a.store as never)
+    ok(await t === 'cancelled' && c().room === before && c().on === false && !online.onlineTransport(), 'Stop sharing: it stays stopped')
+    await live()
+
+    t = attempt(); await wait(30)
+    online.disconnectOnline(a.session)
+    ok(await t === 'cancelled' && c().on === true && !online.onlineTransport(), 'going offline: nothing connects again')
+    await live()
+
+    t = attempt(); await wait(30)
+    online.dropServer(a.session, a.store as never)
+    ok(await t === 'cancelled' && serverOf(c().room) === '' && c().on === false && !online.onlineTransport(), 'Use no server: there is none')
+    await online.setServer(a.session, a.store as never, 'ws://192.168.1.20:8787')
+
+    t = attempt(); await wait(30)
+    const [gone, refs] = [clone(c()), clone(a.store.doc.blobs ?? {})]
+    await online.rotateKeys(a.session, a.store as never)
+    ok(await t === 'cancelled' && serverOf(c().room) === serverOf(before) && c().room !== before, 'Reset access: new keys on the server that works')
+    Object.assign(c(), gone) // the rest of this rig goes on in the old room
+    if (app === slides) Object.assign(a.store.doc.blobs!, refs)
+    await live()
+  }
+
+  H('a server that answers at once and has a lot to send')
+  {
+    third.note('x'.repeat(60_000).replace(/x/g, () => Math.random().toString(36)[2] ?? 'x'))
+    await until(() => a.noteOf().length > 50_000)
+    await wait(200)
+    two.bytesPerMs = 80 // about a second and a half for the room
+    online.stopSharing(a.session, a.store as never)
+    const copy = clone(early) // a copy that has none of it
+    copy.collab = { ...clone(c()), room: withServer(c().room, '') , on: false }
+    delete copy.collab.sync
+    const d = app.open(copy)
+    const from = Date.now()
+    ok(await online.setServer(d.session, d.store as never, 'ws://192.168.1.20:8787', 400) === 'ok', `it counts as an answer (after ${Date.now() - from} ms), though the document takes longer`)
+    ok(d.noteOf().length < 50_000 && await until(() => d.noteOf().length > 50_000), 'and the rest arrives')
+    online.stopSharing(d.session, d.store as never)
+    d.session.stop?.()
+    two.bytesPerMs = undefined
+    third.note('Edited by B')
+    await online.startSharing(a.session, a.store as never)
+    await until(() => a.noteOf() === 'Edited by B')
+  }
+
+  H('edits made with sharing stopped survive the next Go live')
+  {
+    a.session.stampInto(a.store.doc)
+    online.stopSharing(a.session, a.store as never)
+    a.title('Changed while not sharing')
+    a.session.stampInto(a.store.doc) // what every save does
+    const file = clone(a.store.doc)
+    const back = app.open(file)
+    back.session.enableSharing()
+    await online.startSharing(back.session, back.store as never)
+    ok(await until(() => third.store.doc.title === 'Changed while not sharing'), `the others get it (${third.store.doc.title})`)
+    ok(back.store.doc.title === 'Changed while not sharing', `and this copy keeps it (${back.store.doc.title})`)
+    online.stopSharing(back.session, back.store as never)
+    back.session.stop?.()
+    await online.startSharing(a.session, a.store as never)
+    await wait(200)
+  }
+
+  if (app === dash) {
+    H('a sheet added, changed or removed reaches a copy that joins later')
+    type Sh = { id: string; name: string; kind: string; pivot?: unknown; data?: Record<string, unknown> }
+    const sheets = (d: AnyDoc) => (d as never as { sheets: Sh[] }).sheets
+    const commit = (p: unknown) => (a.store as never as { commit(p: unknown): void }).commit(p)
+    const undo = () => (a.store as never as { undo(): void }).undo()
+    const names = (d: AnyDoc) => sheets(d).map((s) => s.id).join()
+    const blank = (id: string, extra = {}) => ({ id, name: id, kind: 'canvas', cells: {}, ...extra })
+    const join = () => peer(app, clone({ ...early, collab: { ...clone(c()), sync: undefined } }) as AnyDoc)
+    const first = names(a.store.doc)
+    commit([{ op: 'setSheet', id: 'n1', sheet: blank('n1'), at: 1 }, { op: 'setSheet', id: 'n2', sheet: blank('n2'), at: 2 }])
+    commit({ op: 'setCanvasCells', sheet: 'n1', cells: { A1: { v: 42 } } })
+    await until(() => names(third.store.doc) === names(a.store.doc))
+    let l = join()
+    ok(await until(() => names(l.store.doc) === names(a.store.doc), 3000) && names(a.store.doc) !== first, `two new sheets, in their places (${names(l.store.doc)})`)
+    ok(names(third.store.doc) === names(a.store.doc), 'someone connected at the time has them too')
+    ok(JSON.stringify(sheets(l.store.doc).find((s) => s.id === 'n1')).includes('42'), 'with what was typed into one')
+    l.close()
+    commit({ op: 'setSheet', id: 'n2', sheet: { ...sheets(a.store.doc).find((s) => s.id === 'n2')!, pivot: { rows: ['r'] } } })
+    ok(await until(() => JSON.stringify(sheets(third.store.doc).find((s) => s.id === 'n2')?.pivot) === '{"rows":["r"]}', 3000), 'a changed setting of a sheet crosses')
+    commit({ op: 'setSheet', id: 'n1', sheet: undefined })
+    l = join()
+    ok(await until(() => names(l.store.doc) === names(a.store.doc) && names(third.store.doc) === names(a.store.doc), 3000), `a removed sheet is gone everywhere (${names(third.store.doc)})`)
+    undo()
+    ok(await until(() => names(l.store.doc) === names(a.store.doc) && names(third.store.doc) === names(a.store.doc), 3000) && JSON.stringify(sheets(l.store.doc)).includes('42'), 'and undo brings it back, in its place, with its content')
+    l.close()
+    const refused: unknown[] = []
+    a.session.onNotice((n) => refused.push(n))
+    commit({ op: 'setSheet', id: 'big', sheet: blank('big', { cells: { A1: { v: 'y'.repeat(1_500_000) } } }) })
+    a.title('After a sheet too big to send')
+    ok(await until(() => third.store.doc.title === 'After a sheet too big to send', 3000), 'after a sheet too big for the relay, edits still cross')
+    undo(); undo()
+    await wait(200)
+    a.title('Changed while not sharing')
+    await until(() => third.store.doc.title === 'Changed while not sharing')
+  }
 
   H('Reset access keeps the server; taking it away keeps the keys')
   const oldId = c().room.split('/d/')[1]
@@ -293,6 +420,15 @@ for (const app of [slides]) {
   const { key, room } = clone(c())
   online.dropServer(a.session, a.store as never)
   ok(serverOf(c().room) === '' && c().on === false && c().key === key && room.endsWith(c().room) && !online.onlineTransport(), 'use no server: disconnected, off, same room and key')
+  if (app === dash) {
+    H('Save as new workbook: the session goes over to the new document')
+    const replace = (d: AnyDoc) => (a.store as never as { replaceDoc(d: AnyDoc): void }).replaceDoc(d)
+    const { collab: _, ...bare } = clone(a.store.doc)
+    replace({ ...bare, docId: 'another-document' })
+    ok(await until(() => !!a.store.doc.collab?.key && a.store.doc.collab.key !== key), 'it gets keys of its own')
+    ok(await online.setServer(a.session, a.store as never, 'ws://192.168.1.20:8787') === 'ok' && await until(() => two.rooms.has(c().room.split('/d/')[1]) && online.onlineTransport()?.status === 'open'), 'and can go live')
+    online.dropServer(a.session, a.store as never)
+  }
   third.close()
   a.session.stop?.()
   relays.clear()

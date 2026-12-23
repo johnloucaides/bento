@@ -730,7 +730,8 @@ export class SyncSession {
         src.tr.writeReady().then(() => true),
         new Promise<boolean>((r) => setTimeout(() => r(false), OFFLOAD_READY_WAIT_MS)),
       ])
-      if (!ready) return null
+      // not in time, or closed meanwhile (sharing stopped, the document moved)
+      if (!ready || !this.transports.includes(src.tr)) return null
     }
     // Credentials from the transport that became ready, not whichever one
     // blobCreds() finds now: a transport swapped during the wait would hand
@@ -1725,8 +1726,11 @@ export class SyncSession {
    */
   stampInto(doc: SyncDoc) {
     // switched off means the person stopped sharing; with no server nobody has
-    // yet, and copies sent before one is chosen must still merge later
-    if (!doc.collab || (doc.collab.on === false && serverOf(doc.collab.room))) return
+    // yet, and copies sent before one is chosen must still merge later. A state
+    // that is already in the file is kept up to date even so: attach() restores
+    // it, and an old one does not know the edits made since, so going live
+    // again would put the others' older text back over them.
+    if (!doc.collab || (doc.collab.on === false && serverOf(doc.collab.room) && !doc.collab.sync)) return
     this.flush()
     doc.collab.sync = copy(this.state.toJSON())
   }

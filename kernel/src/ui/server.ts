@@ -18,7 +18,7 @@
 
 import { createDialog } from './dialog.ts'
 import { t } from '../i18n.ts'
-import { isThisComputer, parseServer } from '../sync/server.ts'
+import { cancelMove, isThisComputer, parseServer } from '../sync/server.ts'
 
 export interface ServerUiHost {
   docId(): string
@@ -26,7 +26,12 @@ export interface ServerUiHost {
   server(): string
   /** this copy can remove people and reset access */
   owner(): boolean
-  move(server: string): Promise<'ok' | 'no-answer' | 'busy'>
+  /** this document has been live, or came out of a file: there may be copies of
+   *  it (the session's shareEligible) */
+  known(): boolean
+  /** audience copies were handed out: they open into the show and have no panel */
+  audience?(): boolean
+  move(server: string): Promise<'ok' | 'no-answer' | 'cancelled'>
   drop(): void
   /** the server or the connection changed: repaint */
   changed(): void
@@ -68,13 +73,17 @@ export function serverRow(host: ServerUiHost, close: () => void): HTMLElement {
 const localNote = (): string =>
   t('This address only works on this computer. To work with other people, enter the address the server shows for your network.')
 
+const numeric = (): string =>
+  t('If the server is on your own network, enter the numeric address it shows, such as 192.168.1.20:8787.')
+
 /** Ask for a server: before anything can go live, or to move the document. */
 export function openServerDialog(host: ServerUiHost): void {
   const was = host.server()
   const docId = host.docId()
   const body = el('div', 'bks-dlg')
   const p = (text: string, cls = '') => { const n = el('p', cls, text); body.append(n); return n }
-  p(t('Live sharing goes through a server that you, or someone you trust, runs. It passes on encrypted edits and cannot read them. Nothing is sent until you enter its address.'))
+  p(t('Live sharing goes through a server that you, or someone you trust, runs. It passes on encrypted edits and cannot read them.') +
+    (was ? '' : ' ' + t('Nothing is sent until you enter its address.')))
   if (was) p(t('Using now: {server}', { server: was }), 'bks-addr')
   const label = el('label', 'bks-field', t('Server address'))
   const input = el('input')
@@ -86,9 +95,11 @@ export function openServerDialog(host: ServerUiHost): void {
   input.setAttribute('autocapitalize', 'off')
   label.append(input)
   body.append(label)
-  if (was) {
+  // also with no server set now: "Use no server" leaves the copies where they are
+  if (was || host.known()) {
     p(t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
     if (host.owner()) p(t('Someone you removed could join again on a new server. Use “Reset access…” first to keep them out.'))
+    if (host.audience?.()) p(t('Audience copies you have handed out will not follow to another server. Save new ones and hand those out.'))
   }
   const say = p('', 'bks-say')
   say.setAttribute('role', 'status')
@@ -120,20 +131,21 @@ export function openServerDialog(host: ServerUiHost): void {
   }
   const cancel = button(t('Cancel'), false, () => dlg.close())
   const connect = button(t('Connect'), true, () => submit())
-  const dlg = createDialog({ title: t('Sync server'), content: body, actions: [cancel, connect], dismissOnBackdrop: false })
+  // closing the dialog gives up the server still being tried
+  const dlg = createDialog({ title: t('Sync server'), content: body, actions: [cancel, connect], dismissOnBackdrop: false, onClose: cancelMove })
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit() } })
   const err = (text: string) => { say.textContent = text; say.classList.add('bks-err') }
 
   function submit(): void {
     const r = parseServer(input.value)
-    if (r.ok) { void go(r.server); return }
+    if (r.ok) { void go(r.server, r.upgraded); return }
     err(r.why === 'needs-wss'
-      ? t('A server outside your own network needs an address that starts with wss://, so that the connection is encrypted.')
+      ? t('A server outside your own network needs an address that starts with wss://, so that the connection is encrypted.') + ' ' + numeric()
       : t('This is not a server address. It looks like 192.168.1.20:8787 or wss://sync.example.com, with no user name or password.'))
     input.focus()
   }
 
-  async function go(server: string): Promise<void> {
+  async function go(server: string, upgraded = false): Promise<void> {
     if (location.protocol === 'https:' && server.startsWith('ws:') && !isThisComputer(server)) {
       err(t('This page was opened from a website, so the browser only lets it reach wss:// servers. Save the file and open it from your computer.'))
       return
@@ -144,6 +156,7 @@ export function openServerDialog(host: ServerUiHost): void {
     say.textContent = t('Connecting to {server}…', { server })
     const got = await host.move(server)
     host.changed()
+    if (!dlg.isOpen) return // given up, and nothing was changed
     if (got === 'ok') {
       if (was && was !== server) left.set(docId, was)
       dlg.close()
@@ -151,11 +164,12 @@ export function openServerDialog(host: ServerUiHost): void {
       return
     }
     for (const c of controls) c.disabled = false
+    if (got === 'cancelled') { say.textContent = ''; return }
     const now = host.server()
-    const text = t('No sync server answered at {server}. Check the address, and that the server is running.', { server }) + ' ' +
-      (now ? t('This document still uses {server}.', { server: now }) : t('This document still has no server.'))
-    // the dialog may have been closed while the server was being tried
-    if (dlg.isOpen) { err(text); input.focus() } else host.toast(text)
+    err(t('No sync server answered at {server}. Check the address, and that the server is running.', { server }) + ' ' +
+      (upgraded ? t('Without ws:// or wss:// in front, the encrypted wss:// address was tried.') + ' ' + numeric() + ' ' : '') +
+      (now ? t('This document still uses {server}.', { server: now }) : t('This document still has no server.')))
+    input.focus()
   }
 
   dlg.open()
