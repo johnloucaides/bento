@@ -6,11 +6,12 @@ server as one file you start yourself. It needs no internet and no account.
 
 ## Start it
 
-You need [Node](https://nodejs.org) 22.13 or newer. Installing Node is the only
-step that needs the internet.
+You need [Node](https://nodejs.org) 22.13 or newer, and the server file. Getting
+those two needs the internet once. Running the server does not.
 
-1. Get `bento-sync-server-v0.1.0.mjs` (see [Build the file](#build-the-file)) and
-   put it in a folder of its own.
+1. Get `bento-sync-server-v0.1.0.mjs` and put it in a folder of its own. If
+   someone gave you the file, that is all. There is no download page for it yet, so
+   otherwise make it yourself: see [Build the file](#build-the-file).
 2. Open a terminal in that folder and type:
 
    ```sh
@@ -50,6 +51,14 @@ password removed first; you can put it back afterwards.
 A document that has never been saved has no keys yet. Save it once, then choose
 the saved file.
 
+**Pictures when you change servers.** Large pictures are kept on the server beside
+the document. When someone who has a picture opens their copy, the app puts it on
+the new server if it is missing there, and the others get it within a few minutes.
+Until such a person has opened theirs, others see an empty box. Files saved by
+bento/slides 1.3.3 or older carry the older app, which does not do this: before you
+change servers, have everyone open the document and save it, so that each copy holds
+all the pictures.
+
 ## Let other people on your network use it
 
 ```sh
@@ -81,11 +90,17 @@ private networks.
 ## Your data
 
 Everything is in the folder `bento-sync-data`, beside the server file. To back it up
-or move it, stop the server and copy the whole folder. Deleting it does not harm
-any document: each file holds its own content.
+or move it, stop the server and copy the whole folder.
+
+Each file holds its own content, so deleting the folder does not change any file.
+But a copy only holds what it had when it was saved. If someone added a picture
+after you last saved yours, you get it from the server, or, once the server has
+lost it, from the next person who opens a copy that has it (see **Pictures when you
+change servers** above). The same goes for text.
 
 A document that nobody opens for 30 days is forgotten by the server, as on the
-public one. The file is not affected, and opening it brings it back.
+public one, and its pictures with it. Opening a copy brings back what that copy
+holds.
 
 ## What is safe, and what is not
 
@@ -94,9 +109,11 @@ public one. The file is not affected, and opening it brings it back.
   send.
 - Anyone who has a copy of a document can open it, as with the public server.
 - With `--lan`, anyone on the network can connect and take up space, but cannot
-  open a document they have no copy of. There are limits on connections, speed and
-  disk use (20 GB). Do not use it on a network you do not trust, and do not open it
-  to the internet: it has no `https` of its own.
+  open a document they have no copy of. There are limits on connections, speed,
+  memory and disk use. At 20 GB the server stores no more edits or pictures, and its
+  page says so; documents keep their changes and send them again later. Do not use
+  it on a network you do not trust, and do not open it to the internet: it has no
+  `https` of its own.
 - Other websites cannot use it. There is one gap: a document opened as a file looks
   the same to the server as a page that hides where it comes from. Such a page could
   take up space. It could not read or change your documents.
@@ -105,10 +122,20 @@ Tested with Chromium. Firefox and Safari have not been tried yet.
 
 ## Build the file
 
-```sh
-npm ci --prefix slides                # once, for the bundler
-node scripts/build-local-sync.mjs     # writes server/local-sync/dist/
-```
+This needs the internet once, for the project and its build tool.
+
+1. Download the project: on <https://github.com/johnloucaides/bento>, press **Code**,
+   then **Download ZIP**, and unpack it.
+2. Open a terminal in the unpacked folder, the one that contains `README.md`, and
+   type:
+
+   ```sh
+   npm ci --prefix slides                # once, for the build tool
+   node scripts/build-local-sync.mjs
+   ```
+
+3. The server file and the three `start-…` files are now in `server/local-sync/dist/`.
+   Copy them to a folder of their own. Other people need only those, not the project.
 
 The relay inside it is `server/sync-worker/src/worker.js`, unchanged. The code around
 it is in `server/local-sync/src/`, and

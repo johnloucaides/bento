@@ -18698,5 +18698,17 @@ and its mutant rig.
   a folder sends; a sandboxed frame sends the same, and could take up space but knows no room or token.
 - **A document's address is not overridden.** The room address stays in the file, so the server's page makes a copy
   that points here instead of adding a setting to every app. Shipped shells work as they are.
+- **Memory goes to whoever uses little of it.** Each address has a share, a message has two minutes to be complete,
+  and when there is too much the connection holding the most is dropped. Dropping the one that spoke last let one
+  computer lock everyone else out with messages it never finished.
+- **The disk limit is where things are stored,** not where rooms are opened: past it an edit is answered with the
+  relay's own `storage-failed`, which clients keep and send again. A snapshot no larger than what it replaces is
+  still taken, because that is how a room gets smaller.
+- **A picture reference is not proof that the picture is there.** `blobs.<key>` said "uploaded once", so after a room
+  expired, its data was deleted or the document moved, nobody uploaded again and a copy older than the picture never
+  got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time, one in all on a
+  reconnect) and puts back what is missing; a copy that lacks one asks again, less and less often. This is in the
+  kernel session, because the public relay's 30-day expiry has the same hole. Rejected: dropping the references in
+  the copy tool, which would help one of the three cases and rewrite synced state.
 - **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while
   the server was off gets another hour after the start, and opening its document renews it.

@@ -74,6 +74,7 @@ export function statusPage(s) {
 <h1>bento sync server</h1>
 <p><span class="dot">&#9679;</span> Running. ${many(s.connections, 'open connection')}, ${many(s.rooms, 'document')} remembered, ${size(s.bytes)} on disk.</p>
 ${s.trouble ? `<p class="bad"><strong>It could not save just now:</strong> ${esc(s.trouble)}. Is the disk full? Open documents keep their changes and send them again.</p>` : ''}
+${s.full ? '<p class="bad"><strong>This server is full.</strong> It stores no new changes. Open documents keep theirs. To make space, stop the server, delete or move away its data folder, and start it again: documents hold their own content and put it back when they are opened.</p>' : ''}
 <h2>Address for documents</h2>
 <ul>${choices.map(([a, who]) => `<li><code>${esc(a)}</code> ${who}</li>`).join('')}</ul>
 <p>${s.lan

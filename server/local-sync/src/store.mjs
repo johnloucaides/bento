@@ -14,18 +14,26 @@
 // A room's writes go through two layers: `current` (the message being handled)
 // and `pending` (finished, waiting for the shared disk write). Reads look
 // through both, then at the disk.
+//
+// The disk limit is kept here too, because this is where everything that is
+// stored passes: see `RoomStorage.put`.
 
 import { createRequire } from 'node:module'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { open, rename, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
+import stream, { Readable } from 'node:stream'
 
+// not from 'node:stream/promises': see the note on node:buffer in ws.mjs
+const { pipeline } = stream.promises ?? {}
 const GONE = Symbol('deleted')
 const layer = () => ({ wiped: false, map: new Map(), alarm: undefined })
 const empty = (l) => !l.wiped && l.map.size === 0 && l.alarm === undefined
+
+/** Values up to this size are bookkeeping (counts, alarms, a token): they are
+ *  written even past the disk limit, or a full server could not free anything. */
+const SMALL = 4096
 
 /** Opens (or makes) the data folder. Throws with .code 'IN_USE' when another server has it. */
 export class Store {
@@ -71,8 +79,21 @@ export class Store {
     this.dirty = new Set()
     this.waiting = []
     this.timer = null
-    this.blobs = new Pictures(join(dir, 'pictures'))
+    this.limit = Infinity
+    this.unsaved = 0 // bytes accepted and not yet in the file
+    this.measure()
+    this.blobs = new Pictures(join(dir, 'pictures'), (n) => this.fits(n))
   }
+
+  /** What the rooms take up. Pages SQLite has free do not count: it fills those
+   *  before it makes the file longer. */
+  measure() {
+    const n = (what) => Object.values(this.db.prepare(`PRAGMA ${what}`).get())[0]
+    this.roomBytes = (n('page_count') - n('freelist_count')) * n('page_size')
+  }
+
+  /** Is there space for `n` more bytes under the limit? */
+  fits(n) { return this.roomBytes + this.unsaved + this.blobs.bytes + this.blobs.coming + n <= this.limit }
 
   room(name) { return new RoomStorage(this, name) }
   has(name) { return this.q.room.get(name) !== undefined }
@@ -126,6 +147,7 @@ export class Store {
       this.db.exec('COMMIT')
     } catch (e) {
       try { this.db.exec('ROLLBACK') } catch { /* nothing open */ }
+      this.unsaved = 0
       for (const st of dirty) st.fail()
       for (const w of waiting) w.reject(e)
       return
@@ -134,6 +156,8 @@ export class Store {
     for (const st of dirty) st.pending = layer()
     for (const w of waiting) w.resolve()
     if (freed) { try { this.db.exec('PRAGMA incremental_vacuum(512)') } catch { /* space comes back later */ } }
+    this.unsaved = 0
+    this.measure()
   }
 
   close() {
@@ -155,7 +179,7 @@ class RoomStorage {
 
   // --- around one message (host.mjs) ------------------------------------------
 
-  begin() { this.current = layer(); this.startedAt = this.failures }
+  begin() { this.current = layer(); this.startedAt = this.failures; this.full = false }
 
   /** Keep what this message wrote. False: a disk write failed under it, or it threw. */
   end(keep = true) {
@@ -167,6 +191,7 @@ class RoomStorage {
       for (const [k, v] of c.map) this.pending.map.set(k, v)
       if (c.alarm !== undefined) this.pending.alarm = c.alarm
     }
+    for (const v of c.map.values()) if (v !== GONE) this.store.unsaved += v.length
     return true
   }
 
@@ -190,7 +215,33 @@ class RoomStorage {
     return row === undefined ? undefined : JSON.parse(row.value)
   }
 
-  async put(key, value) { this.current.map.set(key, JSON.stringify(value)) }
+  /**
+   * Past the disk limit nothing of any size is stored. The relay expects that a
+   * put of an edit or a snapshot can fail and tells the sender by name
+   * ('storage-failed'), after which the document keeps the edit and sends it
+   * again when it reconnects. It expects no such thing of its other puts, so
+   * for those `full` is raised and host.mjs drops the whole message.
+   *
+   * A snapshot that takes no more space than what it replaces is let through:
+   * it is how a full room gets smaller.
+   */
+  async put(key, value) {
+    const text = JSON.stringify(value)
+    if (text.length > SMALL && !this.store.fits(text.length) && !(key === 'snap' && await this.frees(value, text.length))) {
+      if (key !== 'snap' && !key.startsWith('op:')) this.full = true
+      throw Object.assign(new Error('this server is full'), { code: 'FULL' })
+    }
+    this.current.map.set(key, text)
+  }
+
+  /** Storing this snapshot removes the edits it covers and the one before it. */
+  async frees(snap, length) {
+    const old = await this.get('snap')
+    let gone = old ? JSON.stringify(old).length : 0
+    const covered = await this.list({ start: 'op:', end: `op:${String(snap.q + 1).padStart(10, '0')}` })
+    for (const op of covered.values()) gone += JSON.stringify(op).length
+    return length <= gone
+  }
 
   async delete(keys) {
     for (const k of Array.isArray(keys) ? keys : [keys]) this.current.map.set(k, GONE)
@@ -224,10 +275,12 @@ class RoomStorage {
  * addresses that differ only in case stay two files on macOS and Windows.
  */
 export class Pictures {
-  constructor(dir) {
+  /** `fits(n)`: may `n` more bytes be stored? */
+  constructor(dir, fits = () => true) {
     this.dir = dir
+    this.fits = fits
     this.bytes = 0
-    this.limit = Infinity
+    this.coming = 0 // announced by uploads that are under way
     this.turn = Promise.resolve()
     for (const sub of readdirSync(dir, { withFileTypes: true })) {
       if (!sub.isDirectory()) continue
@@ -257,9 +310,16 @@ export class Pictures {
     } catch (e) { await fh.close().catch(() => {}); throw e }
   }
 
-  /** `body` is a stream. The file appears whole or not at all. */
+  /** `body` is the request, a stream. The file appears whole or not at all. The
+   *  relay has checked its content-length, and Node holds the sender to it. */
   async put(key, body) {
-    if (this.bytes > this.limit) throw new Error('picture storage is full')
+    const size = Number(body.headers?.['content-length']) || 0
+    if (!this.fits(size)) throw new Error('picture storage is full')
+    this.coming += size
+    try { await this.store(key, body) } finally { this.coming -= size }
+  }
+
+  async store(key, body) {
     const to = this.path(key)
     const part = `${to}.${randomBytes(6).toString('hex')}.part`
     mkdirSync(join(to, '..'), { recursive: true, mode: 0o700 })

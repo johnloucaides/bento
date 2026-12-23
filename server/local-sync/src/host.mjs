@@ -17,13 +17,14 @@
 import { createServer } from 'node:http'
 import { hostname, networkInterfaces } from 'node:os'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
+import stream, { Readable } from 'node:stream'
 import worker, { Room } from '../../sync-worker/src/worker.js'
 import { Store } from './store.mjs'
 import { acceptKey, Budget, handshakeProblem, WsConn } from './ws.mjs'
 import { statusPage } from './page.mjs'
 
+// not from 'node:stream/promises': see the note on node:buffer in ws.mjs
+const { pipeline } = stream.promises ?? {}
 const MB = 1024 * 1024
 
 /** Every limit, in one place. Tests lower them; people have no need to. */
@@ -36,6 +37,13 @@ export const LIMITS = {
   backlog: 128 * MB,
   /** All of it together, in and out. */
   memory: 512 * MB,
+  /** One address's part of that, so one computer cannot use it all up. Two
+   *  windows can open a full room at the same moment. */
+  memoryPerAddress: 256 * MB,
+  /** Messages one address has begun and not finished. */
+  unfinishedPerAddress: 64 * MB,
+  /** A message has to be complete this long after it began. */
+  messageMs: 120_000,
   /** A computer that takes nothing for this long is cut off. */
   stallMs: 60_000,
   /** Silence after which a connection is gone; it is pinged at half of this. */
@@ -49,8 +57,9 @@ export const LIMITS = {
   /** Messages from one connection waiting for the relay. */
   queue: 256,
   queueBytes: 8 * MB,
-  /** New documents are refused past either of these; documents already here go on. */
+  /** New documents are refused past either of these. */
   rooms: 20_000,
+  /** Edits and pictures stop being stored here as well (store.mjs, `put`). */
   disk: 20 * 1024 * MB,
   /** A room whose 30 days ran out while the server was off gets this long for
    *  someone to come back to it. */
@@ -135,6 +144,8 @@ class LiveRoom {
       let result
       let error = null
       try { result = await fn(this.object) } catch (e) { error = e }
+      // the relay swallows what a message throws; this one has to be known here
+      if (this.storage.full) error ??= Object.assign(new Error('this server is full'), { code: 'FULL' })
       const out = this.outbox
       this.outbox = []
       // A connection the relay refused must not leave a room behind: one that
@@ -166,6 +177,9 @@ class LiveRoom {
 // --- the server ------------------------------------------------------------------
 
 const loopback = (ip) => ip === '::1' || /^(?:::ffff:)?127\./.test(ip)
+/** A web address's host name that is this computer. NOT `loopback`: a name can
+ *  begin with "127." and belong to anyone (127.0.0.1.example.com). */
+const loopbackName = (h) => h === 'localhost' || h === '[::1]' || (isIP(h) === 4 && h.startsWith('127.'))
 const plainIp = (ip) => String(ip ?? '').replace(/^::ffff:/, '')
 
 /** The path the relay will see: `..` and its disguises are resolved before we look. */
@@ -198,11 +212,11 @@ export class LocalRelay {
     this.version = o.version ?? 'dev'
     this.log = o.log ?? (() => {})
     this.store = new Store(o.dir)
-    this.store.blobs.limit = this.limits.disk
+    this.store.limit = this.limits.disk
     this.rooms = new Map()
     this.alarms = new Map(this.store.alarms())
     this.conns = new Map() // WsConn → address
-    this.perAddress = new Map()
+    this.perAddress = new Map() // address → what its connections hold
     this.recent = new Map()
     this.budget = new Budget(this.limits.memory)
     this.trouble = null // the last disk problem, for the status page
@@ -344,7 +358,7 @@ export class LocalRelay {
     if (this.origins.has(o)) return true
     try {
       const u = new URL(o)
-      return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '[::1]' || loopback(u.hostname))
+      return u.protocol === 'http:' && loopbackName(u.hostname)
     } catch { return false }
   }
 
@@ -408,17 +422,14 @@ export class LocalRelay {
     const ip = plainIp(req.socket.remoteAddress)
     const name = /^\/d\/([A-Za-z0-9._-]{1,80})$/.exec(pathOf(req))?.[1]
     if (!name) return refuse(404, 'not found')
-    const mine = this.perAddress.get(ip) ?? 0
-    if (this.stopping || this.conns.size >= this.limits.connections || mine >= this.limits.connectionsPerAddress) return refuse(503, 'too many connections')
-    if ((this.store.rooms >= this.limits.rooms || this.store.size() >= this.limits.disk) && !this.store.has(name)) {
+    const mine = this.perAddress.get(ip) ?? { count: 0, share: new Budget(this.limits.memoryPerAddress, this.limits.unfinishedPerAddress, this.budget) }
+    if (this.stopping || this.conns.size >= this.limits.connections || mine.count >= this.limits.connectionsPerAddress) return refuse(503, 'too many connections')
+    if ((this.store.rooms >= this.limits.rooms || !this.store.fits(1)) && !this.store.has(name)) {
       return refuse(507, 'this server is full')
     }
-    this.perAddress.set(ip, mine + 1)
-    const release = () => {
-      const n = this.perAddress.get(ip) - 1
-      if (n > 0) this.perAddress.set(ip, n)
-      else this.perAddress.delete(ip)
-    }
+    this.perAddress.set(ip, mine)
+    mine.count++
+    const release = () => { if (--mine.count === 0) this.perAddress.delete(ip) }
     const room = this.roomFor(name)
     let out
     try { out = await worker.fetch(this.relayRequest(req), this.env) } catch { out = { status: 500 } }
@@ -441,7 +452,7 @@ export class LocalRelay {
     let since = Date.now()
     let count = 0
     const conn = new WsConn(socket, {
-      maxMessage: this.limits.message, maxBacklog: this.limits.backlog, stallMs: this.limits.stallMs, budget: this.budget,
+      maxMessage: this.limits.message, maxBacklog: this.limits.backlog, stallMs: this.limits.stallMs, budget: mine.share,
       on: {
         message: (data) => {
           const now = Date.now()
@@ -452,12 +463,15 @@ export class LocalRelay {
           const size = data.length
           waiting++
           waitingBytes += size
-          this.budget.used += size
+          conn.queue(size)
           if (waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
-          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data)).catch(() => {}).then(() => {
+          room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data)).catch((e) => {
+            // what the relay says itself when an edit cannot be stored
+            if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
+          }).then(() => {
             waiting--
             waitingBytes -= size
-            this.budget.used -= size
+            conn.queue(-size)
             if (waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume()
           })
         },
@@ -474,7 +488,7 @@ export class LocalRelay {
     const now = Date.now()
     for (const c of this.conns.keys()) {
       const quiet = now - c.heard
-      if (c.stalled(now) || (quiet > this.limits.silenceMs && !c.paused)) c.terminate()
+      if (c.stalled(now) || c.dawdling(now, this.limits.messageMs) || (quiet > this.limits.silenceMs && !c.paused)) c.terminate()
       else if (quiet > this.limits.silenceMs / 2) c.ping()
     }
     for (const [ip, r] of this.recent) if (now - r.since > 10_000) this.recent.delete(ip)
@@ -498,7 +512,7 @@ export class LocalRelay {
     return {
       version: this.version, lan: this.lan, addresses: this.addresses(), local,
       connections: this.conns.size, rooms: this.store.rooms, bytes: this.store.size(),
-      dir: local ? this.store.dir : null, trouble: this.trouble && Date.now() - this.trouble.at < 600_000 ? this.trouble.message : null,
+      dir: local ? this.store.dir : null, full: !this.store.fits(1), trouble: this.trouble && Date.now() - this.trouble.at < 600_000 ? this.trouble.message : null,
     }
   }
 }

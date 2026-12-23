@@ -12,6 +12,10 @@
 // is not minified: whoever runs a server on their network can read it. It
 // imports nothing but Node's own modules, and this script refuses to finish if
 // that ever stops being true.
+//
+// It is written for an older Node than it needs (--target): one that cannot
+// even read the file would answer with a syntax error, not with "this needs
+// Node 22.13". The part that needs a new Node is loaded after that check.
 
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,7 +37,7 @@ const file = join(out, `${name}.mjs`)
 mkdirSync(out, { recursive: true })
 const meta = join(out, `.${name}.meta.json`)
 execFileSync(esbuild, [
-  join(src, 'src/main.mjs'), '--bundle', '--platform=node', '--format=esm', '--target=node22', '--charset=utf8', '--log-level=warning',
+  join(src, 'src/main.mjs'), '--bundle', '--platform=node', '--format=esm', '--target=node14.13.1', '--charset=utf8', '--log-level=warning',
   `--define:__VERSION__=${JSON.stringify(version)}`, `--metafile=${meta}`, `--outfile=${file}`,
   `--banner:js=#!/usr/bin/env node\n// bento sync server ${version}. MIT License, Copyright (c) 2026 The Bento authors.\n// Start it with:  node ${name}.mjs   (Node 22.13 or newer)`,
 ], { stdio: 'inherit' })

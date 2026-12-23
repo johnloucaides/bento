@@ -9,7 +9,9 @@
 // 125 bytes, and a peer that stops reading is cut off instead of queued for.
 
 import { createHash } from 'node:crypto'
-import { isUtf8 } from 'node:buffer'
+// not { isUtf8 }: an old Node has none, and would stop at this line before
+// main.mjs can say that it is too old
+import * as buffer from 'node:buffer'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 export const acceptKey = (key) => createHash('sha1').update(key + GUID).digest('base64')
@@ -48,9 +50,46 @@ function encode(text) {
   return lastBytes
 }
 
-/** Bytes held by every connection of one server, in and out. */
+/**
+ * Bytes held in memory by a group of connections, in and out: all of them, or
+ * those of one address (`parent` is then the budget for all).
+ *
+ * When there is too much, the connection that holds the MOST is dropped, not the
+ * one that happened to speak: otherwise whoever fills the memory stays, and
+ * everyone else is disconnected in turn.
+ */
 export class Budget {
-  constructor(max) { this.max = max; this.used = 0 }
+  constructor(max, maxUnfinished = Infinity, parent = null) {
+    this.max = max
+    this.maxUnfinished = maxUnfinished
+    this.parent = parent
+    this.used = 0
+    this.unfinished = 0 // the part of it that is messages not complete yet
+    this.leaving = 0 // the part held for connections already dropped: it is going by itself
+    this.conns = new Set()
+  }
+
+  add(n, unfinished = 0) {
+    this.used += n
+    this.unfinished += unfinished
+    this.parent?.add(n, unfinished)
+  }
+  depart(n) { this.leaving += n; this.parent?.depart(n) }
+  join(c) { this.conns.add(c); this.parent?.join(c) }
+  leave(c) { this.conns.delete(c); this.parent?.leave(c) }
+
+  /** Drop connections until it fits. */
+  settle() {
+    while (this.unfinished > this.maxUnfinished && this.#drop((c) => c.unfinished)) { /* the next */ }
+    while (this.used - this.leaving > this.max && this.#drop((c) => c.unfinished + c.backlog + c.queued)) { /* the next */ }
+    this.parent?.settle()
+  }
+  #drop(holds) {
+    let worst = null
+    for (const c of this.conns) if (holds(c) > (worst ? holds(worst) : 0)) worst = c
+    worst?.evict()
+    return worst !== null
+  }
 }
 
 /**
@@ -69,6 +108,8 @@ export class WsConn {
     this.buffered = 0
     this.msg = null // the fragmented message being assembled: { op, buf, len }
     this.held = 0 // bytes of `msg` counted against the budget
+    this.queued = 0 // bytes handed over and not yet dealt with (host.mjs)
+    this.begun = null // when the message that is not complete yet began
     this.backlog = 0 // bytes written and not yet taken by the network
     this.moved = Date.now() // when the peer last took bytes
     this.heard = Date.now() // when the peer last sent any
@@ -76,6 +117,7 @@ export class WsConn {
     this.broken = false // no more input is read
     this.gone = false
     this.paused = false
+    budget.join(this)
     socket.setNoDelay(true)
     socket.setTimeout(0)
     socket.on('data', (b) => this.#data(b))
@@ -85,12 +127,46 @@ export class WsConn {
       if (this.gone) return
       this.gone = true
       clearTimeout(this.closeTimer)
-      this.budget.used -= this.held + this.backlog + this.buffered
-      this.held = this.backlog = this.buffered = 0
-      this.chunks = []
-      this.msg = null
+      this.#release()
       this.on.close()
     })
+  }
+
+  /** Bytes of messages that are not complete. */
+  get unfinished() { return this.buffered + this.held }
+
+  /** `n` bytes more, or fewer, of its messages wait for their room. */
+  queue(n) {
+    this.queued += n
+    this.budget.add(n)
+    if (this.released) this.budget.depart(n)
+    else if (n > 0) this.budget.settle()
+  }
+
+  /** Give back everything it holds. It neither reads nor writes after this. */
+  #release() {
+    if (this.released) return
+    this.budget.depart(this.queued)
+    this.budget.leave(this)
+    this.budget.add(-this.unfinished - this.backlog, -this.unfinished)
+    this.held = this.backlog = this.buffered = 0
+    this.chunks = []
+    this.msg = null
+    this.broken = this.closing = this.released = true
+  }
+
+  /** Too much is held and this one holds the most: 'busy', and hang up. */
+  evict() {
+    // behind a backlog a goodbye would never arrive
+    if (!this.closing && !this.backlog) {
+      const why = Buffer.from('..busy')
+      why.writeUInt16BE(1013, 0)
+      this.socket.write(Buffer.concat([header(OP.CLOSE, why.length), why]))
+      this.socket.end()
+      this.closeTimer = setTimeout(() => this.terminate(), 1000)
+      this.closeTimer.unref()
+    } else this.terminate()
+    this.#release()
   }
 
   // --- out -------------------------------------------------------------------
@@ -113,6 +189,8 @@ export class WsConn {
     this.#write(OP.CLOSE, body)
     this.closing = true
     this.msg = null
+    this.budget.add(-this.held, -this.held)
+    this.held = 0
     this.resume() // the peer's own close frame has to be read
     this.closeTimer = setTimeout(() => this.terminate(), 5000)
     this.closeTimer.unref()
@@ -123,16 +201,23 @@ export class WsConn {
   /** Called now and then: has the peer stopped taking what it is sent? */
   stalled(now) { return this.backlog > 0 && now - this.moved > this.stallMs }
 
+  /** Has it been sending one message for too long? A server that is not reading
+   *  (paused) has itself to blame for the wait. */
+  dawdling(now, max) { return this.begun !== null && !this.paused && now - this.begun > max }
+
   #write(op, payload) {
+    if (this.released) return
     const size = payload.length + 10
-    if (this.backlog + size > this.maxBacklog || this.budget.used + size > this.budget.max) { this.terminate(); return }
+    if (this.backlog + size > this.maxBacklog) { this.terminate(); return }
     if (this.backlog === 0) this.moved = Date.now()
     this.backlog += size
-    this.budget.used += size
+    this.budget.add(size)
+    this.budget.settle()
+    if (this.released) return // it was this one
     const done = () => {
-      if (this.gone) return // the close handler gave the whole backlog back
+      if (this.released) return // the whole backlog was given back
       this.backlog -= size
-      this.budget.used -= size
+      this.budget.add(-size)
       this.moved = Date.now()
     }
     const head = header(op, payload.length)
@@ -146,6 +231,7 @@ export class WsConn {
   resume() {
     if (!this.paused) return
     this.paused = false
+    this.begun = null
     this.socket.resume()
     setImmediate(() => this.#parse())
   }
@@ -156,9 +242,10 @@ export class WsConn {
     if (this.broken) return // nothing after a fatal error or a close is read
     this.chunks.push(b)
     this.buffered += b.length
-    this.budget.used += b.length
-    if (this.budget.used > this.budget.max) return this.#fail(1013, 'busy')
+    this.budget.add(b.length, b.length)
+    // complete messages are taken out before it is asked who holds too much
     this.#parse()
+    this.budget.settle()
   }
 
   #peek(n) {
@@ -168,7 +255,7 @@ export class WsConn {
 
   #take(n) {
     this.buffered -= n
-    this.budget.used -= n
+    this.budget.add(-n, -n)
     if (n === 0) return EMPTY
     const first = this.chunks[0]
     if (first.length > n) { this.chunks[0] = first.subarray(n); return first.subarray(0, n) }
@@ -190,14 +277,15 @@ export class WsConn {
 
   #fail(code, reason) {
     this.chunks = []
-    this.budget.used -= this.buffered
+    this.budget.add(-this.buffered, -this.buffered)
     this.buffered = 0
+    this.begun = null
     this.broken = true
     this.close(code, reason)
     this.socket.end()
   }
 
-  #parse() {
+  #frames() {
     while (!this.gone && !this.broken && !this.paused && this.buffered >= 2) {
       let h = this.#peek(2)
       const fin = (h[0] & 0x80) !== 0
@@ -228,6 +316,12 @@ export class WsConn {
     }
   }
 
+  #parse() {
+    this.#frames()
+    // still something of a message here: it began now, or before
+    this.begun = this.buffered || this.msg ? this.begun ?? Date.now() : null
+  }
+
   #fragment(op, data, fin) {
     if (this.closing) return // we said goodbye: nothing more is delivered
     let whole = data
@@ -238,22 +332,22 @@ export class WsConn {
       if (need > m.buf.length) {
         const grown = Buffer.allocUnsafe(Math.min(this.maxMessage, Math.max(need, m.buf.length * 2, 4096)))
         m.buf.copy(grown, 0, 0, m.len)
-        this.budget.used += grown.length - m.buf.length
+        this.budget.add(grown.length - m.buf.length, grown.length - m.buf.length)
         this.held += grown.length - m.buf.length
         m.buf = grown
       }
       data.copy(m.buf, m.len)
       m.len = need
-      if (this.budget.used > this.budget.max) return this.#fail(1013, 'busy')
       if (!fin) return
       whole = m.buf.subarray(0, m.len)
       op = m.op
       this.msg = null
-      this.budget.used -= this.held
+      this.budget.add(-this.held, -this.held)
       this.held = 0
     }
+    this.begun = null
     if (op === OP.BINARY) return this.on.message(new Uint8Array(whole))
-    if (!isUtf8(whole)) return this.#fail(1007, 'not utf-8')
+    if (!buffer.isUtf8(whole)) return this.#fail(1007, 'not utf-8')
     this.on.message(whole.toString('utf8'))
   }
 
@@ -262,7 +356,7 @@ export class WsConn {
     if (op === OP.PONG) return
     // the peer's close: answer it if we did not start it, then hang up
     const code = data.length >= 2 ? data.readUInt16BE(0) : 1005
-    if (data.length === 1 || (data.length >= 2 && !validCode(code)) || !isUtf8(data.subarray(2))) return this.#fail(1002, 'bad close')
+    if (data.length === 1 || (data.length >= 2 && !validCode(code)) || !buffer.isUtf8(data.subarray(2))) return this.#fail(1002, 'bad close')
     if (!this.closing) this.close(code === 1005 ? 1000 : code)
     this.broken = true
     this.socket.end()

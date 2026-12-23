@@ -17,6 +17,10 @@
 //   [frames]   the WebSocket framing, against raw bytes and Node's own client
 //   [floods]   connections, messages and readers that never read are bounded,
 //              and a refused connection leaves no room behind
+//   [memory]   who fills it with messages they never finish is dropped, not the
+//              person who types; from one address or from many
+//   [disk]     past the limit edits and pictures are refused by name, what is
+//              there stays, and a snapshot makes space again
 //   [stored]   an ack means stored: kill -9 straight after it, and the edit is
 //              there; a full disk is never acknowledged, and recovers
 //   [expiry]   30 idle days end a room and its pictures; time the server was
@@ -72,8 +76,8 @@ async function join_(port, room, { tok = TOK, query = '', headers, wait = true }
 }
 
 /** A client of raw bytes, for what no real client would send. */
-async function raw(port, room = 'rRAW', { headers = '', tok = TOK } = {}) {
-  const s = net.connect(port, '127.0.0.1')
+async function raw(port, room = 'rRAW', { headers = '', tok = TOK, from } = {}) {
+  const s = net.connect({ port, host: '127.0.0.1', localAddress: from })
   const c = { s, in: Buffer.alloc(0), closed: false }
   s.on('error', () => {})
   s.on('close', () => { c.closed = true })
@@ -157,6 +161,13 @@ try {
   const relaySrc = readFileSync(join(root, 'server/sync-worker/src/worker.js'), 'utf8')
   const mustHave = [...relaySrc.matchAll(/ctl === '(\w+)'|code, '([\w-]+)'|refuse\(ws, '([\w-]+)'/g)].map((m) => m[1] ?? m[2] ?? m[3])
   ok(mustHave.length > 8 && mustHave.every((w) => built.includes(`"${w}"`)) && have.size > 500, `the relay inside it is server/sync-worker’s (${new Set(mustHave).size} protocol words found)`)
+  // An old Node reads the whole file before any of it runs: a name its modules do not
+  // have, or syntax it does not know, and the person sees that instead of "too old".
+  // Run by hand on 14.21, 16.20, 18.12, 20.20 and 23.3; these are what broke it there.
+  const names14 = 'createHash createReadStream createRequire createServer createWriteStream dirname fileURLToPath hostname isIP join mkdirSync networkInterfaces open randomBytes Readable readdirSync rename resolve rmSync stat statSync unlink'.split(' ')
+  const taken = [...built.matchAll(/^import (?:\w+, )?\{([^}]+)\} from "(node:[\w/]+)"/gm)]
+  const tooNew = taken.flatMap((m) => m[1].split(',').map((n) => n.trim().split(' as ')[0]).filter((n) => !names14.includes(n)).map((n) => `${n} from ${m[2]}`))
+  ok(taken.length > 5 && !tooNew.length && !/from "node:(?:stream\/promises|sqlite)"/.test(built) && !/(?:\?\?|\|\||&&)=(?!=)/.test(built.replace(/(["'`/]).*?\1/g, '')), `an old Node can read the file ${tooNew.join(', ')}`)
   const alone = newDir() + '-alone'
   spawnSync('mkdir', ['-p', alone])
   const file = join(alone, `bento-sync-server-v${version}.mjs`)
@@ -175,6 +186,11 @@ try {
   ok(again.code === 1 && again.out.includes('already in use') && !again.out.includes('    at '), 'a second one on the same port says so in words')
   const two = await run(file, ['--port', String(await freePort())])
   ok(two.code === 1 && two.out.includes('already running'), 'and one on the same data folder too')
+  const pretend = (v) => {
+    const s = spawnSync(process.execPath, ['--import', `data:text/javascript,Object.defineProperty(process.versions,'node',{value:'${v}'})`, file, '--data', join(file, 'no')], { encoding: 'utf8', timeout: 10_000 }) // no such folder: past the check, it stops there
+    return s.stderr.includes(`needs Node 22.13 or newer. You have ${v}`) ? 'old' : s.stderr.includes('data folder could not be made') ? 'fine' : s.stderr
+  }
+  ok(['18.12.0', '22.12.0', '23.3.0'].every((v) => pretend(v) === 'old') && ['22.13.0', '23.4.0', '24.0.0'].every((v) => pretend(v) === 'fine'), 'a Node without the built-in SQLite is told which one is needed')
   const bad = await run(file, ['--prot', '1'])
   ok(bad.code === 1 && bad.out.includes('not an option'), 'an unknown option is refused, not ignored')
 
@@ -243,7 +259,8 @@ try {
     const from = async (origin) => [await knock(origin), String((await http(r.port, blob, { headers: { origin } })).status), String((await http(r.port, blob, { method: 'OPTIONS', headers: { origin } })).status)].join(' ')
     ok(await from('https://evil.example') === '403 403 403', 'a page of another website: no socket, no picture, no preflight')
     ok(await from('http://192.168.1.9') === '403 403 403', 'nor one of another machine')
-    for (const o of ['null', 'file://', 'http://localhost:5173', 'https://docs.example']) ok(await from(o) === '101 403 204', `${o} is let in (and still needs the document’s token)`)
+    for (const o of ['http://127.0.0.1.evil.example', 'http://127.0.0.1.evil.example:8787', 'http://127.evil.example', 'http://localhost.evil.example', 'https://127.0.0.1']) ok(await from(o) === '403 403 403', `${o}: refused, whatever its name begins with`)
+    for (const o of ['null', 'file://', 'http://localhost:5173', 'http://127.0.0.1:5173', 'http://[::1]:5173', 'https://docs.example']) ok(await from(o) === '101 403 204', `${o} is let in (and still needs the document’s token)`)
     for (const h of ['evil.example', 'localhost.evil.example', '']) ok((await http(r.port, '/', { headers: { host: h } })).status >= 400, `called "${h}": refused`)
     for (const h of [`localhost:${r.port}`, '127.0.0.1', `[::1]:${r.port}`]) ok((await http(r.port, '/', { headers: { host: h } })).status === 200, `called "${h}": answered`)
     await stop(r)
@@ -337,6 +354,77 @@ try {
     ok(await until(() => mute.closed, 3000), 'and so is one that never answers a ping')
     ok(quick.code === null, 'while one that does answer stays')
     await stop(r)
+  }
+
+  H('[memory] who fills it is who goes')
+  {
+    const edits = async (c, n, size) => { const had = c.got.filter((f) => f.ctl === 'ack').length; for (let x = 0; x < n; x++) { c.send(op(x, size)); await sleep(5) } return until(() => c.got.filter((f) => f.ctl === 'ack').length === had + n, 3000) }
+    /** starts a message of `size` and never sends its last bytes */
+    const hog = async (r, size, from) => { const c = await raw(r.port, 'rHOG', { from }); c.frame(0x81, Buffer.alloc(size - 10, 32), { len: size }); return c }
+    let r = await start({ limits: { unfinishedPerAddress: 2_500_000 } })
+    let person = await join_(r.port, 'rPERSON')
+    const hogs = []
+    for (let n = 0; n < 6; n++) hogs.push(await hog(r, 1_000_000))
+    await until(() => hogs.filter((h) => h.closed).length >= 4)
+    ok(hogs.filter((h) => !h.closed).length === 2 && hogs.find((h) => h.closed).frames().some((f) => f[0] === 8 && f[1].readUInt16BE(0) === 1013), 'six unfinished messages of 1 MB from one computer: those past its share are told "busy" and dropped')
+    ok(await edits(person, 5, 200_000) && person.code === null, 'and someone at the same computer goes on typing')
+    for (const h of hogs) h.s.destroy()
+    ok(await until(() => r.budget.used === 0) && r.budget.unfinished === 0 && r.budget.leaving === 0, 'the memory count comes back to nothing')
+    await stop(r)
+
+    if (process.platform === 'linux') { // where every 127.x.x.x is this computer
+      r = await start({ limits: { unfinishedPerAddress: 2_500_000, memory: 5_000_000 } })
+      person = await join_(r.port, 'rPERSON')
+      const many = []
+      for (let n = 0; n < 9; n++) many.push(await hog(r, 1_100_000, `127.0.0.${10 + n}`))
+      ok(await edits(person, 5, 200_000) && person.code === null, 'nine computers fill all of it together: the person who types stays, and is saved')
+      ok(await until(() => many.filter((h) => h.closed).length >= 5) && r.budget.used <= 5_000_000, `the ones who hold the most go (${many.filter((h) => h.closed).length} of 9)`)
+      for (const h of many) h.s.destroy()
+      ok(await until(() => r.budget.used === 0), 'and the count is right again')
+      await stop(r)
+    }
+
+    r = await start({ limits: { messageMs: 400, silenceMs: 1200 } })
+    const drip = await hog(r, 50_000)
+    person = await join_(r.port, 'rPERSON')
+    const until2 = Date.now() + 3000
+    while (!drip.closed && Date.now() < until2) { if (drip.s.writable) drip.s.write(Buffer.from([32])); person.send(op(1)); await sleep(60) }
+    ok(drip.closed && person.code === null, 'a message sent one byte at a time has a deadline; short ones for as long as you like do not')
+    await stop(r)
+  }
+
+  H('[disk] past the limit')
+  {
+    const limit = 3_000_000
+    const r = await start({ limits: { disk: limit } })
+    const c = await join_(r.port, 'rBIG'), other = await join_(r.port, 'rOTHER')
+    const refusals = () => c.got.filter((f) => f.ctl === 'refused')
+    const acks = () => c.got.filter((f) => f.ctl === 'ack').length
+    for (let n = 1; n <= 12; n++) c.send(op(n, 500_000))
+    await until(() => acks() + refusals().length === 12)
+    ok(acks() === 5 && refusals().length === 7 && refusals().every((f) => f.code === 'storage-failed') && refusals()[0].k === 'f6', `one document, 6 MB of edits, a limit of 3 MB: ${acks()} are stored and the others refused by name (${refusals()[0]?.code})`)
+    ok(r.store.roomBytes <= limit && c.code === null, `what is stored stays under it (${r.store.roomBytes}), and the connection stays up`)
+    other.send(op(1, 700_000))
+    ok((await other.find((f) => f.ctl === 'refused'))?.code === 'storage-failed', 'another document is told the same')
+    ok((await http(r.port, `/b/rBIG/${'z'.repeat(24)}?tok=${TOK}`, { method: 'PUT', headers: { 'content-length': 700_000 }, body: Buffer.alloc(700_000) })).status === 503 && r.store.blobs.bytes === 0 && r.store.blobs.coming === 0, 'and so is a picture')
+    c.send(op(13, 440_000)); await until(() => acks() === 6) // up to the edge
+    ok(!r.store.fits(100_000), 'the edge is reached')
+    // what the relay puts without expecting a refusal: all of the message is dropped
+    const put = await r.roomFor('rOTHER').run(async (o) => { await o.state.storage.put('show:opn', 7); await o.state.storage.put('show:snap', 'x'.repeat(600_000)).catch(() => {}) }).catch((e) => e.code)
+    ok(put === 'FULL' && await r.roomFor('rOTHER').storage.get('show:opn') === undefined, 'nothing else gets past it, whole or in part')
+    c.send({ k: 'grow', snap: 1, q: 1, i: 'iv', d: 'x'.repeat(900_000) })
+    ok((await c.find((f) => f.k === 'grow'))?.code === 'storage-failed', 'a snapshot larger than what it replaces is refused')
+    const seen = r.store.roomBytes
+    c.send({ k: 'snap', snap: 1, q: 6, i: 'iv', d: 'x'.repeat(900_000) })
+    ok(await until(() => r.store.roomBytes < seen - 1_500_000), 'one that replaces six edits is stored, and makes space')
+    const back = await join_(r.port, 'rBIG') // (the first one has used up what one connection may send)
+    ok(back.got[0]?.snap === 1 && back.got.at(-1).q === 6, 'someone who opens it now gets the snapshot')
+    back.send(op(14, 500_000))
+    ok((await back.find((f) => f.ctl === 'ack' || f.ctl === 'refused'))?.q === 7, 'and edits are stored again')
+    await stop(r)
+    const full = await start({ limits: { disk: 1000 } })
+    ok(statusPage(full.status(true)).html.includes('This server is full') && !(await join_(full.port, 'rNEW')).open, 'a full server says so on its page, and takes no new document')
+    await stop(full)
   }
 
   H('[expiry] 30 idle days')

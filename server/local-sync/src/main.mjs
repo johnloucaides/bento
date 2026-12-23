@@ -45,7 +45,8 @@ function options(argv) {
 async function main() {
   const o = options(process.argv.slice(2))
   const [major, minor] = process.versions.node.split('.').map(Number)
-  if (major < 22 || (major === 22 && minor < 13)) {
+  // node:sqlite came without a flag in 22.13 and in 23.4
+  if (major < 22 || (major === 22 && minor < 13) || (major === 23 && minor < 4)) {
     die(`This needs Node 22.13 or newer. You have ${process.versions.node}.\nGet the newest "LTS" from https://nodejs.org and start this again.`)
   }
   // Node 22 calls its built-in SQLite "experimental" in a warning on every start.
