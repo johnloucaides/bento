@@ -17,13 +17,17 @@ status is the authority. The first published version will say so here.
 - **You choose the sync server.** A new workbook no longer uses a server on its
   own: it connects to nothing until you enter the address of a server that you,
   or someone you trust, runs. Share now always shows which server is in use,
-  and lets you set it, change it, go back, or use none. If a new server does
-  not answer, the old one stays. A workbook that already has a server keeps it.
+  and lets you set it, change it, go back, or use none. The old server stays
+  in use until the new one has answered. A workbook that already has a server keeps it.
   After a change, everyone else must enter the new address or get a new copy.
 - **Reset access and "Save as new workbook…" keep the server you chose.** Both
   used to return to the default one.
-- **Pictures come back after a live session has expired.** A copy that holds a
-  picture the server no longer has now sends it again when it is opened.
+- **A sheet you add or delete reaches everyone.** In a live session a new sheet
+  reached only the people connected at that moment, and a deleted one nobody.
+  Someone who opens their copy later now gets both. A sheet of more than about
+  1 MB still reaches only the people connected.
+- **A workbook made with "Save as new workbook…" can go live at once.** It said
+  that it was live and connected to nothing until the file was opened again.
 - **Security: another file can no longer choose this workbook's server.** Local
   files share one browser storage, and dash read a server address from it.
 

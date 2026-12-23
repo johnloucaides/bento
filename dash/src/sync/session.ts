@@ -222,6 +222,10 @@ export class SyncSession {
     if (typeof store.beforePatch === 'function' && typeof store.afterPatch === 'function') {
       store.beforePatch((patches) => this.localPatches(patches))
       store.afterPatch(() => this.afterLocal())
+      // "Save as new workbook", or another file loaded: that is another document,
+      // with its own room. The session stayed on the old one, so a new workbook
+      // got no credentials and Go live connected to nothing.
+      store.on('doc', () => { if (store.doc.docId !== this.docId) this.attach() })
       return
     }
     const commit = store.commit.bind(store)
@@ -565,8 +569,9 @@ export class SyncSession {
    */
   stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET) {
     const c = doc.collab as CollabBlock | undefined
-    // off by choice, not merely because no server was ever chosen (kernel twin)
-    if (!c || (c.on === false && serverOf(c.room))) return
+    // off by choice, not merely because no server was ever chosen; a state the
+    // file already has is kept up to date (kernel twin)
+    if (!c || (c.on === false && serverOf(c.room) && !c.sync)) return
     const state = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {

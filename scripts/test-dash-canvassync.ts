@@ -574,11 +574,16 @@ const cell = (r: Replica, a1: string, sheet = 'c1'): CanvasCell | undefined => c
   // and narrowing it must never remove it.
   console.log('an unmapped patch still raises the snapshot flag…')
   const A = new Replica('A')
-  const ops = A.state.local(A.doc, [{ op: 'setSheet', id: 'c9', sheet: { id: 'c9', name: 'x', kind: 'canvas', cells: {} } } as unknown as Patch])
-  ok(ops.length === 0 && A.state.unsynced, 'setSheet — which no arm handles — flags a whole-state snapshot')
+  const ops = A.state.local(A.doc, [{ op: 'setView', id: 'v9' } as unknown as Patch])
+  ok(ops.length === 0 && A.state.unsynced, 'setView — which no arm handles — flags a whole-state snapshot')
+  A.state.unsynced = false
+  A.state.local(A.doc, [{ op: 'setSheet', id: 'c1', sheet: { ...A.doc.sheets.find((s) => s.id === 'c1')!, cells: {} } } as unknown as Patch])
+  ok(A.state.unsynced, 'and so does replacing what is in a sheet: only its settings have ops')
   A.state.unsynced = false
   A.state.local(A.doc, [{ op: 'setCanvasCells', sheet: 'c1', cells: { A1: { v: 'x' } } }])
   ok(!A.state.unsynced, 'and a handled spreadsheet patch does not')
+  const added = A.state.local(A.doc, [{ op: 'setSheet', id: 'c9', sheet: { id: 'c9', name: 'x', kind: 'canvas', cells: {} } } as unknown as Patch])
+  ok(added.length === 1 && added[0].op === 'ins' && !A.state.unsynced, 'nor does adding a sheet, which is an op that late joiners get too')
 }
 {
   // A ROW INSERT ON A SPREADSHEET, which is the case this rig cannot exercise

@@ -131,8 +131,9 @@ export function initCollab(store: Store, editor: Editor): void {
   // the instant of the click — the state itself is already flushed/diffed.
   let stampT: number | undefined;
   store.on(() => {
-    // …and while no server is chosen: a copy sent now may meet this one later
-    if (!sharingOn(hostStore(store)) && server()) return;
+    // …and while no server is chosen: a copy sent now may meet this one later;
+    // and once the file has a state, stampInto keeps it up to date
+    if (!sharingOn(hostStore(store)) && server() && !store.doc.collab?.sync) return;
     clearTimeout(stampT);
     stampT = setTimeout(() => session.stampInto(store.doc), 500) as unknown as number;
   });
@@ -265,6 +266,7 @@ export function initCollab(store: Store, editor: Editor): void {
     docId: () => store.doc.docId,
     server: () => server(),
     owner: () => !!store.doc.collab?.ownerPriv,
+    known: () => session.shareEligible(),
     move: (to) => setServer(session, hostStore(store), to),
     drop: () => dropServer(session, hostStore(store)),
     changed: () => { wireOnlineStatus(); repaint(); },

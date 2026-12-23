@@ -76,6 +76,7 @@ import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exp
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
+import '../../kernel/src/ui/server.css'
 import { createPanel, type Panel } from '../../kernel/src/ui/panel.ts'
 import '../../kernel/src/ui/panel.css'
 import { PropsPanel } from './props'

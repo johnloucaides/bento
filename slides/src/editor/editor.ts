@@ -1992,6 +1992,8 @@ export class Editor {
       docId: () => store.doc.docId,
       server: () => serverOf(store.doc.collab?.room),
       owner: () => !!store.doc.collab?.ownerPriv,
+      known: () => !!session?.shareEligible(),
+      audience: () => !!store.doc.collab?.audience,
       fixed: store.doc.collab?.role === 'audience',
       move: (server) => session ? setServer(session, store, server) : Promise.resolve('no-answer'),
       drop: () => { if (session) dropServer(session, store) },

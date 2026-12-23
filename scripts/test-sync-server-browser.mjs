@@ -15,10 +15,13 @@
  * script, not after its first save, and not the address another local file left
  * in the shared localStorage; its Live panel says there is no server; asking to
  * share asks for the server first; a bad address is explained; a good one goes
- * live and is shown; Reset access and "save as new" keep it. Then slides: a saved copy opened by someone else and a
+ * live and is shown; closing the dialog gives up a server still being tried;
+ * Reset access and "save as new" keep it. Then slides: a saved copy opened by someone else and a
  * late third one meet there with the picture, a server that does not answer
  * leaves the old address in place, and the last RELEASED slides shell opens a
- * document that has no server without dialling anything.
+ * document that has no server without dialling anything. And dash: a sheet
+ * added by one person is there for someone who joins later, and undoing it
+ * takes it away under a person who is looking at it.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -131,6 +134,18 @@ try {
     if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `${name}-panel.png`) })
     await p.keyboard.press('Escape')
 
+    // nothing answers at .99: the dialog is closed while it is still being tried
+    await enter(p, app, '192.168.1.99:8787')
+    const told = await dlg.innerText()
+    ok(!/Nothing is sent until/.test(told) && /Copies you have sent keep the address/.test(told), 'a live document is not told that nothing is sent yet')
+    await p.keyboard.press('Escape')
+    await until(async () => relay.log.other.length > 0, 2000)
+    const tried = relay.log.other.length
+    ok((await room(p)).startsWith(`${SERVER}/d/w`) && await p.evaluate(() => window.bento.doc.collab.on) === true, 'a server that has not answered is not in the document')
+    await sleep(2500) // the first retry would come after 0.8 s
+    ok(relay.log.other.length === tried && relay.open().some((s) => s.tag === name), 'closing the dialog gives it up, and the document stays live where it was')
+    relay.log.other.length = 0
+
     // both make new credentials; neither changes the server the person chose
     let was = await room(p)
     if (!await p.locator(app.panel).first().isVisible()) await p.locator(app.share).first().click()
@@ -164,6 +179,9 @@ try {
       await b.ctx.close(); await late.ctx.close()
 
       const before = await room(p)
+      await enter(p, app, 'sync.example.com')
+      ok(await until(async () => /at wss:\/\/sync\.example\.com.*Without ws:\/\/ or wss:\/\/ in front.*numeric address/.test(await p.locator('.bks-say').innerText())), 'an address that was given wss:// and failed says so')
+      await p.keyboard.press('Escape')
       await enter(p, app, '192.168.1.99:8787')
       ok(await until(async () => /No sync server answered at ws:\/\/192\.168\.1\.99:8787.*still uses ws:\/\/192\.168\.1\.20:8787/.test(await p.locator('.bks-say').innerText())), 'a server that does not answer is named, and so is the one still in use')
       ok(await room(p) === before && await until(() => p.evaluate(() => window.bento.sync.online() === 'open')), 'the old address is back and the deck is live')
@@ -172,8 +190,17 @@ try {
       ok(await until(async () => /^\/d\/w/.test(await room(p))) && await p.evaluate(() => window.bento.sync.online()) === 'off', 'Use no server disconnects and takes the address out')
       await p.locator(app.share).first().click()
       await p.locator(`${app.panel} [data-share="server"]`).click()
+      const none = await dlg.innerText()
+      ok(/Copies you have sent keep/.test(none) && /Someone you removed could join again/.test(none) && !/Audience copies/.test(none), 'with no server set, the warnings about copies and removed people are still there')
       await p.getByRole('button', { name: `Go back to ${SERVER}` }).click()
       ok(await until(async () => await room(p) === before && await p.evaluate(() => window.bento.sync.online()) === 'open'), 'and Go back returns to it')
+
+      await p.evaluate(() => { window.bento.doc.collab.audience = { key: 'k', invite: {} } })
+      await p.locator(app.share).first().click()
+      await p.locator(`${app.panel} [data-share="server"]`).click()
+      ok(/Audience copies you have handed out will not follow/.test(await dlg.innerText()), 'after audience copies were handed out, it says that they do not follow')
+      await p.keyboard.press('Escape')
+      await p.evaluate(() => { delete window.bento.doc.collab.audience })
 
       const released = join(ROOT, 'slides/public/releases/slides/Bento_Slides.bento.html')
       const DOC = /(<script[^>]*\bid="bento-doc"[^>]*>)([\s\S]*?)(<\/script>)/
@@ -197,6 +224,37 @@ try {
       ok(quiet.n === 0 && quiet.title === bare.title, `the released slides opens a document with no server and dials nothing (${quiet.n})`)
       relay.log.other.length = 0 // the control's own
       ok(loud.n > 0, `control: marked live it would have dialled the site it came from (${loud.n})`)
+    }
+    if (name === 'dash') {
+      console.log('\ndash: a sheet added while somebody is away')
+      const file = join(dir, 'dash-copy.bento.html')
+      const doc = await p.evaluate(() => JSON.stringify(window.bento.doc))
+      writeFileSync(file, readFileSync(join(ROOT, app.shell), 'utf8').replace(/(<script[^>]*\bid="bento-doc"[^>]*>)([\s\S]*?)(<\/script>)/, (_, a, _b, z) => a + doc.replace(/</g, '\\u003c') + z))
+      // the workbook is a new one by now (Save as new), live like the one it came from
+      const joined = (tag, id) => until(async () => relay.open().some((s) => s.tag === tag && s.url.includes(id)))
+      const id = (await room(p)).split('/d/')[1]
+      ok(await joined('dash', id), 'the new workbook is live in its own room')
+      const names = (q) => q.evaluate(() => window.bento.doc.sheets.map((s) => s.name).join())
+      const first = await names(p)
+      await p.locator('.dx-tab-add').click()
+      await p.locator('.dx-tab-menu-row').nth(1).click()
+      ok(await until(async () => await names(p) !== first), 'one person adds a sheet')
+      await sleep(500)
+      const b = await open(pathToFileURL(file).href, 'dash-late')
+      ok(await until(async () => await names(b.p) === await names(p)), `someone who opens their older copy later has it (${await names(b.p)})`)
+      const added = (await names(p)).split(',').pop()
+      await b.p.locator('.dx-tab', { hasText: added }).first().click()
+      await sleep(300)
+      await p.evaluate(() => document.activeElement?.blur?.())
+      await p.keyboard.press('Control+z')
+      ok(await until(async () => await names(p) === first && await names(b.p) === first), 'undo removes it for both')
+      await sleep(500)
+      if (process.env.SHOTS) await b.p.screenshot({ path: join(process.env.SHOTS, 'dash-removed.png') })
+      ok(await b.p.locator('.dx-tab').count() === first.split(',').length && await b.p.locator('.dx-tab', { hasText: added }).count() === 0, 'its tab is gone too, and another sheet is on screen')
+      const tab = b.p.locator('.dx-tab').first()
+      await tab.click()
+      ok(b.errors.length === 0 && await tab.isVisible(), `and the person who was looking at it goes on working (${JSON.stringify(b.errors)})`)
+      await b.ctx.close()
     }
     await ctx.close()
   }

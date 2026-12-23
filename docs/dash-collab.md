@@ -87,6 +87,10 @@ overlay) are a second key space on the same node, `o␟price`.
 | `setSheetProps` | `set` per key (a `drop` becomes `v` absent) | **per property** |
 | `setMeasure` | `set` on `measures.<name>` | **per measure** |
 | `setTitle` | `set` on `title` | whole value |
+| `setSheet`, a sheet added | `ins` with the whole sheet | per sheet |
+| `setSheet`, a sheet removed | `del` | tombstone |
+| `setSheet`, settings of a sheet changed | `set` per key | **per property** |
+| `setSheet`, rows, columns or cells replaced, or a new sheet over about 1.2 MB | — | a state snapshot, which only the people connected receive |
 | `applySteps`, `refreshBinding` | — | not expressible; the session ships a state snapshot instead of dropping the edit |
 
 Two details in that table are load-bearing.

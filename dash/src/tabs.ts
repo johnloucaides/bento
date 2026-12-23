@@ -1333,6 +1333,15 @@ export function mountTabs(host: TabsHost): Tabs {
     if (next && next !== cur) grid.setSheet(next)
   })
 
+  // The same when a COLLABORATOR removes it: the patch hook above does not run
+  // for their change, and the grid's own listener would throw before this one.
+  store.afterRemote(() => {
+    const cur = grid.showingId()
+    if (!cur || store.doc.sheets.some((s) => s.id === cur && isOpenable(s))) return
+    const next = store.doc.sheets.find(isOpenable)
+    if (next) grid.setSheet(next.id)
+  })
+
   // A NARROWER WINDOW HIDES A TAB THAT WAS ON SCREEN. Nothing rebuilds on a
   // resize — the sheet list has not changed — so the strip kept whatever
   // scrollLeft it had and the active tab silently left the visible run.

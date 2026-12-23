@@ -30,7 +30,7 @@ import type { Frame, RefusalCode, SyncSession, Transport } from './session.ts'
 import { offlineEnabled } from '../../../kernel/src/update.ts'
 import { netWebSocket, sharedStorageOrigin } from '../../../kernel/src/net.ts'
 import { appConfig } from '../../../kernel/src/app.ts'
-import { dropServer as dropServerOn, moveServer, serverOf, type ServerPort } from '../../../kernel/src/sync/server.ts'
+import { cancelMove, dropServer as dropServerOn, moveServer, serverOf, type ServerPort } from '../../../kernel/src/sync/server.ts'
 import { lsGet, lsSet } from '../../../kernel/src/storage.ts'
 import { carryThroughRotation, collabForReader, collabForInvite } from '../../../kernel/src/docfields.ts'
 
@@ -383,6 +383,11 @@ export class OnlineTransport implements Transport {
     this.connect()
   }
 
+  /** Ask for no replay: for a connection that only finds out whether a relay answers. */
+  skipHistory() {
+    this.seq = Number.MAX_SAFE_INTEGER
+  }
+
   private setStatus(s: OnlineStatus) {
     this.status = s
     this.onStatus?.(s)
@@ -604,6 +609,7 @@ export class OnlineTransport implements Transport {
         }
         this.inReplay = false
         const wantSnap = this.hooks.onReady(this.replaySeen, env.q ?? 0)
+        if (this.closed) return // it only wanted to know
         this.replaySeen = new Set()
         // fresh rooms and just-merged forks get a snapshot immediately so late
         // joiners converge without needing the full op log
@@ -760,6 +766,14 @@ export function sharingOn(store: Store): boolean {
   return !!serverOf(c?.room) && !!c!.key && c!.on !== false
 }
 
+/** how this copy proves itself to the relay; none for one that cannot write */
+function authOf(collab: CollabBlock, docId: string): AuthSpec | undefined {
+  if (!copyCanWrite(collab)) return undefined
+  if (collab.v === 2 && collab.owner && collab.ownerPriv) return { kind: 'direct', pub: collab.owner, priv: collab.ownerPriv }
+  if (collab.v === 2 && collab.owner && collab.invite) return { kind: 'chain', owner: collab.owner, invite: collab.invite, docId }
+  return collab.writerPub ? { kind: 'direct', pub: collab.writerPub, priv: collab.writerPriv } : undefined
+}
+
 /** connect the session to the relay in doc.collab (no-op unless sharing is on) */
 export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport | null {
   if (offlineEnabled()) return null // the hard no-network switch wins over everything
@@ -774,23 +788,13 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
       return new NullTransport()
     }
     active?.close()
-    let auth: AuthSpec | undefined
-    if (copyCanWrite(collab)) {
-      if (collab.v === 2 && collab.owner && collab.ownerPriv) {
-        auth = { kind: 'direct', pub: collab.owner, priv: collab.ownerPriv }
-      } else if (collab.v === 2 && collab.owner && collab.invite) {
-        auth = { kind: 'chain', owner: collab.owner, invite: collab.invite, docId }
-      } else if (collab.writerPub) {
-        auth = { kind: 'direct', pub: collab.writerPub, priv: collab.writerPriv }
-      }
-    }
     active = new OnlineTransport(collab.room, collab.key, docId, onFrame, {
       onSnap: (doc, state) => session.applySnapshot(doc, state),
       getSnapshot: () => session.snapshot(),
       onOpen: () => session.hello(),
       onReady: (seen) => session.onRelayReady(seen),
       onRefused: (code, ops) => session.refused(code, ops),
-    }, auth)
+    }, authOf(collab, docId))
     return active
   })
   return active
@@ -818,6 +822,7 @@ export async function startSharing(session: SyncSession, store: Store): Promise<
  * document's sharing intent is unchanged; this viewer just will not network.
  */
 export function disconnectOnline(session: SyncSession) {
+  cancelMove()
   if (active) {
     session.removeTransport(active)
     active = null
@@ -827,6 +832,7 @@ export function disconnectOnline(session: SyncSession) {
 /** flip sharing off and disconnect. Credentials stay — copies saved during the
  *  session can rejoin if sharing is turned back on. */
 export function stopSharing(session: SyncSession, store: Store) {
+  cancelMove()
   if (active) {
     session.removeTransport(active)
     active = null
@@ -835,23 +841,39 @@ export function stopSharing(session: SyncSession, store: Store) {
   if (c && c.on !== false) { c.on = false; store.markUnsaved() }
 }
 
+/** Does a sync server answer for `room`? The kernel's probe, on this transport. */
+function probe(store: Store, room: string, signal: AbortSignal): Promise<boolean> {
+  const collab = collabOf(store.doc)
+  if (offlineEnabled() || !collab?.key || signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const done = (answered: boolean) => { tr.close(); resolve(answered) }
+    const tr = new OnlineTransport(room, collab.key!, store.doc.docId, () => {}, {
+      onSnap: () => {}, getSnapshot: () => { throw new Error('a probe has nothing to send') }, onOpen: () => {},
+      onReady: () => { done(true); return false },
+    }, authOf(collab, store.doc.docId))
+    tr.skipHistory()
+    signal.addEventListener('abort', () => done(false), { once: true })
+  })
+}
+
 const serverPort = (session: SyncSession, store: Store): ServerPort => ({
   docId: () => store.doc.docId,
   collab: () => collabOf(store.doc),
-  change: (fn) => { fn(); store.markUnsaved() },
-  disconnect: () => disconnectOnline(session),
-  join: () => { session.enableSharing(); session.rejoinAsFork(); return joinFromDoc(session, store) },
-})
-
-/** Move this copy to another server and go live there; the old address comes
- *  back if the new one does not answer (kernel sync/server.ts). */
-export async function setServer(session: SyncSession, store: Store, server: string, waitMs?: number) {
-  if (!store.doc.collab) {
+  ensure: async () => {
+    if (store.doc.collab) return
     const creds = await mintCollab('')
     if (!store.doc.collab) { store.doc.collab = creds; store.markUnsaved() }
-  }
-  return moveServer(serverPort(session, store), server, waitMs)
-}
+  },
+  change: (fn) => { fn(); store.markUnsaved() },
+  disconnect: () => disconnectOnline(session),
+  join: () => { session.enableSharing(); session.rejoinAsFork(); joinFromDoc(session, store) },
+  probe: (room, signal) => probe(store, room, signal),
+})
+
+/** Move this copy to another server and go live there, once that server has
+ *  answered (kernel sync/server.ts). */
+export const setServer = (session: SyncSession, store: Store, server: string, waitMs?: number) =>
+  moveServer(serverPort(session, store), server, waitMs)
 
 /** Take the server away from this copy. */
 export const dropServer = (session: SyncSession, store: Store) => dropServerOn(serverPort(session, store))

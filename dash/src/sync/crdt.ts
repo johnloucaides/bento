@@ -710,7 +710,8 @@ export class DashSync {
   private localCols: Array<{ sh: string; col: string; birth: Reg; enc?: 'raw' | 'dict'; rids: number[]; vals: unknown[] }> = []
   /**
    * A local patch this engine cannot express as ops (a future patch op, or one
-   * of the store's reserved `applySteps`/`refreshBinding`). The session ships a
+   * of the store's reserved `applySteps`/`refreshBinding`, or a sheet too big
+   * for one frame). The session ships a
    * state snapshot instead of silently dropping the change — an edit the user
    * believes landed is the one failure mode worth extra machinery.
    */
@@ -877,9 +878,18 @@ export class DashSync {
    */
   local(doc: DashDoc, patches: Patch[]): Op[] {
     const ops: Op[] = []
+    this.sheetRun = { ids: doc.sheets.map((s) => s.id), bytes: 0 }
     for (const p of patches) this.localOne(doc, p, ops)
     return ops
   }
+
+  /** the sheet list as this commit's patches leave it, and what the sheets it
+   *  adds weigh */
+  private sheetRun = { ids: [] as string[], bytes: 0 }
+  /** A frame is one commit's ops and the relay takes 1.9 MB of it, encrypted and
+   *  in base64. Refused ops never come back, and everything this copy minted
+   *  after them would wait at the others for ever. */
+  static SHEET_BYTES = 1_200_000
 
   private localOne(doc: DashDoc, p: Patch, ops: Op[]): void {
     const push = <T extends Op>(o: T): T => {
@@ -1160,6 +1170,36 @@ export class DashSync {
         this.setReg(DOC_NODE, 'title', [o.l, o.a])
         break
       }
+      case 'setSheet': {
+        const at = this.sheetRun.ids.indexOf(p.id)
+        const now = doc.sheets.find((s) => s.id === p.id)
+        if (!p.sheet) {
+          if (at < 0) break
+          push(this.sheetDel(p.id))
+          this.sheetRun.ids.splice(at, 1)
+          break
+        }
+        if (at < 0) {
+          const pos = p.at !== undefined && p.at >= 0 && p.at <= this.sheetRun.ids.length ? p.at : this.sheetRun.ids.length
+          this.sheetRun.ids.splice(pos, 0, p.id)
+          this.sheetRun.bytes += new TextEncoder().encode(JSON.stringify(p.sheet)).length
+          if (this.sheetRun.bytes > DashSync.SHEET_BYTES) { this.unsynced = true; break }
+          push(this.sheetIns(doc, p.sheet, this.sheetRun.ids))
+          break
+        }
+        // Replaced in place. A pivot's settings and the like are properties of
+        // the sheet and travel as such; new rows or columns have no op.
+        const was = now as unknown as Record<string, unknown> | undefined
+        const next = p.sheet as unknown as Record<string, unknown>
+        const moved = [...new Set([...Object.keys(was ?? {}), ...Object.keys(next)])]
+          .filter((k) => JSON.stringify(was?.[k]) !== JSON.stringify(next[k]))
+        if (!was || moved.some((k) => (SHEET_STRUCTURAL as readonly string[]).includes(k))) { this.unsynced = true; break }
+        for (const k of moved) {
+          const o = push<SetOp>({ ...this.stamp(), op: 'set', n: shNode(p.id), k, ...(next[k] === undefined ? {} : { v: clone(next[k]) }) })
+          this.setReg(shNode(p.id), k, [o.l, o.a])
+        }
+        break
+      }
       default:
         // applySteps / refreshBinding (the store refuses both today), or a
         // patch op a future build minted. Never silently dropped: the session
@@ -1169,12 +1209,11 @@ export class DashSync {
     }
   }
 
-  /** Sheets are added by `replaceDoc` today (there is no addSheet patch), so
-   *  their ops are minted explicitly by the session's structural reconciler. */
-  sheetIns(doc: DashDoc, sheet: Sheet): InsOp {
-    const ids = doc.sheets.map((s) => shNode(s.id))
-    const at = doc.sheets.findIndex((s) => s.id === sheet.id)
-    const ord = this.keyAround(DOC_NODE, ids, at < 0 ? ids.length : at)
+  /** A whole new sheet. `ids` is the sheet list with it in its place, which
+   *  while a commit is still being mapped is not yet the document's. */
+  sheetIns(doc: DashDoc, sheet: Sheet, ids = doc.sheets.map((s) => s.id)): InsOp {
+    const at = ids.indexOf(sheet.id)
+    const ord = this.keyAround(DOC_NODE, ids.map(shNode), at < 0 ? ids.length : at)
     const n = shNode(sheet.id)
     const o: InsOp = { ...this.stamp(), op: 'ins', n, ord, node: clone(sheet) }
     this.births[n] = [o.l, o.a]

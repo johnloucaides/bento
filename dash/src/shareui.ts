@@ -369,6 +369,7 @@ export class ShareUi {
       docId: () => store.doc.docId,
       server: () => this.server(),
       owner: () => isOwner(store.doc),
+      known: () => session.shareEligible(),
       move: (server) => setServer(session, store, server),
       drop: () => dropServer(session, store),
       changed: () => { this.watchStatus(); this.sync(); if (this.wrap.classList.contains('open')) this.render() },

@@ -32,7 +32,6 @@ import type { SyncSession } from './sync/session.ts'
 import { sharingOn, onlineTransport, joinFromDoc, stopSharing, rotateKeys, setServer, dropServer } from '../../kernel/src/sync/online.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
-import '../../kernel/src/ui/server.css'
 import { openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts'
 import { serverOf } from '../../kernel/src/sync/server.ts'
 import { WORKSPACE } from './workspace.ts'
@@ -514,6 +513,7 @@ export class CollabUi {
       docId: () => store.doc.docId,
       server: () => this.server(),
       owner: () => isOwner(store.doc),
+      known: () => session.shareEligible(),
       move: (server) => setServer(session, store, server),
       drop: () => dropServer(session, store),
       changed: () => { this.watchStatus(); this.sync(); this.host.paintTree() },

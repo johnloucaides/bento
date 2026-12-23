@@ -18690,14 +18690,22 @@ and its mutant rig.
 - **The address lives in the file and nowhere else.** It is not remembered in localStorage and is not read from a URL.
   Every file:// document shares one localStorage, so any file could otherwise point all the others at its own server.
   dash still honoured `bento-sync-url` on file:// pages; it no longer does. The Live panel offers no suggestion either.
-- **Moving.** The new address is tried first for real: the document joins there and must be accepted within 8 seconds.
-  Otherwise the old address and state are put back and the person is told. The previous address is offered as "Go back"
+- **Moving.** The new server is asked first, over a second connection that carries no content and asks for no history,
+  and has 8 seconds to finish the relay's handshake. Until then the document keeps its address and its live connection,
+  so a save writes the address that works and there is nothing to roll back. Whatever the person does meanwhile (Stop
+  sharing, Use no server, Reset access, offline mode, closing the dialog, another address) ends the attempt. An earlier
+  version joined first and put the old address back on failure; that undid Stop sharing, and gave up on a server that was
+  busy sending a large document over a slow link. The previous address is offered as "Go back"
   while the document stays open. Reset access and "save as new" keep the server; both used to return to the default.
 - **Not automatic for others.** A move cannot reach a copy that is closed or on the old server, so the dialog says
   that everyone else must enter the new address or get a new copy. A signed "we moved" message was rejected: it would
   let one compromised owner key redirect everybody.
 - **`ws://` only on this computer and private networks.** The address carries the room token. A public name typed
-  without a scheme gets `wss://`.
+  without a scheme gets `wss://`. A one-word computer name (`mylaptop:8787`) and 100.64.0.0/10, which VPNs such as
+  Tailscale use, count as private: neither can be reached from the public internet.
+- **Who was removed is not carried over.** Each server keeps its own list and the document has none, so a new server
+  would let a removed person back in. The dialog warns about it, also when no server is set now; Reset access is the
+  remedy.
 - **Pictures.** Large pictures are kept on the server, outside the document. A copy that holds a picture its server
   lacks sends it again after asking first, and waits longer after each failure.
 - **Left as it was.** spaces' "Duplicate as new space…" writes a file with no credentials, so the duplicate starts with

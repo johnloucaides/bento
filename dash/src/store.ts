@@ -1037,9 +1037,18 @@ export class Store {
     // action, exactly as it is not an entry in their undo history.
     this.inDocChange++
     try {
+      for (const fn of this.remoteHooks) fn()
       this.emit('doc')
       this.emit('view')
     } finally { this.inDocChange-- }
+  }
+
+  private remoteHooks = new Set<() => void>()
+  /** Run after a collaborator's change has landed and before anything repaints:
+   *  the place to let go of something that is no longer in the document. */
+  afterRemote(fn: () => void): () => void {
+    this.remoteHooks.add(fn)
+    return () => this.remoteHooks.delete(fn)
   }
 
   /** The last invalidation, for a listener that wants to repaint precisely. */
