@@ -28,7 +28,9 @@ import type { DashDoc } from '../model.ts'
 import type { Op, SyncStateJSON } from './crdt.ts'
 import type { Frame, RefusalCode, SyncSession, Transport } from './session.ts'
 import { offlineEnabled } from '../../../kernel/src/update.ts'
-import { netWebSocket } from '../../../kernel/src/net.ts'
+import { netWebSocket, sharedStorageOrigin } from '../../../kernel/src/net.ts'
+import { appConfig } from '../../../kernel/src/app.ts'
+import { dropServer as dropServerOn, moveServer, serverOf, type ServerPort } from '../../../kernel/src/sync/server.ts'
 import { lsGet, lsSet } from '../../../kernel/src/storage.ts'
 import { carryThroughRotation, collabForReader, collabForInvite } from '../../../kernel/src/docfields.ts'
 
@@ -186,14 +188,17 @@ export type CollabCreds = {
  * so the relay pins the writer key trustlessly: a viewer holds the room id but
  * cannot substitute a key of their own. `key` is the separate symmetric READ
  * capability. Async because keypair generation is.
+ *
+ * `host` is the server the workbook starts on; with none it is minted
+ * `on: false`, for the reason given in the kernel's twin (sync/online.ts).
  */
-export async function mintCollab(): Promise<CollabCreds> {
+export async function mintCollab(host = syncHost()): Promise<CollabCreds> {
   const kp = await mintKeypair()
   const commit = new Uint8Array(await crypto.subtle.digest('SHA-256', b64u.dec(kp.pub) as BufferSource))
   return {
-    room: `${syncHost()}/d/w${b64u.enc(commit)}`,
+    room: `${host}/d/w${b64u.enc(commit)}`,
     key: mintRoomKey(),
-    on: true,
+    on: !!host,
     v: 2,
     owner: kp.pub,
     ownerPriv: kp.priv,
@@ -201,12 +206,17 @@ export async function mintCollab(): Promise<CollabCreds> {
   }
 }
 
-/** dev override for the relay host (e.g. ws://localhost:8787) */
+/** The server a NEW workbook starts with: the kernel's syncHost, line for line.
+ *  The localStorage dev override counts only on an origin of its own; every
+ *  local file shares file:// storage, so any of them could have set it. */
 export function syncHost(): string {
+  let configured: string | undefined
+  try { configured = appConfig().syncHost } catch { /* unconfigured (test rigs) */ }
   try {
-    return lsGet('bento-sync-url') || DEFAULT_SYNC_HOST
+    const devOverride = sharedStorageOrigin() ? '' : lsGet('bento-sync-url')
+    return devOverride || (configured ?? DEFAULT_SYNC_HOST)
   } catch {
-    return DEFAULT_SYNC_HOST
+    return configured ?? DEFAULT_SYNC_HOST
   }
 }
 
@@ -668,7 +678,7 @@ export class OnlineTransport implements Transport {
       if (text && this.ws && this.ws.readyState === WebSocket.OPEN) {
         const env: Record<string, unknown> = { snap: 1, q, i: text.i, d: text.d }
         if (this.signKey) env.g = await signFrame(this.signKey, text.i, text.d)
-        this.ws.send(JSON.stringify(env))
+        this.ws?.send(JSON.stringify(env)) // gone while we encrypted: sharing stopped, or the document moved
       }
     } finally {
       this.snapInFlight = false
@@ -743,10 +753,11 @@ class NullTransport implements Transport {
   close() {}
 }
 
-/** does this document want its relay connected? (absent `on` = true) */
+/** does this document want its relay connected? (absent `on` = true). Never
+ *  without a server. */
 export function sharingOn(store: Store): boolean {
   const c = collabOf(store.doc)
-  return !!c?.room && !!c.key && c.on !== false
+  return !!serverOf(c?.room) && !!c!.key && c!.on !== false
 }
 
 /** connect the session to the relay in doc.collab (no-op unless sharing is on) */
@@ -758,7 +769,7 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
     // re-invoked whenever the session re-keys (doc replaced): consult the
     // CURRENT document — its collab config may differ or be off
     const collab = collabOf(store.doc)
-    if (!collab?.room || !collab.key || collab.on === false || store.doc.docId !== docId) {
+    if (!collab || !sharingOn(store) || store.doc.docId !== docId) {
       active = null
       return new NullTransport()
     }
@@ -786,12 +797,14 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
 }
 
 /** flip sharing on and connect — the "Start live session" action. Credentials
- *  already exist (minted at creation); this only arms them. */
+ *  already exist (minted at creation); this only arms them. With no server
+ *  there is nothing to connect to: null, and nothing changes. */
 export async function startSharing(session: SyncSession, store: Store): Promise<OnlineTransport | null> {
   if (offlineEnabled()) return null
   if (active) return active
   const doc = store.doc as DashDoc & { collab?: CollabBlock }
   if (!doc.collab) doc.collab = await mintCollab()
+  if (!serverOf(doc.collab.room)) return null
   const was = doc.collab.on
   doc.collab.on = true
   // the file has to learn it is shared, or a copy saved from it never joins
@@ -822,11 +835,33 @@ export function stopSharing(session: SyncSession, store: Store) {
   if (c && c.on !== false) { c.on = false; store.markUnsaved() }
 }
 
-/** revocation: mint a fresh room + key. Every previously sent copy loses
+const serverPort = (session: SyncSession, store: Store): ServerPort => ({
+  docId: () => store.doc.docId,
+  collab: () => collabOf(store.doc),
+  change: (fn) => { fn(); store.markUnsaved() },
+  disconnect: () => disconnectOnline(session),
+  join: () => { session.enableSharing(); session.rejoinAsFork(); return joinFromDoc(session, store) },
+})
+
+/** Move this copy to another server and go live there; the old address comes
+ *  back if the new one does not answer (kernel sync/server.ts). */
+export async function setServer(session: SyncSession, store: Store, server: string, waitMs?: number) {
+  if (!store.doc.collab) {
+    const creds = await mintCollab('')
+    if (!store.doc.collab) { store.doc.collab = creds; store.markUnsaved() }
+  }
+  return moveServer(serverPort(session, store), server, waitMs)
+}
+
+/** Take the server away from this copy. */
+export const dropServer = (session: SyncSession, store: Store) => dropServerOn(serverPort(session, store))
+
+/** revocation: mint a fresh room + key, on the server the workbook already uses. Every previously sent copy loses
  *  access; only copies saved AFTER this can join future sessions. */
 export async function rotateKeys(session: SyncSession, store: Store) {
   stopSharing(session, store)
-  const fresh = await mintCollab()
+  const room = collabOf(store.doc)?.room
+  const fresh = await mintCollab(room ? serverOf(room) : undefined)
   const doc = store.doc as DashDoc & { collab?: CollabBlock }
   // fresh keys = the revocation; carry the rotate-survivors (sync, links) from
   // the old block (kernel/src/docfields.ts COLLAB_ROTATE_KEEP)

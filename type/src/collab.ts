@@ -31,12 +31,16 @@
 // sync/session.ts's SyncSession is for.
 
 import './collab.css';
+import '../../kernel/src/ui/dialog.css';
+import '../../kernel/src/ui/server.css';
+import { mayShareFrom, openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts';
+import { serverOf } from '../../kernel/src/sync/server.ts';
 import { inviteCopy, readerCopy } from './share.ts';
 import { serializeAuto, writeUpdatedFileAs } from '../../kernel/src/save.ts';
 import { lsGet, lsSet } from '../../kernel/src/storage.ts';
 import { offlineEnabled } from '../../kernel/src/net.ts';
 import {
-  joinFromDoc, onlineTransport, rotateKeys,
+  dropServer, joinFromDoc, onlineTransport, rotateKeys, setServer,
   sharingOn, startSharing, stopSharing,
 } from './sync/online.ts';
 import { SyncSession, hostStore, type Peer, type SyncNotice } from './sync/session.ts';
@@ -100,6 +104,9 @@ export function initCollab(store: Store, editor: Editor): void {
     () => { editor.render(); repaint(); },
   );
 
+  /** the sync server this document uses, '' for none */
+  const server = (): string => serverOf(store.doc.collab?.room);
+
   // Connect to the relay if the current doc is live AND share-eligible.
   // Same-machine tabs already sync unconditionally (BroadcastChannel, wired
   // inside SyncSession's own constructor) — this only concerns the online
@@ -124,7 +131,8 @@ export function initCollab(store: Store, editor: Editor): void {
   // the instant of the click — the state itself is already flushed/diffed.
   let stampT: number | undefined;
   store.on(() => {
-    if (!sharingOn(hostStore(store))) return;
+    // …and while no server is chosen: a copy sent now may meet this one later
+    if (!sharingOn(hostStore(store)) && server()) return;
     clearTimeout(stampT);
     stampT = setTimeout(() => session.stampInto(store.doc), 500) as unknown as number;
   });
@@ -170,7 +178,7 @@ export function initCollab(store: Store, editor: Editor): void {
     const tr = onlineTransport();
     if (!tr) {
       shareB.classList.remove('live', 'connecting');
-      shareB.title = t('Not sharing yet — click to start a live session');
+      shareB.title = server() ? t('Not sharing yet — click to start a live session') : t('Not live — no sync server is set');
       return;
     }
     tr.onStatus = () => wireOnlineStatus();
@@ -241,12 +249,28 @@ export function initCollab(store: Store, editor: Editor): void {
     return n;
   }
 
-  async function goLive() {
-    if (offlineEnabled()) return;
+  /** False when the document has no server yet: the dialog asks for one, and the
+   *  caller stops there (a file picker needs a click of its own afterwards). */
+  async function goLive(): Promise<boolean> {
+    if (offlineEnabled()) return true;
+    if (!server()) { openServerDialog(serverHost); return false; }
     session.enableSharing();
     await startSharing(session, hostStore(store));
     wireOnlineStatus();
+    return true;
   }
+
+  /** What the shared server row and dialog (kernel ui/server.ts) need here. */
+  const serverHost: ServerUiHost = {
+    docId: () => store.doc.docId,
+    server: () => server(),
+    owner: () => !!store.doc.collab?.ownerPriv,
+    move: (to) => setServer(session, hostStore(store), to),
+    drop: () => dropServer(session, hostStore(store)),
+    changed: () => { wireOnlineStatus(); repaint(); },
+    toast,
+    buttons: ['t-btn', 't-btn t-primary'],
+  };
 
   /**
    * The one step before an invite of a document that has version history: say
@@ -309,7 +333,7 @@ export function initCollab(store: Store, editor: Editor): void {
   }
 
   async function inviteToEdit() {
-    await goLive();
+    if (!await goLive() || !mayShareFrom(server())) return;
     const c = store.doc.collab;
     if (!(c?.room && c.key && c.v === 2 && c.ownerPriv)) {
       toast(t('Only the document owner can mint editor invites'));
@@ -340,7 +364,7 @@ export function initCollab(store: Store, editor: Editor): void {
   }
 
   async function saveViewOnlyCopy() {
-    await goLive();
+    if (!await goLive() || !mayShareFrom(server())) return;
     const c = store.doc.collab;
     if (!c?.room || !c.key) { toast(t('This document has no live session to follow')); return; }
     const clone = readerCopy(store.doc);
@@ -432,8 +456,9 @@ export function initCollab(store: Store, editor: Editor): void {
       status.textContent = tr!.status === 'open' ? t('● Live — {n} connected', { n: String(n) }) : t('● Connecting…');
       status.classList.toggle('ok', tr!.status === 'open');
     } else {
-      status.textContent = t('○ Not live — turns on when you share');
+      status.textContent = server() ? t('○ Not live — turns on when you share') : `○ ${t('Not live — no sync server is set')}`;
     }
+    popover.append(serverRow(serverHost, () => wrap.classList.remove('open')));
 
     const canWrite = copyCanWrite(cme);
     if (canWrite) {
@@ -482,7 +507,8 @@ export function initCollab(store: Store, editor: Editor): void {
       peers: () => session.peers(),
       flush: () => session.flush(),
       transports: () => session.transportKinds,
-      share: () => { void goLive(); return store.doc.collab; },
+      // never opens the server dialog: a script asked, not a person
+      share: () => { if (server()) void goLive(); return store.doc.collab; },
       unshare: () => stopSharing(session, hostStore(store)),
       online: () => onlineTransport()?.status ?? 'off',
     };

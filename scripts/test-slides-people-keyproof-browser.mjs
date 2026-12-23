@@ -15,6 +15,7 @@ import { readFileSync, writeFileSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 
 let checks = 0
 let failures = 0
@@ -36,6 +37,7 @@ try {
   p.on('pageerror', (e) => errors.push(e.message))
   await p.goto('file://' + file)
   await p.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-title'))
+  await nameServer(p)
   const info = await p.evaluate(() => {
     const c = window.bento.doc.collab
     return { v: c?.v, hasPriv: !!c?.ownerPriv, room: c?.room, docId: window.bento.doc.docId }

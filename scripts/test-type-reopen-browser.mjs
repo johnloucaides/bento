@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 
 let checks = 0, failures = 0
 const ok = (c, m) => { checks++; if (!c) { failures++; console.log(`  FAIL  ${m}`) } else console.log(`  ok    ${m}`) }
@@ -67,6 +68,7 @@ try {
     d.body = [{ id: 'p1', kind: 'para', text: 'Saved, then opened again.' }]
     window.bento.loadDoc(JSON.stringify(d))
   })
+  await nameServer(a.p)
   await a.p.evaluate(() => window.bento.sync.share())
   await a.p.waitForFunction(() => window.bento.sync.online() === 'open', null, { timeout: 10000 }).catch(() => {})
   const firstOnline = await a.p.evaluate(() => window.bento.sync.online())

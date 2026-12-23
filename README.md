@@ -214,8 +214,8 @@ docs refer to johnloucaides/bento.
 
 ### Builds from jlbento talk to upstream
 
-jlbento changes no runtime endpoint, key or version, so a build from this
-repository still behaves like upstream bento on the network:
+A build from this repository behaves like upstream bento on the network, except
+for live collaboration:
 
 - **Self-update** checks `https://bento.page/releases/<app>/manifest.json`
   (for example `slides/src/main.ts`) and trusts only upstream's release
@@ -229,9 +229,17 @@ repository still behaves like upstream bento on the network:
   browser, not in the file: anyone you send a jlbento-saved document to is
   still offered the upstream update, and accepting it replaces jlbento's code
   in their copy.
-- **Collaboration** uses upstream's relay, `wss://sync.bento.page`, by default
-  (`kernel/src/sync/online.ts`), and language packs come from bento.page
-  (`slides/src/packs.ts`).
+- **Collaboration** in bento/slides, dash, spaces and type uses no server until
+  you choose one. A new document has none, connects to nothing, and cannot go
+  live until you enter the address of a server you or someone you trust runs:
+  open Share, then **Set server…**. Unencrypted `ws://` addresses are accepted
+  for this computer and private networks only. The address is stored in the
+  document, so a copy you send uses the same server. A document that already
+  names one, such as upstream's `wss://sync.bento.page`, keeps it until someone
+  changes it. Changing it does not reach copies already sent: each person must
+  enter the new address or get a new copy. bento/talk still uses upstream's
+  relay by default.
+- **Language packs** come from bento.page (`slides/src/packs.ts`).
 - **In-app links** such as "What's new" and "Ask or report a problem" open
   `github.com/nyblnet/bento`.
 

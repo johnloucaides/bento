@@ -49,10 +49,10 @@
    boxed rule, which is two classes and would otherwise repaint the primary as
    an ordinary outlined button — the same specificity trap the .dx-dirty and
    .dx-people-me notes in styles.css describe. */
-.dx-ask-foot .dx-ask-go { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.dx-ask-foot .dx-ask-go, .bkd-actions .dx-ask-go { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 /* ink-filled, as slides' .ed-btn-primary and the Save button: ONE accent in
    the chrome, and it is not the primary button's colour */
-.dx-ask-foot .dx-ask-go:hover { background: var(--ink-2); border-color: var(--ink-2); }
+.dx-ask-foot .dx-ask-go:hover, .bkd-actions .dx-ask-go:hover { background: var(--ink-2); border-color: var(--ink-2); }
 .dx-ask-go:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* --- the formula dialog's reference (fnpicker.ts) ------------------------- */

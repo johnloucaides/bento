@@ -169,7 +169,7 @@ The saved `.bento.html` format changes by **one additive optional field**:
 
 ```jsonc
 "collab": {
-  "room": "wss://sync.bento.page/d/<docId>",
+  "room": "wss://<server the person chose>/d/<roomId>", // "/d/<roomId>" with none
   "vv": { "actorA": 812, "actorB": 344 }   // version vector at save time
 }
 ```

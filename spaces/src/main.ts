@@ -11,7 +11,7 @@ import './styles.css'
 // specificity, and the tie goes to the later sheet.
 import './designs.css'
 import { configureApp } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, registerPreview,
@@ -60,6 +60,7 @@ configureApp({
   appName: WORKSPACE ? 'jlbento workspace' : 'bento/spaces',
   manifestUrl: releaseManifestUrl(CHANNEL),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 })
 
 // Every save writes a still render of the home page into the shell, for the

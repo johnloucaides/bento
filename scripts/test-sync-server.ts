@@ -212,7 +212,7 @@ function peer(app: App, doc: AnyDoc) {
   return { ...p, tr: () => tr, close: () => { p.session.stop?.(); tr.close() } }
 }
 
-for (const app of [slides]) {
+for (const app of [slides, dash]) {
   const { online } = app
   console.log(`\n######## ${app.name}`)
 

@@ -16,6 +16,7 @@
 export * from '../../../kernel/src/sync/session.ts'
 
 import { SyncSession as KernelSession, type SyncHost } from '../../../kernel/src/sync/session.ts'
+import { DEFAULT_SYNC_HOST } from '../../../kernel/src/sync/online.ts'
 import type { Op } from '../../../kernel/src/sync/crdt.ts'
 import { SyncState } from './crdt.ts'
 import { homePage, type Block, type Page } from '../model.ts'
@@ -52,10 +53,16 @@ interface ViewSnapshot {
  * construction, and it does not move when a template is opened. Falling back
  * to docId is safe precisely because a document with no room has no second
  * replica to disagree with.
+ *
+ * The ROOM, not its address: two copies can reach one server by different names
+ * (localhost on the computer that runs it, an IP address from the next desk).
+ * The upstream host is written in front because that is the string every
+ * earlier shell hashes for the documents it made.
  */
 function healId(store: Store): string {
   const collab = store.doc.collab as { room?: string } | undefined
-  return `heal-${collab?.room || store.doc.docId || 'space'}`
+  const id = collab?.room?.split('/d/')[1]
+  return `heal-${id ? `${DEFAULT_SYNC_HOST}/d/${id}` : collab?.room || store.doc.docId || 'space'}`
 }
 
 /** The ancestor chain of a page, nearest first, cycle-safe. */

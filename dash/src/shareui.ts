@@ -29,7 +29,11 @@ import { t } from './i18n.ts'
 import { ICONS, menuLabel } from './icons.ts'
 import type { Store } from './store.ts'
 import type { SyncSession, Peer } from './sync/session.ts'
-import { sharingOn, onlineTransport, joinFromDoc, startSharing, stopSharing, rotateKeys, collabOf } from './sync/online.ts'
+import { sharingOn, onlineTransport, joinFromDoc, startSharing, stopSharing, rotateKeys, collabOf, setServer, dropServer } from './sync/online.ts'
+import '../../kernel/src/ui/dialog.css'
+import '../../kernel/src/ui/server.css'
+import { openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
 import { lsGet, lsSet } from '../../kernel/src/storage.ts'
@@ -104,7 +108,8 @@ export class ShareUi {
    */
   state(): ShareState {
     if (offlineEnabled()) return 'offline'
-    if (isReaderCopy(this.host.store.doc)) return 'viewer'
+    // with no server a view-only copy follows nobody, and must not say it does
+    if (isReaderCopy(this.host.store.doc)) return this.server() ? 'viewer' : 'off'
     const tr = onlineTransport()
     if (!tr || !sharingOn(this.host.store)) return 'off'
     return tr.status === 'open' ? 'live' : 'connecting'
@@ -136,6 +141,7 @@ export class ShareUi {
         : t('Live — nobody else is here yet')
       default: return n > 0
         ? t('Also open in another window on this computer — not shared online')
+        : !this.server() && !canWrite(this.host.store.doc) ? t('Not live — no sync server is set')
         : t('Share — invite people to edit, send view-only copies, see who’s here')
     }
   }
@@ -268,9 +274,9 @@ export class ShareUi {
       status.classList.add('ok')
       status.textContent = `● ${t('Following — view only')}`
     } else {
-      status.textContent = `○ ${t('Not live — turns on when you share')}`
+      status.textContent = `○ ${this.server() ? t('Not live — turns on when you share') : t('Not live — no sync server is set')}`
     }
-    pop.append(status)
+    pop.append(status, serverRow(this.serverHost(), this.close))
 
     if (!canWrite(doc)) {
       pop.append(el('div', 'dx-pnote', t('This is a view-only copy — it follows the live session but can’t change this workbook.')))
@@ -297,7 +303,7 @@ export class ShareUi {
       pop.append(this.action(ICONS.broadcast, t('Go live'),
         t('Connect to the live session without saving a new copy — copies you sent earlier will meet you there.'), () => {
           this.close()
-          void this.goLive().then(() => this.host.toast(t('Live — send someone the file to bring them in')))
+          void this.goLive().then((on) => { if (on) this.host.toast(t('Live — send someone the file to bring them in')) })
         }, 'golive'))
     } else {
       pop.append(this.action(ICONS.stop, t('Stop sharing'), t('This copy goes offline; the others carry on'), () => {
@@ -338,13 +344,37 @@ export class ShareUi {
     return b
   }
 
-  /** Turn the live session on (idempotent). Sharing a live copy calls it first. */
-  async goLive(): Promise<void> {
-    if (offlineEnabled()) return
+  /** Turn the live session on (idempotent). Sharing a live copy calls it first.
+   *  False when the workbook has no server yet: the dialog asks for one, and the
+   *  caller stops there (a file picker needs a click of its own afterwards). */
+  async goLive(): Promise<boolean> {
+    if (offlineEnabled()) return true
+    if (!this.server()) { openServerDialog(this.serverHost()); return false }
     this.host.session.enableSharing()
     await startSharing(this.host.session, this.host.store)
     this.watchStatus()
     this.sync()
+    return true
+  }
+
+  /** the sync server this workbook uses, '' for none */
+  server(): string {
+    return serverOf(collabOf(this.host.store.doc)?.room)
+  }
+
+  /** What the shared server row and dialog (kernel ui/server.ts) need here. */
+  private serverHost(): ServerUiHost {
+    const { session, store, toast } = this.host
+    return {
+      docId: () => store.doc.docId,
+      server: () => this.server(),
+      owner: () => isOwner(store.doc),
+      move: (server) => setServer(session, store, server),
+      drop: () => dropServer(session, store),
+      changed: () => { this.watchStatus(); this.sync(); if (this.wrap.classList.contains('open')) this.render() },
+      toast,
+      buttons: ['dx-btn', 'dx-btn dx-ask-go'],
+    }
   }
 
   /**

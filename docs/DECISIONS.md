@@ -18677,3 +18677,28 @@ and its mutant rig.
 - **Rows stay.** A rig's planted bad inputs (a scanner fed a bad file, a checker fed a broken implementation, a
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
+
+## 2026-12-23 — A new document has no sync server; a person chooses one, and it is stored in the document
+
+- **Decision (owner).** New documents in slides, dash, spaces and type name no server. Live sharing stays off until
+  someone enters the address of a server they, or somebody they trust, run. Documents that already name a server
+  keep it until a person changes it.
+- **How "none" is stored.** The room keeps its path and loses its host (`/d/w…`), and `collab.on` is false. The
+  credentials are still minted at creation, so the first copy sent already shares the document's identity. `on: false`
+  is what keeps OLDER shells quiet: they would resolve a room without a host against the page's own address. Checked
+  with the last released slides, with `on: true` as the control.
+- **The address lives in the file and nowhere else.** It is not remembered in localStorage and is not read from a URL.
+  Every file:// document shares one localStorage, so any file could otherwise point all the others at its own server.
+  dash still honoured `bento-sync-url` on file:// pages; it no longer does. The Live panel offers no suggestion either.
+- **Moving.** The new address is tried first for real: the document joins there and must be accepted within 8 seconds.
+  Otherwise the old address and state are put back and the person is told. The previous address is offered as "Go back"
+  while the document stays open. Reset access and "save as new" keep the server; both used to return to the default.
+- **Not automatic for others.** A move cannot reach a copy that is closed or on the old server, so the dialog says
+  that everyone else must enter the new address or get a new copy. A signed "we moved" message was rejected: it would
+  let one compromised owner key redirect everybody.
+- **`ws://` only on this computer and private networks.** The address carries the room token. A public name typed
+  without a scheme gets `wss://`.
+- **Pictures.** Large pictures are kept on the server, outside the document. A copy that holds a picture its server
+  lacks sends it again after asking first, and waits longer after each failure.
+- **Left as it was.** spaces' "Duplicate as new space…" writes a file with no credentials, so the duplicate starts with
+  no server. bento/workspace has no live sharing, so it has no server row. talk, draw and form are unchanged.

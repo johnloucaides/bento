@@ -7,7 +7,7 @@
 
 import './styles.css';
 import { configureApp } from '../../kernel/src/app.ts';
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts';
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts';
 import {
   capturePristine, readEmbeddedDoc, saveFile, currentFileName, canWriteInPlace, isBodySealed,
 } from '../../kernel/src/save.ts';
@@ -35,6 +35,7 @@ configureApp({
   appName: 'bento/type',
   manifestUrl: releaseManifestUrl('type'),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 });
 
 // The pristine capture must happen BEFORE any DOM mutation: saves re-serialize

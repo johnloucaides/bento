@@ -491,9 +491,11 @@ try {
   const shell = readFileSync(shellPath, 'utf8')
   const saved = await savedBy(browser, shellPath)
   const pins = derivePins(shell, saved)
-  deckBytes = Buffer.from(saved)
+  // a new deck names no sync server; this one uses the relay under test
+  const live = saved.replace(/"room":"\/d\//, `"room":"${RELAY}/d/`).replace(/("collab":\{[^{}]*"on":)false/, '$1true')
+  deckBytes = Buffer.from(live)
   writeFileSync(join(work, deckName), deckBytes)
-  const docInfo = JSON.parse(saved.match(/<script[^>]*id="bento-doc"[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? 'null')
+  const docInfo = JSON.parse(live.match(/<script[^>]*id="bento-doc"[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? 'null')
   ok(!!docInfo?.collab?.room && docInfo.collab.on !== false, `the deck is a saved live deck (room ${docInfo?.collab?.room ? 'set' : 'missing'}, v${docInfo?.collab?.v})`)
   const real = JSON.parse(JSON.parse(readFileSync(join(ROOT, 'home/fixtures/gate1/real/slides-1.2.10/history.json'), 'utf8')).payload)
   const entry = { version: '1.99.0', sha256: hex(shell), at: new Date().toISOString(), pins }

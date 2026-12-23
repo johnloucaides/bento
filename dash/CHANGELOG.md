@@ -12,6 +12,21 @@ There is no server, so a break here would be permanent.
 bento.page; the versions are tagged development milestones, and the README's
 status is the authority. The first published version will say so here.
 
+## [Unreleased]
+
+- **You choose the sync server.** A new workbook no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. If a new server does
+  not answer, the old one stays. A workbook that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access and "Save as new workbook…" keep the server you chose.** Both
+  used to return to the default one.
+- **Pictures come back after a live session has expired.** A copy that holds a
+  picture the server no longer has now sends it again when it is opened.
+- **Security: another file can no longer choose this workbook's server.** Local
+  files share one browser storage, and dash read a server address from it.
+
 ## [0.3.0] — unreleased
 
 The version that came out of watching somebody use 0.2.0.

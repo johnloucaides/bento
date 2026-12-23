@@ -58,7 +58,8 @@ import { stepOf } from '../steps'
 import { availablePacks, fetchPack, markFileSaved, packCoverage, packsInFile, stageForFile, unstageFromFile } from '../packs'
 import { injectFonts } from '../fonts'
 import { appConfig } from '../../../kernel/src/app.ts'
-import { disconnectOnline, joinFromDoc, mintCollab, mintInvite, mintRoomKey, onlineTransport, rotateKeys, sharingOn, startSharing, stopSharing } from '../sync/online'
+import { disconnectOnline, dropServer, joinFromDoc, mintCollab, mintInvite, mintRoomKey, onlineTransport, rotateKeys, setServer, sharingOn, startSharing, stopSharing } from '../sync/online'
+import { rekeyBlobs } from '../sync/blobs'
 import { readerCopy, inviteCopy } from '../share'
 import { projectDoc, projectOp, type AudienceTicket } from '../audience'
 import { stripCollabSecrets } from '../envelope'
@@ -72,6 +73,9 @@ import { deletePlan, expand, moveBlock, parents as selParents, range as selRange
 import { dryRun, applyCompress, type DryRun } from './compressdeck'
 import { createDialog } from '../../../kernel/src/ui/dialog.ts'
 import '../../../kernel/src/ui/dialog.css'
+import '../../../kernel/src/ui/server.css'
+import { mayShareFrom, openServerDialog, serverRow, type ServerUiHost } from '../../../kernel/src/ui/server.ts'
+import { serverOf } from '../../../kernel/src/sync/server.ts'
 import { PresenceToasts } from './presencetoasts'
 import { BOOL_OPS, boolBlocked, boolOperands, boolUi, combine, flatten, release } from './booleans'
 import { align, distribute, flip } from './inspector/arrange'
@@ -1452,7 +1456,7 @@ export class Editor {
    *  or any private half; blobs are inlined because a show-key copy cannot
    *  open room-key blobs. Between shows it is a plain, working deck. */
   private async saveAudienceCopy() {
-    await this.goLive()
+    if (!await this.goLive() || !mayShareFrom(serverOf(this.store.doc.collab?.room))) return
     const ticket = await this.audienceTicket()
     if (!ticket) {
       this.toast(t('Only the deck owner can issue audience tickets'))
@@ -1497,7 +1501,8 @@ export class Editor {
    *  key + writer PUBKEY (so the relay knows the room's writer) but drops the
    *  writer PRIVATE key — the relay then rejects any op it tries to send. */
   private async saveReaderCopy() {
-    await this.goLive() // a viewer copy follows the live session — make sure there is one
+    // a viewer copy follows the live session — make sure there is one
+    if (!await this.goLive() || !mayShareFrom(serverOf(this.store.doc.collab?.room))) return
     const c = this.store.doc.collab
     if (!c?.room || !c.key) {
       this.toast(t('This deck has no live session to follow'))
@@ -1518,7 +1523,7 @@ export class Editor {
    *  chain — so the owner can later revoke this invite (cutting off every copy
    *  descended from it) or a single member key, without re-keying the room. */
   private async saveEditorCopy() {
-    await this.goLive()
+    if (!await this.goLive() || !mayShareFrom(serverOf(this.store.doc.collab?.room))) return
     const c = this.store.doc.collab
     if (!(c?.room && c.key && c.v === 2 && c.ownerPriv)) {
       this.toast(t('Only the deck owner can mint editor invites'))
@@ -1673,7 +1678,10 @@ export class Editor {
   private async saveAsNewDeck() {
     const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').BentoDoc
     clone.docId = newDocId()
-    clone.collab = await mintCollab()
+    // its own room and keys, on the server this deck uses (none, if it has none)
+    const was = this.store.doc.collab
+    clone.collab = await mintCollab(was?.room ? serverOf(was.room) : undefined)
+    if (was?.key) (await rekeyBlobs(clone, was.key, clone.collab.key))()
     this.store.replaceDoc(clone)
     this.toast(t('This is now a new deck — save it under a new name'))
     void this.save(true)
@@ -1908,8 +1916,9 @@ export class Editor {
         : `● ${t('Connecting…')}`
       status.classList.toggle('ok', tr!.status === 'open')
     } else {
-      status.textContent = `○ ${t('Not live — turns on when you share')}`
+      status.textContent = `○ ${serverOf(cme?.room) ? t('Not live — turns on when you share') : t('Not live — no sync server is set')}`
     }
+    panel.appendChild(serverRow(this.serverHost(), () => this.shareWrap.classList.remove('open')))
 
     // SHARE ACTIONS — sharing IS files: each button saves a copy to send, and
     // turns the live session on. Labels stay short; the tooltips explain.
@@ -1961,22 +1970,42 @@ export class Editor {
   }
 
   /** Turn the live session on (idempotent). Sharing a copy calls this first, so
-   *  "share" is one action for users — no separate start-a-session step. */
-  private async goLive() {
-    if (!this.session || offlineEnabled()) return
+   *  "share" is one action for users — no separate start-a-session step.
+   *  False when the deck has no server yet: the dialog asks for one, and the
+   *  caller stops there (a file picker needs a click of its own afterwards). */
+  private async goLive(): Promise<boolean> {
+    if (!this.session || offlineEnabled()) return true
     // An audience copy holds the SHOW key, not the room key, and must never
     // mint or join a session of its own — its only path is the show (main.ts).
-    if (this.store.doc.collab?.role === 'audience') return
+    if (this.store.doc.collab?.role === 'audience') return true
+    if (!serverOf(this.store.doc.collab?.room)) { openServerDialog(this.serverHost()); return false }
     this.session.enableSharing()
     await startSharing(this.session, this.store)
     this.wireOnlineStatus()
+    return true
+  }
+
+  /** What the shared server row and dialog (kernel ui/server.ts) need here. */
+  private serverHost(): ServerUiHost {
+    const { session, store } = this
+    return {
+      docId: () => store.doc.docId,
+      server: () => serverOf(store.doc.collab?.room),
+      owner: () => !!store.doc.collab?.ownerPriv,
+      fixed: store.doc.collab?.role === 'audience',
+      move: (server) => session ? setServer(session, store, server) : Promise.resolve('no-answer'),
+      drop: () => { if (session) dropServer(session, store) },
+      changed: () => { this.wireOnlineStatus(); if (this.shareWrap.classList.contains('open')) this.renderSharePanel() },
+      toast: (m) => this.toast(m),
+      buttons: ['ed-btn', 'ed-btn ed-btn-primary'],
+    }
   }
 
   /** "Invite to edit": ONE button for every copy type. v2 owners mint a
    *  revocable invite; legacy decks and member copies pass their own
    *  capability along (a copy of the file IS the invite there). */
   private async inviteToEdit() {
-    await this.goLive()
+    if (!await this.goLive()) return
     const c = this.store.doc.collab
     if (c?.v === 2 && c.ownerPriv) return this.saveEditorCopy()
     await this.save(true)
@@ -2966,6 +2995,7 @@ export class Editor {
     const session = this.session
     if (!session) return undefined
     return {
+      reachable: () => !!serverOf(this.store.doc.collab?.room),
       onShow: (fn) => session.onShow(fn),
       presenter: {
         start: async () => {

@@ -52,6 +52,7 @@ import { readFileSync, writeFileSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 
 let checks = 0
 let failures = 0
@@ -115,6 +116,7 @@ async function open({ flag, agent, declined, viewport = { width: 1440, height: 9
   if (declined) await p.addInitScript(() => { window.__declined = true })
   await p.goto('file://' + file)
   await p.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-title'))
+  await nameServer(p)
   const info = await p.evaluate(() => ({ v: window.bento.doc.collab?.v, hasPriv: !!window.bento.doc.collab?.ownerPriv, room: window.bento.doc.collab?.room, docId: window.bento.doc.docId }))
   // listen for the editor's first frame BEFORE going live: its hello carries the
   // wire version, and a listener added after it waits for the next beat (seconds)

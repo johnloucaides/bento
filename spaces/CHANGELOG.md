@@ -14,6 +14,17 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **You choose the sync server.** A new space no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. If a new server does
+  not answer, the old one stays. A space that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access keeps the server you chose.** It used to return to the default
+  one. "Duplicate as new space…" still starts with no server.
+- **Pictures come back after a live session has expired.** A copy that holds a
+  picture the server no longer has now sends it again when it is opened.
+
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start
   date to its due date, with today marked and overdue work outlined; `workload`

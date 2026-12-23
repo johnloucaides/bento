@@ -23,7 +23,7 @@
 import { sheetCsv } from './csvout.ts'
 import './styles.css'
 import { configureApp, appConfig } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, saveFile,
   parseEnvelope, decryptEnvelope, setEncryptionPassword, isBodySealed,
@@ -31,6 +31,7 @@ import {
   currentFileName,
 } from '../../kernel/src/save.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
+import { mayShareFrom } from '../../kernel/src/ui/server.ts'
 import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
 import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
@@ -182,6 +183,7 @@ configureApp({
   appName: 'bento/dash',
   manifestUrl: releaseManifestUrl('dash'),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 })
 
 capturePristine()
@@ -1731,7 +1733,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       }
       // A live copy is useless to its recipient unless this copy is live too,
       // so sharing one goes live on the way out — as in spaces and slides.
-      await share.goLive()
+      if (!await share.goLive() || !mayShareFrom(share.server())) return
       const out = kind === 'invite' ? await inviteCopy(store.doc) : readerCopy(store.doc)
       if (!out) {
         toast(kind === 'invite'

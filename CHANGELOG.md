@@ -11,6 +11,14 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **You choose the sync server.** A new deck no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. If a new server does
+  not answer, the old one stays. A deck that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access and "Duplicate as new deck…" keep the server you chose.** Both
+  used to return to the default one.
 - **Pictures come back after a live session has expired.** If the sync server no
   longer had a large picture, because nobody opened the deck for 30 days or the
   deck moved to another server, someone whose copy was older than the picture saw

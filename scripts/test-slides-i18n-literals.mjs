@@ -61,6 +61,8 @@ const walk = (dir) => {
   }
 }
 walk(src)
+// the sync-server row and dialog are the kernel's, with their strings written there
+scan(join(root, 'kernel/src/ui/server.ts'))
 
 const keysOf = (locale) => {
   const file = join(coreDir, `${locale}.ts`)

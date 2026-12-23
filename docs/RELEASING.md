@@ -484,9 +484,8 @@ deploy (DNS + cert). Verify with:
 curl https://sync.bento.page/        # → "bento-sync relay — see https://bento.page"
 ```
 
-Local development: `npx wrangler dev --port 8787` (no account needed), and
-in the editor set `localStorage['bento-sync-url'] = 'ws://localhost:8787'`
-before starting a share session.
+Local development: `npx wrangler dev --port 8787` (no account needed), then in
+the editor open Share, choose **Set server…** and enter `localhost:8787`.
 
 The relay stores ONLY ciphertext (room-key-encrypted frames) and a hash of
 the room key; there are no secrets to manage server-side. Rooms self-delete

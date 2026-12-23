@@ -49,6 +49,8 @@ function sweepKeys() {
     }
   }
   walk(srcDir)
+  // the sync-server row and dialog are the kernel's, with their strings written there
+  collectFromFile(join(root, 'kernel/src/ui/server.ts'), keys)
   return [...keys].sort()
 }
 

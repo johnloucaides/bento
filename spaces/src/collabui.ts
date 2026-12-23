@@ -29,9 +29,12 @@ import { t } from './i18n.ts'
 import { ICONS } from './icons.ts'
 import type { Store } from './store.ts'
 import type { SyncSession } from './sync/session.ts'
-import { sharingOn, onlineTransport, joinFromDoc, stopSharing, rotateKeys } from '../../kernel/src/sync/online.ts'
+import { sharingOn, onlineTransport, joinFromDoc, stopSharing, rotateKeys, setServer, dropServer } from '../../kernel/src/sync/online.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { canWrite, fingerprint, isOwner, isReaderCopy, type ShareKind } from './share.ts'
+import '../../kernel/src/ui/server.css'
+import { openServerDialog, serverRow, type ServerUiHost } from '../../kernel/src/ui/server.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
 import { WORKSPACE } from './workspace.ts'
 
 export interface Peerish {
@@ -96,7 +99,7 @@ export interface CollabUiHost {
    * do it first, and two call sites arming the same session from two places is
    * how "Start" and "Invite" end up disagreeing about whether it is on.
    */
-  goLive(): Promise<void>
+  goLive(): Promise<boolean>
 }
 
 export class CollabUi {
@@ -166,7 +169,8 @@ export class CollabUi {
    */
   state(): 'offline' | 'viewer' | 'live' | 'connecting' | 'off' {
     if (offlineEnabled()) return 'offline'
-    if (isReaderCopy(this.host.store.doc)) return 'viewer'
+    // with no server a view-only copy follows nobody, and must not say it does
+    if (isReaderCopy(this.host.store.doc)) return this.server() ? 'viewer' : 'off'
     const tr = onlineTransport()
     if (!tr || !sharingOn(this.host.store)) return 'off'
     return tr.status === 'open' ? 'live' : 'connecting'
@@ -206,7 +210,7 @@ export class CollabUi {
       default:
         return n > 0
           ? t('Also open in another window on this computer — not shared online')
-          : t('Not sharing yet — click to start a live session')
+          : this.server() ? t('Not sharing yet — click to start a live session') : t('Not live — no sync server is set')
     }
   }
 
@@ -388,9 +392,10 @@ export class CollabUi {
         status.classList.add('ok')
         status.textContent = `● ${t('Following — view only')}`
       } else {
-        status.textContent = `○ ${t('Not live — turns on when you share')}`
+        status.textContent = `○ ${this.server() ? t('Not live — turns on when you share') : t('Not live — no sync server is set')}`
       }
       pop.append(status)
+      if (!WORKSPACE) pop.append(serverRow(this.serverHost(), close))
 
       // A view-only copy holds no signing key, so there is nothing else here
       // it could do. Saying why is the point: the relay refuses its writes, and
@@ -430,7 +435,8 @@ export class CollabUi {
         acts.append(el('div', 'sp-paction-sep'))
         acts.append(this.action(ICONS.broadcast, t('Go live'), t('Connect to the live session without saving a new copy — copies you sent earlier will meet you there.'), () => {
           close()
-          void this.host.goLive().then(() => {
+          void this.host.goLive().then((on) => {
+            if (!on) return
             this.sync(); this.host.paintTree()
             this.host.status(t('Live — send someone the file to bring them in'))
           })
@@ -494,6 +500,31 @@ export class CollabUi {
     b.append(ico, body)
     b.addEventListener('click', run)
     return b
+  }
+
+  /** the sync server this space uses, '' for none */
+  server(): string {
+    return serverOf(this.host.store.doc.collab?.room)
+  }
+
+  /** What the shared server row and dialog (kernel ui/server.ts) need here. */
+  private serverHost(): ServerUiHost {
+    const { session, store } = this.host
+    return {
+      docId: () => store.doc.docId,
+      server: () => this.server(),
+      owner: () => isOwner(store.doc),
+      move: (server) => setServer(session, store, server),
+      drop: () => dropServer(session, store),
+      changed: () => { this.watchStatus(); this.sync(); this.host.paintTree() },
+      toast: (m) => this.host.status(m),
+      buttons: ['sp-btn', 'sp-btn sp-primary'],
+    }
+  }
+
+  /** Ask which server to use: sharing was pressed and the space has none. */
+  askServer(): void {
+    openServerDialog(this.serverHost())
   }
 
   /**

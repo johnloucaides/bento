@@ -31,6 +31,7 @@
 //   8. ONE ACCENT: the comment colour is the accent, and the Comment tool in
 //      the bar opens the composer.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 
 let checks = 0
 let failures = 0
@@ -127,9 +128,10 @@ console.log('\nthe Save ▾ menu')
 console.log('\nShare: a popover, and nothing connects until "Go live"')
 {
   const { p, ctx } = await fresh()
+  await nameServer(p) // with none, Go live asks for one: test-sync-server-browser.mjs
   ok((await p.evaluate(() => window.__ws.length)) === 0, 'a fresh workbook opens NO socket at boot')
-  // …nor on an EDIT. The collaboration keys are minted a beat after boot, so
-  // "sharing on" is true from then on; only the eligibility gate (the file
+  // …nor on an EDIT. It has a server here and is marked live, so only the
+  // eligibility gate (the file
   // arrived shared, or the reader chose to share) stands between the first
   // keystroke and the relay. Measured without that gate: this edit connected.
   await p.locator('.dg-row .dg-cell[data-ci]').nth(2).click()
@@ -286,7 +288,7 @@ for (const w of [320, 360, 390]) {
       pop: (document.querySelector('.dx-share-pop')?.getBoundingClientRect().height ?? 0) > 40,
     }))
     ok(st.more && st.pop, `Share opens INSIDE ⋯ without closing it (⋯ open ${st.more}, popover shown ${st.pop})`)
-    await p.mouse.click(200, 600)
+    await p.mouse.click(30, 600) // beside the menu, to close it
     const panel = await tryIt(async () => {
       await p.locator('.dx-format-btn').tap()
       await p.waitForTimeout(300)

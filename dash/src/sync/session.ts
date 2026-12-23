@@ -24,6 +24,7 @@ import type { Store, Patch } from '../store.ts'
 import type { DashDoc } from '../model.ts'
 import { DashSync, SYNC_V, DOC_NODE, LOCAL_ONLY_DOC_KEYS, committable, type Op, type SyncStateJSON } from './crdt.ts'
 import { collabOf, copyCanWrite, mintCollab, type CollabBlock } from './online.ts'
+import { serverOf } from '../../../kernel/src/sync/server.ts'
 import { lsGet, lsJson } from '../../../kernel/src/storage.ts'
 
 export interface PresenceInfo {
@@ -149,6 +150,13 @@ export class SyncSession {
 
   enableSharing() {
     this.explicitShare = true
+  }
+
+  /** This document is about to join a room it has not been in (another server).
+   *  What it holds may exist there in nobody's log, so it introduces itself with
+   *  its whole state, as a copy edited offline does. */
+  rejoinAsFork() {
+    this.forkPending = true
   }
 
   private attach() {
@@ -557,7 +565,8 @@ export class SyncSession {
    */
   stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET) {
     const c = doc.collab as CollabBlock | undefined
-    if (!c || c.on === false) return
+    // off by choice, not merely because no server was ever chosen (kernel twin)
+    if (!c || (c.on === false && serverOf(c.room))) return
     const state = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {
