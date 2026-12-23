@@ -18707,11 +18707,21 @@ and its mutant rig.
   bookkeeping is exempt, by its name. When space returns, whoever was refused is disconnected once, because a client
   sends what is missing when it connects. New documents are also counted per computer (300 an hour), since each is
   remembered for 30 days.
-- **A snapshot is owed until it is known to be stored.** What a saved copy brings along travels only as a snapshot,
-  and the relay neither acknowledges one nor says when it ignores one (it takes only a snapshot that stands past the
-  one it has). So a client (kernel and dash) sends it at each connection until an edit sent after it is acknowledged
-  or it comes back in a replay, and in a room where nobody wrote since the last snapshot it first stores an empty edit
-  frame. Rejected: an acknowledgement from the relay, which the deployed one and older ones do not send.
+- **A snapshot never goes out unless it holds every edit up to the number it is stored under.** The relay deletes
+  those edits, so anything the snapshot lacks is gone, acknowledged or not. A reconnect did that: `ready` was handled
+  while the edits before it were still being decrypted. Now (kernel and dash) a connection's frames are handled
+  strictly one after another; the number is never passed in but read from the copy's own count (`Bookmark.at`), which
+  moves only when a frame has been applied and none before it is missing; and nothing is sent during a replay. Edits
+  that wait for an earlier one travel in the snapshot and in saved files (`wait`, a new optional field). Not sending
+  is always safe. Rejected: holding every snapshot back while an edit waits. One refused edit whose author left would
+  stop them for good. `scripts/test-sync-acked.ts` holds this with random rooms.
+- **What a saved copy brings along is stored like an edit,** as one frame with the whole state, until that is
+  acknowledged. It used to travel only as a snapshot, which the relay neither acknowledges nor reports as ignored, and
+  the bookkeeping to guess whether it was stored (an empty edit frame first, then an edit sent after it) is gone.
+- **A reconnect sends only edits the room is not known to hold.** The relay replays only the end of its log, and all
+  else in the session's log was sent again each time, so a nearly full room filled itself. What it sent or
+  acknowledged on earlier connections counts too, until the room is made anew. In dash, the same catch-up is not
+  repeated within 10 s (the kernel had this): two copies answered each other without end over an edit missing for good.
 - **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
   at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
   allowance: a deck with 250 of them used up the one for opening documents.

@@ -11,6 +11,10 @@
 // So a reconnect also asks for the last frame it knows. In the same room that
 // frame comes back as it was; in a new one the count is lower, or another frame
 // has its number, and the log is asked for from the start.
+//
+// It also says what a snapshot from this copy may stand for. A relay deletes every
+// edit up to the number a snapshot is stored under, so that number is `at()`: all
+// frames up to it, with none left out, are in this copy.
 
 export class Bookmark {
   private q = 0
@@ -18,17 +22,28 @@ export class Bookmark {
   private iv: string | null = null
   private otherRoom = false
 
-  /** For a new connection. */
+  /** For a new connection. Without a frame to recognise the room by: all of it. */
   since(): number {
-    if (this.otherRoom) { this.q = 0; this.iv = null; this.otherRoom = false }
+    if (this.otherRoom || this.iv === null) { this.q = 0; this.iv = null; this.otherRoom = false }
     return Math.max(0, this.q - 1)
   }
 
-  /** Frame `q` of the log was seen here. `op`: it was sent to us as an op (a
-   *  snapshot with the same number is another frame, and holds all before it). */
+  /** Every frame of the room's log up to this one is in this copy. -1: the room is
+   *  not the one that was counted. */
+  at(): number { return this.otherRoom ? -1 : this.q }
+
+  /** Op frame `q` arrived. Is it the one that had this number before? */
+  check(q: number, iv: string | null) {
+    if (q === this.q && this.iv !== null && iv !== this.iv) this.otherRoom = true
+  }
+
+  /** Frame `q` of the log is in this copy now: call it AFTER applying the frame.
+   *  `op`: it was sent to us, or by us, as an op (a snapshot with the same number is
+   *  another frame, and holds all before it). An op past a missing one does not
+   *  count, so the next connection asks for the missing one. */
   saw(q: number, iv: string | null, op = false) {
-    if (op && q === this.q && this.iv !== null && iv !== this.iv) this.otherRoom = true
-    if (this.otherRoom || q < this.q || (q === this.q && iv === null)) return
+    if (op) this.check(q, iv)
+    if (this.otherRoom || q < this.q || (q === this.q && iv === null) || (op && q > this.q + 1)) return
     this.q = q
     this.iv = iv
   }
@@ -38,7 +53,6 @@ export class Bookmark {
   ready(q: number): boolean {
     if (q === 0) { this.q = 0; this.iv = null; this.otherRoom = false } // new and empty: nothing was skipped
     else if (q < this.q) this.otherRoom = true
-    if (!this.otherRoom) this.saw(q, null)
     return !this.otherRoom
   }
 }

@@ -26,6 +26,10 @@
 //   [full]             the server is full: an edit made meanwhile, also one that
 //                      was saved and opened again, and a picture arrive by
 //                      themselves when there is space, for who opens it later too
+//   [back]             someone comes back, after a lost connection or by opening a
+//                      saved copy, while the others' edits are only on the server:
+//                      what they then store there never replaces those edits. And
+//                      coming back does not store the same edits again
 //   [show]             a broadcast: the audience sees the slides and the
 //                      presenter's moves, never the notes, before and after a
 //                      restart, and it ends when the presenter ends it
@@ -79,12 +83,12 @@ async function kill() {
 }
 
 /** A way to the server that can be cut: one person's Wi-Fi. */
-async function wifi() {
+async function wifi(to = port) {
   const socks = new Set<net.Socket>()
   let on = true
   const s = net.createServer((c) => {
     if (!on) { c.destroy(); return }
-    const u = net.connect(port, '127.0.0.1')
+    const u = net.connect(to, '127.0.0.1')
     for (const [x, y] of [[c, u], [u, c]]) { socks.add(x); x.pipe(y); x.on('error', () => {}); x.on('close', () => { socks.delete(x); y.destroy() }) }
   })
   await new Promise<void>((r) => { s.listen(0, '127.0.0.1', r) })
@@ -401,6 +405,67 @@ try {
       ok(!had && !!(await until(async () => (await b.doc()).assets?.big === uri, 20000)), 'a picture there was no space for: with space again it arrives, and nobody had to edit')
     }
     await a.end(); await b.end(); await maker.end()
+    await relay.stop()
+  }
+
+  console.log('\n[back]')
+  {
+    const relay = await new LocalRelay({ dir: join(tmp, 'back'), port: 0 }).start()
+    const at = `ws://localhost:${relay.port}`
+    const sees = async (p: Peer, how: Any, want: string[]) => { const d = await p.doc(); return want.every((v, i) => how.read(d, i + 1) === v) }
+    for (const [app, how] of Object.entries(APPS)) for (const kind of ['w', 'r']) {
+      // `r`: a room of an older document, without signatures
+      const maker = await peer(app)
+      let collab = await maker.mint()
+      if (kind === 'r') collab = { room: collab.room.replace('/d/w', '/d/r'), key: collab.key, on: true }
+      await maker.end()
+      const base = clone(how.base)
+      if (app === 'slides') base.slides[0].elements.push(...[3, 4].map((n) => ({ id: `e${n}`, type: 'text', x: 0, y: 0, w: 6, h: 1, html: '-' })))
+      const old = { ...base, docId: `${base.docId}-back-${kind}`, collab: { ...collab, room: collab.room.replace(/^wss?:\/\/[^/]+/, at) } }
+      const want = ['first']
+      let a = await peer(app, clone(old))
+      await isOpen(a)
+      await how.edit(a, 1, 'first'); await sleep(500)
+      const file = await a.saved()
+      await a.end()
+      /** someone else writes, and leaves when the server has it */
+      const others = async (v: string) => {
+        const b = await peer(app, clone(old))
+        await until(() => sees(b, how, want))
+        for (let i = 2; i <= 4; i++) { await how.edit(b, i, `${v} ${i}`); want[i - 1] = `${v} ${i}`; await sleep(150) }
+        await sleep(300)
+        await b.end()
+      }
+      const later = async () => { const p = await peer(app, clone(old)); const got = !!(await until(() => sees(p, how, want), 3000)); await p.end(); return got }
+
+      await others('one')
+      a = await peer(app, clone(file))
+      await isOpen(a); await until(() => sees(a, how, want)); await sleep(500)
+      await a.end()
+      ok(await later(), `${app}, /d/${kind}: a saved copy is opened after others wrote and left: who comes later still gets their edits`)
+
+      const link = await wifi(relay.port)
+      a = await peer(app, toHere(clone(file), link.at))
+      await isOpen(a); await sleep(500)
+      const c = await peer(app, clone(file)) // so that what the file brings along is stored
+      await isOpen(c); await sleep(500); await c.end()
+      link.off()
+      await others('two')
+      link.on()
+      await until(() => sees(a, how, want), 20000); await sleep(500)
+      await a.end()
+      ok(await later(), `${app}, /d/${kind}: the same when it was open and its connection was away meanwhile`)
+
+      a = await peer(app, toHere(clone(old), link.at))
+      await isOpen(a)
+      want[0] = pad(60_000)
+      await how.edit(a, 1, want[0]); await sleep(1500)
+      const before = relay.store.roomBytes
+      for (let i = 0; i < 3; i++) { link.off(); await sleep(100); link.on(); await until(async () => (await a.status()) !== 'open', 3000); await isOpen(a); await sleep(400) }
+      ok(relay.store.roomBytes - before < 30_000, `${app}, /d/${kind}: three lost connections do not store a large edit again (${relay.store.roomBytes - before} bytes more)`)
+      await a.end(); link.end()
+      ok(await later(), `${app}, /d/${kind}: and it is there`)
+    }
     await relay.stop()
   }
 

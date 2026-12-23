@@ -11,7 +11,7 @@
 // length. See docs/collab-design.md.
 
 import type { Op, SyncStateJSON } from './crdt.ts'
-import { isOp } from './crdt.ts'
+import { isOp, SYNC_V } from './crdt.ts'
 import type { Frame, HostStore, RefusalCode, SyncDoc, SyncSession, Transport } from './session.ts'
 import { lsGet, lsSet } from '../storage.ts'
 import { docStore, getJSON, setJSON } from '../docstore.ts'
@@ -248,7 +248,7 @@ export type OnlineStatus = 'connecting' | 'open' | 'closed'
 /** A frame written to (or parked for) the relay. `ops` is set for persisted op
  *  batches — the only frames the relay acks, and the only ones whose refusal
  *  has to reach the session (an unsendable op must leave the resend log). */
-type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean; /** its iv */ i?: string }
+type Outbound = { id: string; text: string; ops: Op[] | null; bytes: number; tries: number; snap?: boolean; /** its iv */ i?: string; /** storeFork's: to be called when it is stored */ stored?: () => void }
 
 let frameSeq = 0
 /** Short opaque per-frame id. Emitted FIRST in the envelope so the relay can
@@ -298,6 +298,9 @@ export class OnlineTransport implements Transport {
    *  every one of them, so nothing here is the only copy. */
   private edits = new Map<string, Op>()
   private building = false
+  /** False once a frame was given up without its answer on this connection: a late
+   *  ack may then be taken for another frame's. */
+  private ackExact = true
   private nextEditAt = 0
   private editTimer: ReturnType<typeof setTimeout> | null = null
   private ackTimer: ReturnType<typeof setTimeout> | null = null
@@ -335,6 +338,12 @@ export class OnlineTransport implements Transport {
    * the room's snapshot (or 0); reconnects of THIS session resume from here.
    */
   private bookmark = new Bookmark()
+  /** The edits (`actor:seq`) that this room is known to have: it sent or acknowledged
+   *  them. Only the rest of the session's log has to be sent on a reconnect. */
+  private roomHas = new Set<string>()
+  /** Frames are handled strictly one after another. Decryption is asynchronous, and
+   *  a `ready` or an ack must not overtake the edits that came before it. */
+  private inbox: Promise<void> = Promise.resolve()
 
   constructor(
     room: string,
@@ -345,9 +354,10 @@ export class OnlineTransport implements Transport {
       onSnap: (doc: SyncDoc, state: SyncStateJSON) => void
       getSnapshot: () => { doc: SyncDoc; state: SyncStateJSON }
       onOpen: () => void
-      /** replay done: (actor,seq) pairs the room holds; return true to upload a snapshot */
+      /** replay done: the room holds these (actor,seq) pairs;
+       *  return true if this copy brought along what the room may lack (storeFork) */
       onReady: (seen: Set<string>, seq: number) => boolean
-      /** what to call once a snapshot taken now is known to be stored */
+      /** what to call once the state as it is now is stored (storeFork) */
       onSnapshot?: () => () => void
       /** the relay refused a frame; `ops` are the ones it will never accept
        *  (null when the refusal couldn't be pinned to a frame we sent). `opts.snapshot`
@@ -384,9 +394,6 @@ export class OnlineTransport implements Transport {
   }
 
   private docId = ''
-
-  /** (actor,seq) pairs seen in the current connection's replay */
-  private replaySeen = new Set<string>()
 
   /** Credentials the blob layer needs: the relay origin, the room name, the
    *  possession-proof token, and the raw room key it encrypts blobs with.
@@ -507,7 +514,9 @@ export class OnlineTransport implements Transport {
     this.setStatus('connecting')
     let ws: WebSocket
     try {
-      ws = netWebSocket(`${this.url}&since=${this.bookmark.since()}`, { relay: true })
+      const since = this.bookmark.since()
+      if (!since) this.forgetRoom() // all of it is sent again
+      ws = netWebSocket(`${this.url}&since=${since}`, { relay: true })
     } catch (e) {
       // A sandboxed embed (Teams/SharePoint preview) refuses every socket at
       // the net chokepoint, permanently and identically — retrying would only
@@ -519,17 +528,15 @@ export class OnlineTransport implements Transport {
       return
     }
     this.ws = ws
+    this.inReplay = true
     ws.onopen = () => {
       this.backoff = 800
-      this.inReplay = true
-      this.replaySeen = new Set()
       // acks don't survive the socket: whatever was un-acked is unknowable now,
       // and a stale entry would mis-name a later refusal. Delivery of those ops
       // is the log's job anyway (session.onRelayReady re-sends what the room lacks).
       this.awaitingAck = []
-      if (this.snapSent) this.snapSent.before = null
-      this.roomSnap = -1
-      this.snapDue = false
+      this.ackExact = true
+      this.fork = null
       this.setStatus('open')
       if (this.signKey && this.signedRoom && !this.audienceMode) this.openProof()
       // Edits made while away go out together at `ready`, from the log. Waiting
@@ -544,7 +551,7 @@ export class OnlineTransport implements Transport {
     ws.onmessage = (ev) => {
       const data = String(ev.data)
       if (data === 'pong') { this.awaitingPong = false; return } // keepalive reply
-      this.onEnvelope(data).catch(() => {})
+      this.inbox = this.inbox.then(() => this.onEnvelope(data, ws)).catch((e) => console.warn('[bento-sync] a frame was not applied', e))
     }
     const drop = (ev?: { code?: number }) => {
       if (this.ws !== ws) return
@@ -622,7 +629,6 @@ export class OnlineTransport implements Transport {
       if (env.code !== 'rate-limited' && env.code !== 'too-large') return
     }
     if (env.code === 'rate-limited') {
-      if (env.k && env.k === this.snapSent?.id) this.snapSent = null // dropped, and still owed
       this.throttle(typeof env.retryInMs === 'number' ? env.retryInMs : 10_000, env.k)
       return
     }
@@ -658,17 +664,19 @@ export class OnlineTransport implements Transport {
       }
       this.pump()
     }
-    if (env.k ? env.k === this.snapSent?.id : !culprit) {
-      // It is still owed, and the next connection sends it again. One that is too
-      // large would be refused again each time.
-      if (env.code === 'too-large') this.snapStored()
-      else this.snapSent = null
+    if (culprit?.stored) {
+      // What a saved copy brought. The next connection sends it again, except when it
+      // is too large, which it would be each time. A snapshot can still make a full
+      // room smaller.
+      if (env.code === 'too-large') culprit.stored()
+      else void this.uploadSnapshot()
     }
     console.warn(`[bento-sync] relay refused a frame (${env.code})`, env)
     // No matched op for a whole-frame refusal = the frame was a snapshot (ops
     // are tracked and matched by id; snapshots are never acked). Lets the editor
     // word it "the deck is too large" rather than "that change is too large".
-    this.hooks.onRefused?.(env.code, culprit?.ops ?? null, culprit ? undefined : { snapshot: true })
+    const edit = culprit?.stored ? null : culprit
+    this.hooks.onRefused?.(env.code, edit?.ops ?? null, edit ? undefined : { snapshot: true })
   }
 
   /**
@@ -703,6 +711,7 @@ export class OnlineTransport implements Transport {
     // When the relay names some other frame, ours still gets its own answer.
     if (!id || this.awaitingAck.some((o) => o.id === id)) {
       this.stopAckWait()
+      if (!id) this.ackExact = false
       const mine = this.awaitingAck.splice(0)
       const again = mine.filter((o) => ++o.tries <= OnlineTransport.MAX_RETRIES)
       if (again.length < mine.length) { this.stall(); return } // still in the session's log
@@ -755,15 +764,23 @@ export class OnlineTransport implements Transport {
 
   private frameMax = OnlineTransport.EDIT_FRAME
   private editHead: Frame | null = null
+  /** goes before the next edit frame, one at a time as they do (storeFork) */
+  private fork: Outbound | null = null
 
   /** Send the next edit frame, if nothing is in its way. */
   private pump() {
     const ws = this.ws
-    if (this.building || !this.edits.size || this.awaitingAck.length || this.queue.some((o) => o.ops)) return
+    if (this.building || !(this.edits.size || this.fork) || this.awaitingAck.length || this.queue.some((o) => o.ops)) return
     if (this.paused || this.proofP || this.inReplay || this.editTimer || ws?.readyState !== WebSocket.OPEN) return
     const wait = this.nextEditAt - Date.now()
     if (wait > 0) {
       this.editTimer = setTimeout(() => { this.editTimer = null; this.pump() }, wait)
+      return
+    }
+    if (this.fork) {
+      const out = this.fork
+      this.fork = null
+      this.write(out)
       return
     }
     this.building = true
@@ -809,6 +826,7 @@ export class OnlineTransport implements Transport {
     this.stopAckWait()
     if (this.stalls++ < OnlineTransport.MAX_STALLS) { this.ws?.close(); return }
     this.awaitingAck = []
+    this.ackExact = false
     this.pump()
   }
 
@@ -817,7 +835,7 @@ export class OnlineTransport implements Transport {
     if (this.queue.length > 500) this.queue.shift()
   }
 
-  private async onEnvelope(text: string) {
+  private async onEnvelope(text: string, ws: WebSocket) {
     let env: {
       i?: string; d?: string; q?: number; snap?: number; ctl?: string; p?: string
       /** the writer signature the relay VERIFIED before fanning this out */
@@ -849,6 +867,8 @@ export class OnlineTransport implements Transport {
       if (typeof env.wt === 'string') this.writeTicket = env.wt
       return
     }
+    // from a connection that is gone: the next one gets it again
+    if (this.ws !== ws) return
     // The ticket arrives on its own frame, after `prove` — never on `ready`.
     // Presenting the owner's PUBLIC key hash-matches the room name, and every
     // reader copy carries that key; a ticket issued on the hash-match alone
@@ -873,23 +893,27 @@ export class OnlineTransport implements Transport {
       // one ack = the oldest un-acked persisted frame landed
       const acked = env.ctl === 'ack' ? this.awaitingAck.shift() : undefined
       if (env.ctl === 'ack') {
-        if (acked && this.snapSent?.before?.has(acked) === false) this.snapStored()
+        if (acked && this.ackExact) {
+          for (const o of acked.ops!) this.roomHas.add(`${o.a}:${o.s}`)
+          acked.stored?.()
+        }
         this.stopAckWait()
         this.stalls = 0
         this.pump()
       }
       if (typeof env.q === 'number') {
-        if (env.ctl === 'ack') this.bookmark.saw(env.q, acked?.i ?? null)
+        if (env.ctl === 'ack') this.bookmark.saw(env.q, acked?.i ?? null, true)
         else if (!this.bookmark.ready(env.q)) {
           // The room was made anew and this replay left some of it out. The next
           // connection asks for all of it; until then nothing is sent (inReplay).
+          this.forgetRoom()
           this.ws?.close()
           return
         }
-        if (this.snapDue && env.q > this.roomSnap) {
-          this.snapDue = false
-          void this.uploadSnapshot(env.q)
-        } else this.maybeSnapshot(env.q)
+        if (env.q === 0) this.forgetRoom() // new and empty
+        if (env.ctl === 'ready') this.inReplay = false
+        if (acked?.stored) void this.uploadSnapshot() // instead of the whole state twice
+        else this.maybeSnapshot(env.q)
       }
       if (env.ctl === 'ready' && typeof env.q !== 'number') {
         // An AUDIENCE ready: `bc`/`v`, no `q`. The audience is receive-only and
@@ -900,6 +924,7 @@ export class OnlineTransport implements Transport {
         return
       }
       if (env.ctl === 'ready') {
+        this.edits.clear() // onReady sends them again, in log order
         // `c` is the relay's possession challenge, present only for a socket
         // whose `?w=` hash-matched the room. Answer it and the ticket follows on
         // its own `wt` frame; a reader (no signing key) cannot answer and never
@@ -913,24 +938,18 @@ export class OnlineTransport implements Transport {
           this.resolveWriteReady()
           this.settleProof()
         }
-        this.inReplay = false
-        this.edits.clear() // onReady sends them again, in log order
-        const wantSnap = this.hooks.onReady(this.replaySeen, env.q ?? 0)
-        this.replaySeen = new Set()
+        const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0)
         // fresh rooms and just-merged forks get a snapshot immediately so
         // late joiners converge without needing the full op log
-        if (wantSnap && this.roomSnap >= (env.q ?? 0) && (this.signKey || !this.signedRoom)) void this.stepPastSnapshot()
-        else if (wantSnap || env.q === 0) void this.uploadSnapshot(env.q ?? 0)
+        if (owesFork) void this.storeFork()
+        else if (env.q === 0) void this.uploadSnapshot()
       }
       return
     }
     if (!env.i || !env.d || !this.key) return
-    // by arrival, not when it is decrypted: `ready` must not overtake it
-    if (typeof env.q === 'number') this.bookmark.saw(env.q, env.i, env.snap !== 1)
-    if (typeof env.q === 'number' && env.snap === 1) {
-      this.roomSnap = env.q
-      if (env.i === this.snapSent?.iv) this.snapStored()
-    }
+    if (typeof env.q === 'number' && env.snap !== 1) this.bookmark.check(env.q, env.i)
+    // to be called once this frame is in this copy
+    const have = () => { if (typeof env.q === 'number') this.bookmark.saw(env.q, env.i!, env.snap !== 1) }
     let payload: unknown
     try {
       const pt = await crypto.subtle.decrypt(
@@ -940,8 +959,10 @@ export class OnlineTransport implements Transport {
       )
       payload = JSON.parse(new TextDecoder().decode(pt))
     } catch {
-      return // wrong key / corrupted — ignore
+      have() // wrong key / corrupted: nobody can read it, so nothing is missing without it
+      return
     }
+    if (this.ws !== ws) return
     // ——— broadcast reception (audience side). These arrive pre-routed by the
     // relay, which only fans them to audience sockets and verified every
     // signed one; the payload is under Ke, which only show participants hold.
@@ -964,20 +985,36 @@ export class OnlineTransport implements Transport {
     if (env.snap === 1) {
       if (!this.vouched(env)) return
       const s = payload as { doc: SyncDoc; state: SyncStateJSON }
-      if (s && s.doc && s.state) this.hooks.onSnap(s.doc, s.state)
+      if (s && s.doc && s.state) {
+        if (s.state.v > SYNC_V) return // see below
+        this.hooks.onSnap(s.doc, s.state)
+        // It stands in for the edits before it. One it lacks is not in the room.
+        const vv = (s.state.v === SYNC_V && s.state.vv) || {}
+        for (const o of this.roomHas) {
+          const at = o.lastIndexOf(':')
+          if (Number(o.slice(at + 1)) > (vv[o.slice(0, at)] ?? 0)) this.roomHas.delete(o)
+        }
+      }
+      have()
       return
     }
     const frame = payload as Frame
+    // From a later version of the app: not in this copy, so not counted, and this
+    // copy stores no snapshot in its place.
+    if ((frame.pv ?? 0) > SYNC_V) return
     // Decrypting a frame proves the sender holds the READ key — which every
     // copy carries, read-only ones included. Authorship is a separate question
     // and only the relay can answer it, so content-bearing frames are refused
     // without its stamp.
     if ((frame.t === 'ops' || frame.t === 'snap') && !this.vouched(env)) return
-    if (this.inReplay && frame.t === 'ops') {
-      for (const op of frame.ops) if (isOp(op)) this.replaySeen.add(`${op.a}:${op.s}`)
+    if (typeof env.q === 'number' && frame.t === 'ops') {
+      for (const op of frame.ops) if (isOp(op)) this.roomHas.add(`${op.a}:${op.s}`)
     }
-    this.onFrame(frame)
+    this.onFrame(frame) // may throw, and then the frame is not counted
+    have()
   }
+
+  private forgetRoom() { this.roomHas = new Set() }
 
   private inReplay = true
 
@@ -1037,63 +1074,61 @@ export class OnlineTransport implements Transport {
 
   private snapInFlight = false
 
-  /** The snapshot last sent to be stored. The relay does not acknowledge one, so
-   *  it counts as stored when an edit sent AFTER it on the same connection is
-   *  acknowledged (the relay takes them in order), or when it comes back in a
-   *  replay. Until then a reconnect sends it again. */
-  private snapSent: { id: string; iv: string; stored: () => void; before: Set<Outbound> | null } | null = null
-
-  private snapStored() {
-    this.snapSent?.stored()
-    this.snapSent = null
-  }
-
-  /** The snapshot already in the room, as this connection's replay showed it. */
-  private roomSnap = -1
-  private snapDue = false
-
-  /** The relay takes a snapshot only when it stands past the one it has, and says
-   *  nothing when it does not. A copy that brings something along to a room where
-   *  nobody wrote since the last one would never get it stored. So store an edit
-   *  frame with nothing in it first (every copy ignores it): its ack is one further. */
-  private async stepPastSnapshot() {
-    this.snapDue = true
-    const enc = await this.encrypt(JSON.stringify({ t: 'ops', ops: [] }))
+  /**
+   * Store what a saved copy brings along. It is values and registers, not edits, so
+   * the session's log does not have it. It goes into the room's log like an edit
+   * does, as one frame that holds the whole state: so it has a number and an ack,
+   * whoever is here gets it, and no snapshot that lacks it can take its place.
+   */
+  private async storeFork() {
+    const ws = this.ws
+    const snap = this.hooks.getSnapshot()
+    const stored = this.hooks.onSnapshot?.() ?? (() => {})
+    if (this.signedRoom && !this.signKey) { stored(); return } // it cannot write, so it owes nothing
+    const enc = await this.encrypt(JSON.stringify({ t: 'snap', a: 'fork', pv: SYNC_V, ...snap }))
     if (!enc) return
     const id = nextFrameId()
     const env: Record<string, unknown> = { k: id, p: 1, ...enc }
     if (this.signKey) env.g = await signFrame(this.signKey, enc.i, enc.d)
-    if (this.snapDue) this.write({ id, text: JSON.stringify(env), ops: [], bytes: enc.i.length + enc.d.length, tries: 0, i: enc.i })
+    if (this.ws !== ws) return // still owed: the next connection sends it
+    const out: Outbound = { id, text: JSON.stringify(env), ops: [], bytes: enc.i.length + enc.d.length, tries: 0, i: enc.i, stored }
+    this.fork = out
+    this.pump()
   }
 
   /** every SNAP_EVERY persisted ops, upload a fresh encrypted snapshot */
   private maybeSnapshot(q: number) {
     if (q === 0 || q % SNAP_EVERY !== 0) return
-    void this.uploadSnapshot(q)
+    void this.uploadSnapshot()
   }
 
-  /** encrypt + store the current (doc, state) as the room's snapshot */
-  async uploadSnapshot(q: number) {
+  /**
+   * Encrypt + store the current (doc, state) as the room's snapshot.
+   *
+   * THE RULE: the relay deletes every edit up to the number the snapshot is stored
+   * under, so none goes out unless it holds all of them. The number is therefore
+   * never passed in. It is what this copy has applied without a gap (Bookmark.at),
+   * read in the same instant as the document and the connection. No snapshot is
+   * always safe: the edits stay in the room.
+   */
+  async uploadSnapshot() {
     if (this.snapInFlight) return
     this.snapInFlight = true
     try {
-      // The snapshot goes after this socket's proof, not alongside it. Taken
-      // after the wait, so it covers at least `q`.
+      // The snapshot goes after this socket's proof, not alongside it.
       if (this.proofP) await this.proofP
-      const snap = this.hooks.getSnapshot()
-      const stored = this.hooks.onSnapshot?.() ?? (() => {})
-      const text = await this.encrypt(JSON.stringify(snap))
       const ws = this.ws
-      if (text && ws && ws.readyState === WebSocket.OPEN) {
+      const q = this.bookmark.at()
+      if (this.inReplay || q < 0 || ws?.readyState !== WebSocket.OPEN) return
+      const snap = this.hooks.getSnapshot()
+      const text = await this.encrypt(JSON.stringify(snap))
+      if (text) {
         // named (`k`), so that a refusal can say it was this one
         const id = nextFrameId()
         const env: Record<string, unknown> = { k: id, snap: 1, q, i: text.i, d: text.d }
         if (this.signKey) env.g = await signFrame(this.signKey, text.i, text.d)
-        if (this.ws !== ws) return // `q` is the room's as that connection had it
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return // `q` is that connection's
         ws.send(JSON.stringify(env))
-        this.snapSent = { id, iv: text.i, stored, before: new Set(this.awaitingAck) }
-        // the relay takes none from a copy that cannot write: once is enough
-        if (this.signedRoom && !this.signKey) this.snapStored()
       }
     } finally {
       this.snapInFlight = false

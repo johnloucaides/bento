@@ -34,7 +34,7 @@ milestones.
   After the session expired, or the sync server's data was deleted, a copy that
   lost its connection for a moment could miss what others wrote meanwhile until
   it was opened again. It now notices and fetches everything.
-- **Changes from others no longer goes missing after a reconnect that was cut short.**
+- **Changes from others no longer go missing after a reconnect that was cut short.**
   When a connection broke in the middle of catching up, everything one person had
   written after that point could stay hidden in your copy until it was opened again
   or somebody else was there to send it.
@@ -42,6 +42,13 @@ milestones.
   your copy and never reached anyone else. The same goes for changes made offline
   in a saved copy: they now reach the server when you open it, also when nobody
   had edited since the last time.
+- **A copy that reconnects no longer deletes what others wrote meanwhile.** A
+  workbook that came back after a lost connection, or was opened from a saved
+  copy, could store its own version on the sync server before it had read the
+  newest changes, and the server then dropped those. Anyone who opened the
+  workbook later did not see them.
+- **A reconnect sends only what the sync server lacks.** It used to send the
+  whole session's changes again each time, which could fill the room.
 
 ## [0.3.1] — 2026-12-20
 

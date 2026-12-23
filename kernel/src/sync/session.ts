@@ -462,15 +462,15 @@ export class SyncSession {
 
   /**
    * The relay may still lack what this copy brought along (doc values and
-   * registers, no ops: see onRelayReady), so each connection uploads a snapshot
-   * until one is known to be stored. A server that is full refuses it, and nothing
-   * else would ever send it. A number, 0 for nothing owed: a snapshot settles only
-   * what was owed when it was taken.
+   * registers, no ops: see onRelayReady), so each connection stores
+   * them there (online.ts storeFork) until that is acknowledged. A server that is
+   * full refuses, and nothing else would ever send them. A number, 0 for nothing
+   * owed: an ack settles only what was owed when the state was taken.
    */
   private forkOwed = 0
   private forkCount = 0
 
-  /** For the snapshot taken now: what to call when it is stored. */
+  /** For the state as it is now: what to call when it is stored. */
   snapshotCovers(): () => void {
     const owed = this.forkOwed
     return () => { if (this.forkOwed === owed) this.forkOwed = 0 }
@@ -1693,6 +1693,13 @@ export class SyncSession {
       regs[rk] = r
     }
     j.regs = regs
+    return this.withWaiting(j)
+  }
+
+  /** Edits that arrived and wait for an earlier one are part of what this copy holds. */
+  private withWaiting(j: SyncStateJSON): SyncStateJSON {
+    const wait = this.state.waiting()
+    if (wait.length) j.wait = copy(wait)
     return j
   }
 
@@ -1757,10 +1764,10 @@ export class SyncSession {
   }
 
   /**
-   * Relay replay finished. `seen` holds the (actor,seq) pairs the room
-   * already has; anything in our log it lacks gets (re)sent for persistence
-   * — covers ops minted before the transport connected. Returns whether a
-   * fresh server snapshot should be uploaded (forkOwed).
+   * Relay replay finished. The room has the (actor,seq) pairs in `seen`. What it
+   * lacks of our log is sent for persistence, which covers ops minted before the
+   * transport connected. Returns whether the room may also lack what this copy
+   * brought along (forkOwed).
    */
   onRelayReady(seen: Set<string>): boolean {
     const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
@@ -1783,7 +1790,7 @@ export class SyncSession {
   stampInto(doc: SyncDoc) {
     if (!doc.collab || doc.collab.on === false) return
     this.flush()
-    doc.collab.sync = copy(this.state.toJSON())
+    doc.collab.sync = this.withWaiting(copy(this.state.toJSON()))
   }
 
   // --- plumbing -------------------------------------------------------------

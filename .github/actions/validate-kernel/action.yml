@@ -668,10 +668,19 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-local-sync.mjs
 
+    - name: No acknowledged edit is lost, whatever the connections do
+      # Real slides and dash clients and the real relay in one process: seeded
+      # rooms with slow decryption, cut connections, refusals, saved copies.
+      # Every stored snapshot holds each edit up to its number, and a fresh
+      # joiner sees every acknowledged edit. A failure names its seed.
+      shell: bento-step {0}
+      run: node scripts/test-sync-acked.ts
+
     - name: The real slides and dash clients on that server
       # Each app's own store, session and online transport against the built
       # file: converge, late joiner, read-only, revoked member, a show,
-      # pictures, a large edit, and the server killed in the middle.
+      # pictures, a large edit, the server killed in the middle, and people who
+      # come back while others' edits are only on the server.
       shell: bento-step {0}
       run: node scripts/test-local-sync-clients.ts
 

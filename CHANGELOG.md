@@ -28,6 +28,13 @@ pre-1.0.
   When a connection broke in the middle of catching up, everything one person had
   written after that point could stay hidden in your copy until it was opened again
   or somebody else was there to send it.
+- **A copy that reconnects no longer deletes what others wrote meanwhile.** A deck
+  that came back after a lost connection, or was opened from a saved copy, could
+  store its own version on the sync server before it had read the newest changes,
+  and the server then dropped those. Anyone who opened the deck later did not see
+  them.
+- **A reconnect sends only what the sync server lacks.** It used to send the whole
+  session's changes again each time, which could fill the room.
 - **A large picture that could not be sent goes out later by itself,** without
   waiting for your next edit. A picture download that hangs is given up and tried
   again.

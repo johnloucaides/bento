@@ -1021,6 +1021,23 @@ H('a reconnect notices that the room was made anew');
   ok(!again.length, `the same room is never taken for a new one, and one known frame is all it sends again ${again.slice(0, 4).join(', ')}`);
 }
 
+// A relay deletes every edit up to the number a snapshot is stored under.
+H('the number for a snapshot counts only frames that are here, with none missing');
+{
+  const { Bookmark } = await import('../kernel/src/sync/bookmark.ts');
+  const b = new Bookmark();
+  b.saw(1, 'a1', true); b.saw(2, 'a2', true);
+  b.saw(4, 'a4', true); // 3 could not be read here
+  ok(b.at() === 2 && b.since() === 1, `one left out: it stops there, and the next connection asks for it (${b.at()})`);
+  b.ready(9);
+  ok(b.at() === 2, `the room's own count does not move it (${b.at()})`);
+  b.saw(7, 'snap7');
+  ok(b.at() === 7, `a snapshot holds all before it (${b.at()})`);
+  b.check(7, 'other');
+  b.saw(7, 'a7', true); b.saw(8, 'a8', true);
+  ok(b.at() === -1, `in a room made anew there is none until all of it was read (${b.at()})`);
+}
+
 // The shared doc-fields lists (kernel/src/docfields.ts) that every app imports:
 // identity kept live on restore, and the capability/secret projections — proven
 // here so the one module the apps depend on has the behaviour pinned centrally.

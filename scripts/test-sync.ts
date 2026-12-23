@@ -365,6 +365,30 @@ class Replica {
   ok(B.doc.title === 'four' && A.fingerprint() === B.fingerprint(), 'and sent again, nothing gets stuck')
 }
 {
+  // A snapshot takes the place of the room's log, so what waits must be in it.
+  console.log('an op that waits travels in a snapshot and in a saved file…')
+  const A = new Replica('A'), D = new Replica('D'), B = new Replica('B')
+  const early = A.mutate((d) => { d.slides[0].elements.push({ id: 'late', type: 'text', x: 0, y: 0, w: 9, h: 9, html: 'x' } as any) })
+  D.receive(early)
+  const onIt = D.mutate((d) => { d.slides[0].elements.find((e: any) => e.id === 'late')!.x = 77 })
+  const two = A.mutate((d) => (d.title = 'two'))
+  B.receive(onIt) // the box is not here yet
+  B.receive(two) // nor is the edit before this one
+  const snap = JSON.parse(JSON.stringify({ doc: B.doc, state: { ...B.state.toJSON(), wait: B.state.waiting() } }))
+  ok(snap.state.wait.length === onIt.length + two.length, `both wait (${snap.state.wait.length})`)
+  const C = new Replica('C') // joins from the snapshot
+  C.state.mergeSnapshot(C.doc, snap.doc, snap.state)
+  const E = new Replica('E') // opens the file
+  E.doc = JSON.parse(JSON.stringify(snap.doc))
+  E.state = SyncState.fromJSON('E', JSON.parse(JSON.stringify(snap.state)))
+  E.state.adopt(E.doc)
+  for (const [name, r] of [['snapshot', C], ['file', E]] as const) {
+    r.receive(early)
+    ok(r.doc.title === 'two' && (r.doc.slides[0].elements.find((e: any) => e.id === 'late') as any)?.x === 77, `${name}: when the earlier edit comes, both are there`)
+    ok(!r.state.waiting().length, `${name}: and nothing waits any more`)
+  }
+}
+{
   console.log('snapshot merge (file fork / late joiner)…')
   const A = new Replica('A')
   const B = new Replica('B')

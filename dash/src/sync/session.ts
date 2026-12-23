@@ -108,6 +108,8 @@ const tabActor = (): string => Math.random().toString(36).slice(2, 10)
 
 const HEARTBEAT_MS = 5000
 const PEER_TTL_MS = 13000
+/** the same request, or the same answer to it, goes out once in this time */
+const NEED_REPEAT_MS = 10_000
 
 export class SyncSession {
   readonly actor: string
@@ -125,15 +127,15 @@ export class SyncSession {
   private forkPending = false
   /**
    * The relay may still lack what this copy brought along (doc values and
-   * registers, no ops: see onRelayReady), so each connection uploads a snapshot
-   * until one is known to be stored. A server that is full refuses it, and nothing
-   * else would ever send it. A number, 0 for nothing owed: a snapshot settles only
-   * what was owed when it was taken.
+   * registers, no ops: see onRelayReady), so each connection stores
+   * them there (online.ts storeFork) until that is acknowledged. A server that is
+   * full refuses, and nothing else would ever send them. A number, 0 for nothing
+   * owed: an ack settles only what was owed when the state was taken.
    */
   private forkOwed = 0
   private forkCount = 0
 
-  /** For the snapshot taken now: what to call when it is stored. */
+  /** For the state as it is now: what to call when it is stored. */
   snapshotCovers(): () => void {
     const owed = this.forkOwed
     return () => { if (this.forkOwed === owed) this.forkOwed = 0 }
@@ -344,16 +346,14 @@ export class SyncSession {
         // tell them our vv so ops they minted before connecting flow back
         this.send({ t: 'p', a: this.actor, p: this.presence() })
         this.send({ t: 'need', a: this.actor, vv: this.state.vv })
-        const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
+        this.answerNeed(f.a, f.vv)
         break
       }
       case 'ops':
         this.applyRemote(f.ops)
         break
       case 'need': {
-        const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
+        this.answerNeed(f.a, f.vv)
         break
       }
       case 'p':
@@ -369,6 +369,26 @@ export class SyncSession {
     }
   }
 
+  /**
+   * Send what a peer lacks, but not the same thing again soon (as the kernel does).
+   * When an edit is missing for good, because a full server refused it and its author
+   * left, each answer is followed by the same request. That went round without end,
+   * stored every answer in the room, and used up the relay's limit for real edits.
+   */
+  private answerNeed(peer: string, vv: Record<string, number>) {
+    const missing = this.state.missingFor(this.log, vv)
+    if (missing.length && this.isNew(`${peer} ${this.log.length} ${JSON.stringify(vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing })
+  }
+
+  private recent = new Map<string, number>()
+  private isNew(key: string): boolean {
+    const now = Date.now(), last = this.recent.get(key)
+    if (last !== undefined && Math.abs(now - last) < NEED_REPEAT_MS) return false
+    if (this.recent.size > 20) this.recent.clear() // a key holds a whole vv
+    this.recent.set(key, now)
+    return true
+  }
+
   applyRemote(ops: Op[]) {
     for (const op of ops) if (!this.log.some((o) => o.a === op.a && o.s === op.s)) this.log.push(op)
     this.applying = true
@@ -378,7 +398,7 @@ export class SyncSession {
     } finally {
       this.applying = false
     }
-    if (this.state.gappedActors.length) {
+    if (this.state.gapKey && this.isNew(this.state.gapKey)) {
       this.send({ t: 'need', a: this.actor, vv: this.state.vv })
     }
   }
@@ -535,7 +555,14 @@ export class SyncSession {
     if (docRegs)
       for (const key of Object.keys(docRegs))
         if (LOCAL_ONLY_DOC_KEYS.has(key.split('.')[0])) delete docRegs[key]
+    this.addWaiting(state)
     return { doc: doc as unknown as DashDoc, state }
+  }
+
+  /** Edits that arrived and wait for an earlier one are part of what this copy holds. */
+  private addWaiting(state: SyncStateJSON) {
+    const wait = this.state.waiting()
+    if (wait.length) state.wait = JSON.parse(JSON.stringify(wait)) as Op[]
   }
 
   applySnapshot(rdoc: DashDoc, rstate: SyncStateJSON) {
@@ -560,10 +587,10 @@ export class SyncSession {
   }
 
   /**
-   * Relay replay finished. `seen` holds the (actor,seq) pairs the room already
-   * has; anything in our log it lacks gets (re)sent for persistence — covering
-   * ops minted before the transport connected. Returns whether a fresh server
-   * snapshot should be uploaded (forkOwed).
+   * Relay replay finished. The room has the (actor,seq) pairs in `seen`. What it
+   * lacks of our log is sent for persistence, which covers ops minted before the
+   * transport connected. Returns whether the room may also lack what this copy
+   * brought along (forkOwed).
    */
   onRelayReady(seen: Set<string>): boolean {
     const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
@@ -586,6 +613,7 @@ export class SyncSession {
     const c = doc.collab as CollabBlock | undefined
     if (!c || c.on === false) return
     const state = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
+    this.addWaiting(state)
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {
       delete c.sync

@@ -609,6 +609,10 @@ export interface SyncStateJSON {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
   /** live nodes whose winning parent is dead/absent (invisible but kept) */
   limbo: Record<string, SlideElement>
+  /** Ops that arrived and are not in the document yet: they wait for another op.
+   *  A snapshot takes the place of the room's log and a saved file that of the copy,
+   *  so what waits has to travel in them, or it is gone. The session adds it. */
+  wait?: Op[]
 }
 
 export interface ApplyResult {
@@ -651,6 +655,8 @@ export class SyncEngine {
   private pending: Record<string, Op[]> = Object.create(null)
   /** out-of-order ops per actor awaiting their gap to fill */
   private gap: Record<string, Op[]> = Object.create(null)
+  /** what waited when the file was saved: adopt() takes it, which has the document */
+  private restored: Op[] | undefined
 
   /** The document shape. NO DEFAULT, deliberately: a default is how a spaces
    *  call site silently gets slides' shape and corrupts a room that then has
@@ -820,6 +826,7 @@ export class SyncEngine {
     s.txt = j.txt ?? {}
     s.stash = j.stash ?? {}
     s.limbo = j.limbo ?? {}
+    s.restored = j.wait
     return s
   }
 
@@ -847,6 +854,8 @@ export class SyncEngine {
         if (!this.pos[k]) this.pos[k] = { p: sl.id, o: spreadKey(j, ne), r: [0, ''] }
       })
     })
+    this.takeWaiting(doc, this.restored, {}, { changed: false, structure: false })
+    this.restored = undefined
   }
 
   // --- diffing (local mutations → ops) ------------------------------------
@@ -1272,6 +1281,24 @@ export class SyncEngine {
       const next = g.shift()!
       this.vv[a] = next.s
       this.applyEffect(doc, next, res)
+    }
+  }
+
+  /** What waits here (see SyncStateJSON.wait). An op for something that was deleted
+   *  has nothing to wait for. */
+  waiting(): Op[] {
+    const gone = (id: string) => this.dead(id) || (id.includes(SEP) && this.dead(this.pos[id]?.p ?? keySlide(id)))
+    return [...Object.values(this.gap), ...Object.keys(this.pending).filter((id) => !gone(id)).map((id) => this.pending[id])]
+      .flat().filter((o) => !protoOp(o))
+  }
+
+  /** Take over what waited in another copy, or in the file. `had`: what this copy had seen of each
+   *  actor before; an op up to there is in the document already. */
+  private takeWaiting(doc: BentoDoc, wait: Op[] | undefined, had: Record<string, number>, res: ApplyResult): void {
+    for (const op of Array.isArray(wait) ? wait : []) {
+      if (!isOp(op) || op.a === this.actor || protoName(op.a)) continue
+      if (op.s > (this.vv[op.a] ?? 0)) this.applyOne(doc, op, res)
+      else if (op.s > (had[op.a] ?? 0)) this.applyEffect(doc, op, res) // counted there, and parked
     }
   }
 
@@ -1837,7 +1864,7 @@ export class SyncEngine {
     if (!Array.isArray(all)) return res
     const own = all.map((s) => (isObj(s) && this.S.children ? { ...s, [this.S.children]: 0 } : s))
     const kids = all.map((s) => isObj(s) && C(this.S, s as Slide))
-    if (hasProtoKey({ ...rstate, stash: 0, limbo: 0, txt: 0 }) || hasProtoKey({ ...rdoc, [this.S.parents]: 0 }, -1) ||
+    if (hasProtoKey({ ...rstate, stash: 0, limbo: 0, txt: 0, wait: 0 }) || hasProtoKey({ ...rdoc, [this.S.parents]: 0 }, -1) ||
       hasProtoKey([rstate.limbo, rstate.txt, own], -2) || hasProtoKey([rstate.stash, kids], -3)) return res
     const good = this.goodSnapshot(rdoc, rstate)
     if (!good) return res // before vv moves, so nothing counts as seen
@@ -1845,6 +1872,7 @@ export class SyncEngine {
     // Our clock also passes every accepted stamp up to CLOCK_FREE, so our next edit
     // is newer. (An honest snapshot's clock covers them.) One further ahead must
     // not: it stays in every later snapshot and would push us on at each merge.
+    const had = { ...this.vv }
     if (isClock(rstate.lamport)) this.witness(rstate.lamport)
     for (const r of [...[rstate.births, rstate.tombs, rstate.regs].flatMap((m) => Object.values(m)),
       ...Object.values(rstate.pos).map((e) => e.r), ...Object.values(rstate.txt ?? {}).map((t) => t.sd)])
@@ -2042,6 +2070,8 @@ export class SyncEngine {
     // apply them: sent again, the first of them left its copy at the head of the
     // queue, and everything behind it stayed there.
     for (const a of this.gappedActors) this.drainGap(doc, a, res)
+    for (const id of Object.keys(this.pending)) this.drainPending(doc, id)
+    this.takeWaiting(doc, rstate.wait, had, res)
     if (res.structure) this.rematerialize(doc)
     return res
   }
