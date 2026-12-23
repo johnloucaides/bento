@@ -7,6 +7,8 @@
 import type { Catalog } from '../i18n.ts'
 
 export const zhHans: Catalog = {
+  "{n} row(s) were not pasted because a filter is hiding rows. Clear the filter and paste again.": "筛选隐藏了部分行，因此有 {n} 行未被粘贴。请清除筛选后重新粘贴。",
+  "{n} column(s) did not fit and were not pasted. Add columns on the right and paste again.": "{n} 列放不下，未被粘贴。请在右侧添加列后重新粘贴。",
   "(Blanks)": "（空白）",
   "(Select all)": "（全选）",
   "(blank)": "（空白）",

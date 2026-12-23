@@ -20,6 +20,8 @@
 import type { Catalog } from '../i18n.ts'
 
 export const pt: Catalog = {
+  "{n} row(s) were not pasted because a filter is hiding rows. Clear the filter and paste again.": "{n} linha(s) não foram coladas porque um filtro está ocultando linhas. Limpe o filtro e cole novamente.",
+  "{n} column(s) did not fit and were not pasted. Add columns on the right and paste again.": "{n} coluna(s) não couberam e não foram coladas. Adicione colunas à direita e cole novamente.",
   "(Blanks)": "(Vazios)",
   "(Select all)": "(Selecionar tudo)",
   "(blank)": "(vazio)",

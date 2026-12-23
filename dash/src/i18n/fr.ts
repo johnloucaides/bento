@@ -7,6 +7,8 @@
 import type { Catalog } from '../i18n.ts'
 
 export const fr: Catalog = {
+  "{n} row(s) were not pasted because a filter is hiding rows. Clear the filter and paste again.": "{n} ligne(s) n’ont pas été collées, car un filtre masque des lignes. Effacez le filtre et collez à nouveau.",
+  "{n} column(s) did not fit and were not pasted. Add columns on the right and paste again.": "{n} colonne(s) ne tenaient pas et n’ont pas été collées. Ajoutez des colonnes à droite et collez à nouveau.",
   "(Blanks)": "(Vides)",
   "(Select all)": "(Tout sélectionner)",
   "(blank)": "(vide)",

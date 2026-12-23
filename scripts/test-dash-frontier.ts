@@ -332,5 +332,129 @@ console.log('\nnothing reads through the appender as if it held data')
     'not a row of the file, so it is not in the sum')
 }
 
+// ------------------------------------------------- a paste past the last row
+
+console.log('\na paste larger than the sheet')
+
+type Clip = { grid: InstanceType<typeof Grid>; said: string[] }
+const listen = (grid: Clip['grid']): string[] => { const said: string[] = []; grid.onNotice = (m) => { said.push(...m) }; return said }
+const colV = (store: { doc: DashDoc }, id: string) => (sheetOf(store).data[id] as { v: unknown[] }).v
+const lines = (n: number, w: number, tag = 'P') =>
+  Array.from({ length: n }, (_, i) => Array.from({ length: w }, (_x, c) => `${tag}${i}${c ? `.${c}` : ''}`).join('\t')).join('\n')
+
+{
+  const { store, grid } = mount(dataset(8))
+  const said = listen(grid)
+  const before = JSON.stringify(sheetOf(store))
+  grid.sel.moveTo(6, 0)
+  grid.pasteTsv(lines(5, 2))
+  ok(rowsIn(sheetOf(store)) === 11 && colV(store, 'region')[10] === 'P4' && colV(store, 'value')[10] === 'P4.1',
+    `five lines at row 7 of 8 add the three rows they need (${rowsIn(sheetOf(store))} rows)`)
+  ok(colV(store, 'region')[5] === 'R2' && colV(store, 'region')[6] === 'P0', 'and start at the cursor, not before it')
+  ok(said.length === 0, 'everything landed, so nothing is said')
+  store.undo()
+  ok(rowsIn(sheetOf(store)) === 8 && colV(store, 'region')[7] === 'R1' && !store.canUndo, 'ONE undo takes the values and the rows back')
+  ok(JSON.stringify({ ...sheetOf(store), nextRid: 0 }) === JSON.stringify({ ...JSON.parse(before), nextRid: 0 }), 'to exactly the sheet that was there')
+  store.redo()
+  ok(rowsIn(sheetOf(store)) === 11 && colV(store, 'region')[10] === 'P4', 'and one redo puts them back')
+}
+{
+  const { store, grid } = mount(dataset(8))
+  grid.sel.moveTo(8, 0)
+  grid.pasteTsv(lines(3, 2))
+  store.undo()
+  ok(rowsIn(sheetOf(store)) === 8, 'a paste ON the appender is one undo step too, not rows first and values after')
+}
+{
+  const { store, grid } = mount(dataset(8))
+  const said = listen(grid)
+  grid.sel.moveTo(0, 1)
+  grid.pasteTsv(lines(2, 4))
+  ok(colV(store, 'value')[1] === 'P1' && said.length === 1 && said[0].startsWith('3 column(s)'),
+    `columns that do not fit are counted (${JSON.stringify(said)})`)
+  let last: string[] = ['none yet']
+  grid.onNotice = (m) => { last = m }
+  grid.sel.moveTo(0, 0)
+  grid.pasteTsv(lines(2, 2))
+  ok(last.length === 0, 'and the message comes down with the next paste that fits')
+  const rows = rowsIn(sheetOf(store))
+  grid.sel.moveTo(7, 0)
+  grid.pasteTsv('x\n\n\n\n')
+  ok(rows === 8 && rowsIn(sheetOf(store)) === 8, 'trailing blank lines add no rows')
+}
+{
+  // FILTERED: no row can be added where the reader would see it, so say so
+  const { store, grid } = mount(dataset(8))
+  const said = listen(grid)
+  grid.filters = [{ col: 'region', pred: { op: 'equals', v: 'R0' } }] as never
+  grid.applyView()
+  const shown = store.order.s1!.length
+  grid.sel.moveTo(shown - 1, 0)
+  grid.pasteTsv(lines(3, 1))
+  ok(shown === 3 && rowsIn(sheetOf(store)) === 8 && said.length === 1 && said[0].startsWith('2 row(s)'),
+    `under a filter the sheet does not grow, and the two lost lines are counted (${JSON.stringify(said)})`)
+}
+{
+  // SORTED: the block stays together below the rest, as it does on the appender
+  const { store, grid } = mount(dataset(4))
+  grid.sorts = [{ col: 'value', dir: 'desc' }] as never
+  grid.applyView()
+  grid.sel.moveTo(3, 0)                       // the LAST shown row is data row 0
+  grid.pasteTsv('A\t9000\nB\t9001\nC\t9002')
+  ok(colV(store, 'region').join() === 'A,R1,R2,R0,B,C' && store.order.s1!.join() === '3,2,1,0,4,5',
+    `under a sort the first line lands on the row shown there and the block is not scattered (${store.order.s1})`)
+  ok(store.undo() && rowsIn(sheetOf(store)) === 4, 'and undo is not refused: the paste was an edit, not a view change')
+}
+{
+  // THE GRID'S OWN BLOCK, formulas and all, past the end
+  const { store, grid } = mount(dataset(4))
+  const said = listen(grid)
+  store.commit({ op: 'setOverrides', sheet: 's1', keys: ['value:1', 'value:2', 'value:3'], v: ['=B4+1', '=B4+2', '=$B$4'].map((f) => ({ f })) } as never)
+  grid.sel.moveTo(0, 0); grid.sel.extendTo(2, 1)
+  const tsv = grid.copyTsv()
+  grid.sel.moveTo(3, 0)
+  grid.pasteTsv(tsv)
+  const s = sheetOf(store)
+  const f = (r: number) => s.cells?.[`value:${r}`]?.f
+  ok(rowsIn(s) === 6 && colV(store, 'region')[5] === 'R2', `a copied block grows the sheet the same way (${rowsIn(s)} rows)`)
+  ok(f(4) === '=B7+1' && f(5) === '=B7+2' && f(6) === '=$B$4', `its formulas move by the same distance on the new rows (${f(4)} ${f(5)} ${f(6)})`)
+  store.undo()
+  ok(rowsIn(sheetOf(store)) === 4 && !sheetOf(store).cells?.['value:5'], 'in one undo step')
+  grid.sel.moveTo(0, 1)
+  grid.pasteTsv(tsv)
+  ok(said.length === 1 && said[0].startsWith('1 column(s)'), `and its lost column is counted (${JSON.stringify(said)})`)
+}
+{
+  // a computed column still takes nothing, on the new rows as on the old
+  const d = dataset(2)
+  ;(d.sheets[0] as TableSheet).columns.splice(1, 0, { id: 'dbl', name: 'Dbl', type: 'number', formula: 'Value * 2' } as never)
+  ;(d.sheets[0] as TableSheet).data.dbl = { enc: 'raw', v: [null, null] }
+  const { store, grid } = mount(d)
+  grid.sel.moveTo(1, 0)
+  grid.pasteTsv('a\t99\t5\nb\t99\t6')
+  ok(rowsIn(sheetOf(store)) === 3 && colV(store, 'value')[2] === '6' && !colV(store, 'dbl').some((v) => v != null),
+    `a computed column keeps its formula (${JSON.stringify(colV(store, 'dbl'))})`)
+}
+{
+  // a PACKED column cannot take a row: the paste still lands where it can
+  const d = dataset(2)
+  ;(d.sheets[0] as TableSheet).columns.push({ id: 'old', name: 'Old', type: 'text' } as never)
+  ;(d.sheets[0] as TableSheet).data.old = { enc: 'pack', b64: 'AAAA', n: 2 } as never
+  const { store, grid } = mount(d)
+  const said = listen(grid)
+  grid.sel.moveTo(1, 0)
+  let threw = ''
+  try { grid.pasteTsv('a\t5\nb\t6') } catch (e) { threw = String(e) }
+  ok(!threw && rowsIn(sheetOf(store)) === 2 && colV(store, 'region')[1] === 'a' && said.length === 1 && said[0].startsWith('2 cell(s)'),
+    `beside a packed column nothing is added, and the loss is counted (${threw || JSON.stringify(said)})`)
+}
+{
+  const { store, grid } = mount(dataset(2), { readOnly: true })
+  const said = listen(grid)
+  grid.sel.moveTo(1, 0)
+  grid.pasteTsv(lines(5, 5))
+  ok(rowsIn(sheetOf(store)) === 2 && colV(store, 'region')[1] === 'R1' && !said.length, 'a read-only workbook takes no paste')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
