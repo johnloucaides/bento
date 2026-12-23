@@ -29,6 +29,9 @@ export interface ServerUiHost {
   /** this document has been live, or came out of a file: there may be copies of
    *  it (the session's shareEligible) */
   known(): boolean
+  /** why the same address is not enough for copies made earlier, when it is not:
+   *  said in place of the ordinary advice. Undefined = it is enough. */
+  copies?(): string | undefined
   /** audience copies were handed out: they open into the show and have no panel */
   audience?(): boolean
   move(server: string): Promise<'ok' | 'no-answer' | 'cancelled'>
@@ -51,6 +54,22 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''):
   if (text) n.textContent = text
   return n
 }
+
+/** Did this page's file arrive without credentials (written by a script, or by
+ *  a command that leaves them out)? Then every copy of it makes its own room on
+ *  opening, and the same address does not bring them together. Read from the
+ *  file's own block, which still says what the app has since filled in. A
+ *  template is meant to become a separate document each time. */
+function cameWithoutKeys(docId: string): boolean {
+  try {
+    const d = JSON.parse(document.getElementById('bento-doc')?.textContent ?? '') as Record<string, unknown>
+    return d.format !== 'bento/enc' && !d.collab && !d.template && (!d.docId || d.docId === docId)
+  } catch { return false } // no block, or not one of ours: a new document
+}
+
+/** Under a view-only copy that has no server: it follows nobody yet. */
+export const viewOnlyNoServer = (): string =>
+  t('This is a view-only copy. To follow the live session, set the server its owner uses.')
 
 /** The panel's row: the server in use, and the button that changes it. */
 export function serverRow(host: ServerUiHost, close: () => void): HTMLElement {
@@ -96,8 +115,13 @@ export function openServerDialog(host: ServerUiHost): void {
   label.append(input)
   body.append(label)
   // also with no server set now: "Use no server" leaves the copies where they are
-  if (was || host.known()) {
-    p(t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
+  const keyless = cameWithoutKeys(docId)
+  if (was || keyless || host.known()) {
+    p(keyless
+      ? t('This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.')
+      : host.copies?.() ?? t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
+    // a second window keeps the old address, and its save would write it back
+    p(t('If this document is also open in another window, close that window first. Saving there would undo this change.'))
     if (host.owner()) p(t('Someone you removed could join again on a new server. Use “Reset access…” first to keep them out.'))
     if (host.audience?.()) p(t('Audience copies you have handed out will not follow to another server. Save new ones and hand those out.'))
   }
