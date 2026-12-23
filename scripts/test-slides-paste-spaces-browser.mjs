@@ -124,6 +124,12 @@ try {
   await pasteOnCanvas('```js\n' + code + '\n```')
   r = await last()
   ok(r.type === 'code' && r.text === code, `${code.length} characters of fenced code are one Code element (${r.type}, ${r.text.length})`)
+  const t0 = Date.now()
+  const slow = lines(60_000)
+  await pasteOnCanvas('```js\n' + slow + '\n```')
+  r = await last()
+  const ms = Date.now() - t0
+  ok(r.type === 'code' && r.text === slow && ms < 3500, `${slow.length} characters of code are drawn without a freeze (${r.type}, ${ms} ms)`)
   const tome = lines(90_000)
   await pasteOnCanvas(tome)
   r = await last()

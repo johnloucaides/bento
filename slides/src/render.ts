@@ -969,7 +969,6 @@ export function renderElement(el: SlideElement, doc: BentoDoc, opts: RenderOpts 
       node.style.overflow = 'hidden'
       const inner = document.createElement('pre')
       inner.className = 'bento-text-inner'
-      inner.dir = 'auto'
       inner.style.fontSize = `${el.fontSize}px`
       inner.style.fontFamily = codeFontStack(el.fontFamily, doc)
       inner.style.textAlign = el.align
@@ -993,6 +992,9 @@ export function renderElement(el: SlideElement, doc: BentoDoc, opts: RenderOpts 
         // Fallback to unformatted text
         inner.innerText = el.content
       }
+      // last: with dir="auto" set, the browser works the direction out again for
+      // every token inserted, and 64 KiB of code took seconds
+      inner.dir = 'auto'
       node.appendChild(inner)
       break
     }
