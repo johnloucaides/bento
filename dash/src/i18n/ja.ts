@@ -7,6 +7,8 @@
 import type { Catalog } from '../i18n.ts'
 
 export const ja: Catalog = {
+  "{n} row(s) were not pasted because a filter is hiding rows. Clear the filter and paste again.": "フィルターで非表示の行があるため、{n} 行を貼り付けられませんでした。フィルターを解除して、もう一度貼り付けてください。",
+  "{n} column(s) did not fit and were not pasted. Add columns on the right and paste again.": "{n} 列が収まらず、貼り付けられませんでした。右側に列を追加して、もう一度貼り付けてください。",
   "(Blanks)": "（空白）",
   "(Select all)": "（すべて選択）",
   "(blank)": "(空白)",

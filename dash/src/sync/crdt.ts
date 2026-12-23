@@ -1009,8 +1009,15 @@ export class DashSync {
         const order = p.rids.map((rid, i) => ({ rid, at: p.at?.[i] ?? flat.length + i, i }))
           .sort((a, b) => a.at - b.at)
         const ord: string[] = new Array(p.rids.length).fill('')
-        for (const { rid, at, i } of order) {
-          const pos = Math.min(at, flat.length)
+        for (let k = 0; k < order.length;) {
+          // ONE CONTIGUOUS RUN AT A TIME. Its keys used to chain, each minted
+          // from the row before it and so longer than it: 10,000 pasted rows
+          // were a 12 MB frame, and at about 150,000 the broadcast ran out of
+          // memory and took the paste down with it. Spreading the run under one
+          // stem keeps every key a few characters longer than its neighbour's.
+          let end = k + 1
+          while (end < order.length && order[end].at === order[end - 1].at + 1) end++
+          const pos = Math.min(order[k].at, flat.length)
           const lo = pos > 0 ? this.rowKey(p.sheet, flat[pos - 1]) : ''
           const hi = pos < flat.length ? this.rowKey(p.sheet, flat[pos]) : ''
           // The actor suffix is not decoration. Two replicas inserting between
@@ -1021,25 +1028,31 @@ export class DashSync {
           // every key unique, so the sequence is sorted by construction on
           // every replica. Safe to append: keyBetween never returns a key that
           // is a prefix of its upper bound, so extending it cannot overshoot.
-          const key = keyBetween(lo, hi) + this.keySuffix
-          ord[i] = key
-          this.rpos[rowNode(p.sheet, rid)] = key
-          flat.splice(pos, 0, rid)
+          // The spread digits go AFTER the suffix for the same reason, and so
+          // two people's runs in one gap stay whole instead of interleaving.
+          const stem = keyBetween(lo, hi) + this.keySuffix
+          const run = order.slice(k, end)
+          run.forEach(({ rid, i }, j) => {
+            const key = run.length > 1 ? stem + spreadKey(j, run.length) : stem
+            ord[i] = key
+            this.rpos[rowNode(p.sheet, rid)] = key
+            flat.splice(pos + j, 0, rid)
+          })
+          k = end
         }
         const o = push<RinsOp>({
           ...this.stamp(), op: 'rins', sh: p.sheet, rids: p.rids.slice(), ord,
           ...(p.values ? { vals: clone(p.values) } : {}),
         })
-        p.rids.forEach((rid) => {
+        p.rids.forEach((rid, at) => {
           const n = rowNode(p.sheet, rid)
-          dbg(n, `local rins@${o.l} vals=${JSON.stringify(Object.fromEntries(Object.entries(p.values ?? {}).map(([c, a]) => [c, a[p.rids.indexOf(rid)]])))}`)
+          dbg(n, `local rins@${o.l} vals=${JSON.stringify(Object.fromEntries(Object.entries(p.values ?? {}).map(([c, a]) => [c, a[at]])))}`)
           this.births[n] = [o.l, o.a]
           this.rnamed[n] = Object.keys(p.values ?? {})
           // NOT `delete this.stash[n]`: values parked for columns this insert
           // does not carry still belong to the row, and settle() is what puts
           // them back. Dropping them here left the author of an undo showing a
           // blank cell that every collaborator could see filled in.
-          const at = p.rids.indexOf(rid)
           const vals: Record<string, unknown> = {}
           for (const [col, arr] of Object.entries(p.values ?? {})) vals[col] = arr[at]
           this.localRows.push({ sh: p.sheet, rid, birth: [o.l, o.a], named: this.rnamed[n], vals })
@@ -1057,7 +1070,8 @@ export class DashSync {
           if (sheet) this.stashRow(sheet, p.sheet, rid)
           this.tombs[n] = [o.l, o.a]
         })
-        const flat = rleExpand(before).filter((r) => !p.rids.includes(r))
+        const gone = new Set(p.rids)
+        const flat = rleExpand(before).filter((r) => !gone.has(r))
         this.rids[p.sheet] = rleCompress(flat)
         break
       }
@@ -2891,20 +2905,24 @@ function longestIncreasing(keys: string[]): number[] {
  * collaborator has since changed), which is why the session filters rather than
  * throws — a refused inverse is a lost undo step, and a divergent workbook is
  * worse.
+ *
+ * `added` holds the rows EARLIER patches of the same commit insert, by sheet:
+ * a paste that adds rows and fills them is one commit, and so is the undo of a
+ * row delete. Without it those values were refused as edits to missing rows.
  */
-export function committable(doc: DashDoc, p: Patch): boolean {
+export function committable(doc: DashDoc, p: Patch, added?: Map<string, Set<number>>): boolean {
   const table = (id: string): TableSheet | undefined => tableOf(doc, id)
   const ridOf = (k: string) => Number(k.slice(k.indexOf(':') + 1))
   const colOf = (k: string) => k.slice(0, k.indexOf(':'))
   switch (p.op) {
     case 'setCells': {
       const s = table(p.sheet)
-      return !!s && !!s.data[p.col] && p.rids.every((r) => rleHas(s.rids, r))
+      return !!s && !!s.data[p.col] && p.rids.every((r) => rleHas(s.rids, r) || !!added?.get(p.sheet)?.has(r))
     }
     case 'setOverrides': {
       const s = table(p.sheet)
       return !!s && p.keys.every((k) =>
-        rleHas(s.rids, ridOf(k)) && s.columns.some((c) => c.id === colOf(k)))
+        (rleHas(s.rids, ridOf(k)) || !!added?.get(p.sheet)?.has(ridOf(k))) && s.columns.some((c) => c.id === colOf(k)))
     }
     case 'insertRows': {
       const s = table(p.sheet)
