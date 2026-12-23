@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The Bento authors
+//
+// THE SERVER ROW of every app's Live panel, and the dialog behind its button:
+// which sync server this document uses, and changing it (sync/server.ts).
+//
+// A dialog rather than a field in the panel, because each app rebuilds its
+// panel whenever somebody joins or the connection blinks, and a half-typed
+// address would go with it.
+//
+// The field starts EMPTY. The address in use is shown beside it, and nothing
+// is offered from storage or from the page's URL: on file:// any other local
+// file could have put it there. The one address offered back is the one this
+// document was moved from, kept in memory until the page closes.
+//
+// The strings are written once, here; every app with a Live panel carries them
+// in its catalogues, and each app's i18n sweep names this file.
+
+import { createDialog } from './dialog.ts'
+import { t } from '../i18n.ts'
+import { isThisComputer, parseServer } from '../sync/server.ts'
+
+export interface ServerUiHost {
+  docId(): string
+  /** the address this document holds, '' for none (serverOf) */
+  server(): string
+  /** this copy can remove people and reset access */
+  owner(): boolean
+  move(server: string): Promise<'ok' | 'no-answer' | 'busy'>
+  drop(): void
+  /** the server or the connection changed: repaint */
+  changed(): void
+  toast(message: string): void
+  /** this copy may not choose (a show's audience copy follows the presenter) */
+  fixed?: boolean
+  /** the app's own button classes: ordinary, and primary */
+  buttons: readonly [string, string]
+}
+
+/** where each document came from, for this page only */
+const left = new Map<string, string>()
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] {
+  const n = document.createElement(tag)
+  if (cls) n.className = cls
+  if (text) n.textContent = text
+  return n
+}
+
+/** The panel's row: the server in use, and the button that changes it. */
+export function serverRow(host: ServerUiHost, close: () => void): HTMLElement {
+  const now = host.server()
+  const wrap = el('div', 'bks')
+  const row = el('div', 'bks-row')
+  const addr = el('bdi', 'bks-addr', now || t('No server set'))
+  const change = el('button', host.buttons[0], now ? t('Change…') : t('Set server…'))
+  change.type = 'button'
+  change.dataset.share = 'server'
+  change.addEventListener('click', () => { close(); openServerDialog(host) })
+  row.append(el('span', 'bks-k', t('Server')))
+  if (!host.fixed) row.append(change)
+  // on a line of its own: a cut-off address cannot be compared with anyone's
+  wrap.append(row, addr)
+  if (isThisComputer(now)) wrap.append(el('div', 'bks-note', localNote()))
+  return wrap
+}
+
+const localNote = (): string =>
+  t('This address only works on this computer. To work with other people, enter the address the server shows for your network.')
+
+/** Ask for a server: before anything can go live, or to move the document. */
+export function openServerDialog(host: ServerUiHost): void {
+  const was = host.server()
+  const docId = host.docId()
+  const body = el('div', 'bks-dlg')
+  const p = (text: string, cls = '') => { const n = el('p', cls, text); body.append(n); return n }
+  p(t('Live sharing goes through a server that you, or someone you trust, runs. It passes on encrypted edits and cannot read them. Nothing is sent until you enter its address.'))
+  if (was) p(t('Using now: {server}', { server: was }), 'bks-addr')
+  const label = el('label', 'bks-field', t('Server address'))
+  const input = el('input')
+  input.type = 'text'
+  input.dir = 'ltr'
+  input.placeholder = '192.168.1.20:8787'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  input.setAttribute('autocapitalize', 'off')
+  label.append(input)
+  body.append(label)
+  if (was) {
+    p(t('Copies you have sent keep the address they were saved with. To stay together, everyone enters the same address here, or gets a new copy from you.'))
+    if (host.owner()) p(t('Someone you removed could join again on a new server. Use “Reset access…” first to keep them out.'))
+  }
+  const say = p('', 'bks-say')
+  say.setAttribute('role', 'status')
+
+  const button = (text: string, primary: boolean, run: () => void) => {
+    const b = el('button', host.buttons[primary ? 1 : 0], text)
+    b.type = 'button'
+    b.addEventListener('click', run)
+    return b
+  }
+  const others: HTMLButtonElement[] = []
+  const before = left.get(docId)
+  if (before && before !== was) {
+    others.push(button(t('Go back to {server}', { server: before }), false, () => void go(before)))
+  }
+  if (was) {
+    others.push(button(t('Use no server'), false, () => {
+      left.set(docId, was)
+      host.drop()
+      dlg.close()
+      host.changed()
+      host.toast(t('Not live — no sync server is set'))
+    }))
+  }
+  if (others.length) {
+    const row = el('div', 'bks-others')
+    row.append(...others)
+    body.append(row)
+  }
+  const cancel = button(t('Cancel'), false, () => dlg.close())
+  const connect = button(t('Connect'), true, () => submit())
+  const dlg = createDialog({ title: t('Sync server'), content: body, actions: [cancel, connect], dismissOnBackdrop: false })
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit() } })
+  const err = (text: string) => { say.textContent = text; say.classList.add('bks-err') }
+
+  function submit(): void {
+    const r = parseServer(input.value)
+    if (r.ok) { void go(r.server); return }
+    err(r.why === 'needs-wss'
+      ? t('A server outside your own network needs an address that starts with wss://, so that the connection is encrypted.')
+      : t('This is not a server address. It looks like 192.168.1.20:8787 or wss://sync.example.com, with no user name or password.'))
+    input.focus()
+  }
+
+  async function go(server: string): Promise<void> {
+    if (location.protocol === 'https:' && server.startsWith('ws:') && !isThisComputer(server)) {
+      err(t('This page was opened from a website, so the browser only lets it reach wss:// servers. Save the file and open it from your computer.'))
+      return
+    }
+    const controls = [input, connect, ...others]
+    for (const c of controls) c.disabled = true
+    say.classList.remove('bks-err')
+    say.textContent = t('Connecting to {server}…', { server })
+    const got = await host.move(server)
+    host.changed()
+    if (got === 'ok') {
+      if (was && was !== server) left.set(docId, was)
+      dlg.close()
+      host.toast(t('Live. Save the file so that it remembers this server.'))
+      return
+    }
+    for (const c of controls) c.disabled = false
+    const now = host.server()
+    const text = t('No sync server answered at {server}. Check the address, and that the server is running.', { server }) + ' ' +
+      (now ? t('This document still uses {server}.', { server: now }) : t('This document still has no server.'))
+    // the dialog may have been closed while the server was being tried
+    if (dlg.isOpen) { err(text); input.focus() } else host.toast(text)
+  }
+
+  dlg.open()
+  input.focus()
+}
+
+/** Before saving a live copy to send: an address that means "this computer"
+ *  takes the reader's copy to the reader's own machine. */
+export function mayShareFrom(server: string): boolean {
+  return !isThisComputer(server) || confirm(localNote() + '\n\n' + t('Save this copy anyway?'))
+}

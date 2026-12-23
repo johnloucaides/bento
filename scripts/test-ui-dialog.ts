@@ -183,6 +183,13 @@ const btn = (label: string) => { const b = new El('button'); b.textContent = lab
     colourProps: new Set(['bg', 'ink', 'body-ink', 'border']),
     appStyles,
   })) ok(r.pass, r.msg)
+  // the sync-server row and dialog, which stand in the same four apps
+  for (const r of checkThemedChains({
+    cssPath: join(rroot, 'kernel/src/ui/server.css'),
+    prefix: 'bks',
+    colourProps: new Set(['bg', 'ink', 'muted', 'border']),
+    appStyles,
+  })) ok(r.pass, r.msg)
 }
 
 console.log(failures ? `\n${failures} FAILED of ${checks}` : `\ntest-ui-dialog: ${checks} checks OK`)

@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: MIT
+   Copyright (c) 2026 The Bento authors
+
+   The server row and dialog (server.ts). Values are the host app's, through
+   `--bks-*` chains onto its own tokens, as in dialog.css. */
+
+.bks { display: flex; flex-direction: column; gap: 2px; margin-block: 4px; font-size: 12.5px; }
+.bks-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bks-row > .bks-k { color: var(--bks-muted, var(--muted, #6b7785)); }
+.bks > .bks-addr { overflow-wrap: anywhere; user-select: text; color: var(--bks-ink, var(--ink, #1e2a3a)); }
+/* a panel stretches its buttons across the row; this one shares its line. The
+   doubled class outranks each app's own `.menu .btn` */
+.bks.bks .bks-row > button { flex: none; width: auto; margin: 0; }
+.bks-note { font-size: 12px; line-height: 1.45; color: var(--bks-muted, var(--muted, #6b7785)); }
+
+.bks-dlg { max-width: 460px; font-size: 13px; line-height: 1.5; }
+.bks-dlg p { margin: 0 0 10px; }
+.bks-dlg .bks-addr { overflow-wrap: anywhere; }
+.bks-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-weight: 600; }
+.bks-field input {
+  font: inherit; font-weight: 400; padding: 7px 9px; width: 100%; box-sizing: border-box;
+  color: var(--bks-ink, var(--ink, #1e2a3a));
+  background: var(--bks-bg, var(--surface, var(--chrome, #fff)));
+  border: 1px solid var(--bks-border, var(--line, #c9d2de));
+  border-radius: 7px;
+}
+.bks-others { display: flex; flex-wrap: wrap; gap: 8px; }
+.bks-others button { white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.bks-dlg .bks-say:empty { display: none; }
+.bks-dlg .bks-say { color: var(--bks-ink, var(--ink, #1e2a3a)); }
+.bks-dlg .bks-err { font-weight: 600; }
