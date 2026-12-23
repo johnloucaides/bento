@@ -168,6 +168,34 @@ await scene(onePage({ id: 't', type: 'table', rows: grid(5000, 3), html: 'x' }),
   same([rows.length, rows[5000], rows[4600][2]], [5001, ['new', '', ''], 'r4600c2'], '…and the file has every row, with the new one last')
 })
 
+// Going to a cell keeps its table drawn, and must not fix it at the size it had.
+for (const [name, at, clip, want] of [
+  ['rows', [11, 0], grid(20, 2), [31, 3]],
+  ['columns', [0, 1], grid(2, 5), [12, 6]],
+  ['a row put back by redo', null, null, [13, 3]],
+]) await scene(onePage({ id: 't', type: 'table', rows: grid(12, 3), html: 'x' }), `a small table that grows: ${name}`, async (page) => {
+  if (!clip) {
+    await page.locator(cell(8, 0)).click()
+    await page.locator('.sp-b-table').hover()
+    await page.locator('.sp-tb-tools button').nth(0).dispatchEvent('mousedown')
+    await page.waitForTimeout(150)
+    await page.keyboard.press('ControlOrMeta+z')
+    await page.waitForTimeout(200)
+  }
+  await page.locator(cell(10, 2)).click()
+  await page.keyboard.press('Tab')
+  await page.waitForTimeout(200)
+  if (clip) await paste(page, { 'text/plain': clip.map((r) => r.join('\t')).join('\n') }, cell(...at))
+  else await page.keyboard.press('ControlOrMeta+Shift+z')
+  await page.waitForTimeout(250)
+  const [inDoc, drawn] = await page.evaluate(() => {
+    const { rows } = window.bento.doc.pages[0].blocks[0]
+    const tr = [...document.querySelectorAll('.sp-tb tr')]
+    return [[rows.length, rows[0].length], [tr.length, tr[0].querySelectorAll('.sp-tb-cell').length]]
+  })
+  same([inDoc, drawn, await page.locator('.sp-tb-more').count()], [want, want, 0], `a small table that grows after Tab to its last row (${name}) is drawn whole`)
+})
+
 // The page is redrawn while the caret is still in a cell that has just gone.
 await scene(onePage({ id: 't', type: 'table', rows: grid(5, 3), html: 'x' }), 'the last column and row', async (page) => {
   const tool = async (n) => { await page.locator('.sp-b-table').hover(); await page.locator('.sp-tb-tools button').nth(n).click(); await page.waitForTimeout(200) }

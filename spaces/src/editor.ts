@@ -3439,7 +3439,8 @@ export class Editor {
     const inRows = (r >= d.top && r < d.top + d.rows) || (r === 0 && shape.header)
     if (inRows && c < d.cols) {
       // going to it is reason enough to draw it, on a page not painted yet too
-      if (r >= SHORT_ROWS && !this.tablesDrawn.has(id)) this.tablesDrawn.set(id, d)
+      // (the caps, not `d`: that is the size it has now, and it may grow)
+      if (r >= SHORT_ROWS && !this.tablesDrawn.has(id)) this.tablesDrawn.set(id, { rows: TABLE_MAX_ROWS, cols: TABLE_MAX_COLS })
       return false
     }
     // THE ROWS MOVE, their number does not: drawing every row down to the last
