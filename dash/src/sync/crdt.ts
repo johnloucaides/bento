@@ -1262,10 +1262,15 @@ export class DashSync {
     this.vv[op.a] = op.s
     this.lamport = Math.max(this.lamport, op.l)
     this.applyEffect(doc, op, res)
-    const g = this.gap[op.a]
-    while (g && g.length && g[0].s === this.vv[op.a] + 1) {
+    this.drainGap(doc, op.a, res)
+  }
+
+  /** Apply what was waiting for the ops of actor `a` that are here now. */
+  private drainGap(doc: DashDoc, a: string, res: ApplyResult): void {
+    const g = this.gap[a]
+    while (g && g.length && g[0].s === this.vv[a] + 1) {
       const next = g.shift()!
-      this.vv[op.a] = next.s
+      this.vv[a] = next.s
       this.lamport = Math.max(this.lamport, next.l)
       this.applyEffect(doc, next, res)
     }
@@ -2551,6 +2556,8 @@ export class DashSync {
         if (node === DOC_NODE || node[0] === 's') res.structure = true
       }
     }
+    // the snapshot may be just what the waiting ops lacked (kernel crdt.ts, same place)
+    for (const a of this.gappedActors) this.drainGap(doc, a, res)
     this.reconcileParked(doc)
     if (res.structure) this.rematerialize(doc)
     this.snapRids(doc)

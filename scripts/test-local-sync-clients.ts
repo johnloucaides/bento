@@ -6,7 +6,7 @@
 //   node scripts/test-local-sync-clients.ts
 //
 // The server is the BUILT file, in its own process, on this computer only. Each
-// document is a thread running its app's own store, session and online
+// document is a process running its app's own store, session and online
 // transport (scripts/lib/local-sync-peer.ts): slides on the kernel transport,
 // dash on its own. Documents get to the server the way a person's do: their
 // keys are minted for the public relay, and relink() points them here.
@@ -23,19 +23,22 @@
 //                      second person whose copy is older than the picture gets it
 //                      after the data was deleted and after both moved to another
 //                      server, whoever opens first
+//   [full]             the server is full: an edit made meanwhile, also one that
+//                      was saved and opened again, and a picture arrive by
+//                      themselves when there is space, for who opens it later too
 //   [show]             a broadcast: the audience sees the slides and the
 //                      presenter's moves, never the notes, before and after a
 //                      restart, and it ends when the presenter ends it
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { execFileSync, fork, spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Worker } from 'node:worker_threads'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const { LocalRelay } = await import('../server/local-sync/src/host.mjs')
 const { relink } = await import('../server/local-sync/src/relink.mjs')
 const { collabForReader, collabForInvite } = await import('../kernel/src/docfields.ts')
 
@@ -90,26 +93,48 @@ async function wifi() {
 
 // --- the people ------------------------------------------------------------------
 type Peer = Record<string, (...a: Any[]) => Promise<Any>> & { end(): Promise<unknown> }
-const threads = new Set<Worker>()
+const lib = ['slides', 'type', 'spaces', 'dash', 'draw'].map((a) => new URL(`../${a}/node_modules/esbuild/lib/main.js`, import.meta.url)).find((u) => existsSync(u))
+if (!lib) throw new Error('esbuild is not installed: run `npm ci` in slides')
+const esbuild = await import(lib.href)
+const pages: Record<string, string> = {}
+for (const app of ['slides', 'dash']) {
+  pages[app] = join(tmp, `page-${app}.mjs`)
+  await esbuild.build({
+    entryPoints: [join(root, 'scripts/lib/local-sync-peer.ts')], outfile: pages[app], define: { APP: JSON.stringify(app) },
+    bundle: true, format: 'esm', platform: 'node', target: 'node22', loader: { '.css': 'empty' }, logLevel: 'error',
+  })
+}
+const running = new Set<ChildProcess>()
+process.on('exit', () => { for (const p of running) p.kill('SIGKILL') })
+/** One that neither starts nor answers must not keep the rig waiting without a word. */
+async function inTime<T>(what: string, p: Promise<T>): Promise<T> {
+  let t: ReturnType<typeof setTimeout>
+  const late = new Promise<never>((_, no) => { t = setTimeout(() => no(new Error(`${what} took over a minute`)), 60_000) })
+  try { return await Promise.race([p, late]) } finally { clearTimeout(t!) }
+}
 async function peer(app: string, doc: Any = null): Promise<Peer> {
-  const w = new Worker(new URL('./lib/local-sync-peer.ts', import.meta.url), { workerData: { app, doc } })
-  threads.add(w)
+  const p = fork(pages[app], { serialization: 'advanced', execArgv: [] })
+  running.add(p)
   const wait = new Map<number, [(v: Any) => void, (e: Error) => void]>()
   let n = 0
-  await new Promise<void>((res, rej) => {
-    w.once('error', rej)
-    w.on('message', (m: Any) => {
+  const gone = new Promise<void>((r) => { p.once('exit', () => { running.delete(p); r(); for (const [, no] of wait.values()) no(new Error(`a ${app} document ended by itself`)) }) })
+  await inTime(`starting a ${app} document`, new Promise<void>((res, rej) => {
+    p.once('error', rej)
+    p.once('exit', () => rej(new Error(`a ${app} document did not start`)))
+    p.on('message', (m: Any) => {
       if (m.ready) return res()
       const [yes, no] = wait.get(m.id)!
       wait.delete(m.id)
       if (m.err) no(new Error(m.err))
       else yes(m.out)
     })
-  })
+  }))
+  const ask = (fn: string, ...args: Any[]) => !running.has(p) ? Promise.reject(new Error(`a ${app} document ended by itself`)) : inTime(`${fn} in a ${app} document`, new Promise<Any>((yes, no) => { const id = ++n; wait.set(id, [yes, no]); p.send({ id, fn, args }) }))
+  await ask('open', doc)
   return new Proxy({} as Peer, {
     get: (_t, fn: string) => fn === 'then' ? undefined
-      : fn === 'end' ? () => { threads.delete(w); return w.terminate() }
-        : (...args: Any[]) => new Promise((yes, no) => { const id = ++n; wait.set(id, [yes, no]); w.postMessage({ id, fn, args }) }),
+      : fn === 'end' ? () => { p.kill('SIGKILL'); return inTime(`ending a ${app} document`, gone) }
+        : (...args: Any[]) => ask(fn, ...args),
   })
 }
 const clone = (x: Any) => JSON.parse(JSON.stringify(x))
@@ -304,6 +329,81 @@ try {
     second.kill('SIGKILL')
   }
 
+  console.log('\n[full]')
+  for (const [app, how] of Object.entries(APPS)) {
+    // in this process, so that its limit can be moved
+    const relay = await new LocalRelay({ dir: join(tmp, `full-${app}`), port: 0, limits: { silenceMs: 8000 } }).start()
+    const at = `ws://localhost:${relay.port}`
+    const nobody = `ws://localhost:${await freePort()}`
+    const maker = await peer(app)
+    const make = async (id: string) => toHere({ ...clone(how.base), docId: `${how.base.docId}-${id}`, collab: await maker.mint() }, at)
+    const later = async (copy: Any, v: string) => {
+      const p = await peer(app, clone(copy))
+      const got = !!(await until(async () => how.read(await p.doc(), 1) === v, 5000))
+      await p.end()
+      return got
+    }
+
+    // an edit made while there is no server, in a room where nobody wrote since its snapshot
+    const away = await make('away')
+    let a = await peer(app, clone(away))
+    await isOpen(a); await sleep(500)
+    await a.end()
+    a = await peer(app, toHere(clone(away), nobody))
+    await how.edit(a, 1, 'on the train')
+    await sleep(300)
+    const train = toHere(await a.saved(), at)
+    await a.end()
+    a = await peer(app, train)
+    await isOpen(a); await sleep(700)
+    await a.end()
+    ok(await later(away, 'on the train'), `${app}: edited without a server, saved, opened again, closed: who opens an old copy later gets it`)
+
+    for (const [name, before] of [['after other edits', true], ['as the first edit', false]] as const) {
+      const old = await make(before ? 'full' : 'full-first')
+      a = await peer(app, clone(old))
+      await isOpen(a); await sleep(500)
+      if (before) { await how.edit(a, 2, 'before'); await sleep(500) }
+      relay.store.limit = 1
+      await how.edit(a, 1, 'IMPORTANT')
+      const refused = await until(async () => (await a.notices()).includes('storage-failed'))
+      await sleep(300)
+      const file = await a.saved()
+      await a.end()
+      a = await peer(app, file)
+      await isOpen(a); await sleep(700)
+      const [conn] = relay.conns.keys()
+      relay.store.limit = Infinity
+      await until(() => !relay.conns.has(conn), 6000)
+      await isOpen(a); await sleep(1500)
+      await a.end()
+      ok(refused && await later(old, 'IMPORTANT'), `${app}: an edit refused by a full server, ${name}, saved and opened again: with space again it is sent, and who comes later gets it`)
+    }
+
+    const doc = await make('stay')
+    a = await peer(app, clone(doc))
+    const b = await peer(app, clone(doc))
+    await isOpen(a); await isOpen(b); await sleep(500)
+    relay.store.limit = 1
+    await how.edit(a, 1, 'kept')
+    await until(async () => (await a.notices()).length)
+    relay.store.limit = Infinity
+    ok(!!(await until(async () => how.read(await b.doc(), 1) === 'kept', 8000)), `${app}: and in a document that stays open`)
+    if (app === 'slides') {
+      await isOpen(a); await sleep(500)
+      relay.store.limit = relay.store.roomBytes + 200_000
+      const uri = 'data:image/png;base64,' + Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString('base64').repeat(12)
+      await a.picture('big', uri)
+      await until(async () => (await b.doc()).slides[0].elements.length === 3)
+      await sleep(1500)
+      const had = (await b.doc()).assets?.big
+      relay.store.limit = Infinity
+      ok(!had && !!(await until(async () => (await b.doc()).assets?.big === uri, 20000)), 'a picture there was no space for: with space again it arrives, and nobody had to edit')
+    }
+    await a.end(); await b.end(); await maker.end()
+    await relay.stop()
+  }
+
   console.log('\n[show]')
   {
     const maker = await peer('slides')
@@ -339,7 +439,7 @@ try {
 } catch (e) {
   ok(false, `the rig ran to its end (${(e as Error).stack})`)
 } finally {
-  for (const w of threads) await w.terminate()
+  for (const p of running) p.kill('SIGKILL')
   server?.kill('SIGKILL')
   second?.kill('SIGKILL')
   rmSync(tmp, { recursive: true, force: true })

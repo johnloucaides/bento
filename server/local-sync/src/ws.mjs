@@ -29,6 +29,8 @@ export function handshakeProblem(req) {
 
 const OP = { CONT: 0, TEXT: 1, BINARY: 2, CLOSE: 8, PING: 9, PONG: 10 }
 const EMPTY = Buffer.alloc(0)
+/** Pieces of a message smaller than this are copied together as they arrive. */
+const PIECE = 4096
 
 function header(op, len) {
   let h
@@ -105,6 +107,7 @@ export class WsConn {
     this.budget = budget
     this.on = on
     this.chunks = []
+    this.last = null // the buffer small pieces are gathered in, and how much is used
     this.buffered = 0
     this.msg = null // the fragmented message being assembled: { op, buf, len }
     this.held = 0 // bytes of `msg` counted against the budget
@@ -240,12 +243,31 @@ export class WsConn {
     if (this.gone) return
     this.heard = Date.now()
     if (this.broken) return // nothing after a fatal error or a close is read
-    this.chunks.push(b)
+    this.#keep(b)
     this.buffered += b.length
     this.budget.add(b.length, b.length)
     // complete messages are taken out before it is asked who holds too much
     this.#parse()
     this.budget.settle()
+  }
+
+  /** Each Buffer costs hundreds of bytes beside what is in it, and only the content
+   *  is counted: sent one byte at a time, 25 MB took 1 GB. So small pieces go
+   *  together, at most twice the size of what they hold. */
+  #keep(b) {
+    if (!this.chunks.length || b.length >= PIECE) { this.chunks.push(b); return }
+    while (b.length) {
+      const at = this.chunks.length - 1
+      let l = this.last
+      if (l === null || this.chunks[at] !== l.view || l.end === PIECE) {
+        l = this.last = { buf: Buffer.allocUnsafeSlow(PIECE), end: 0, view: null }
+        this.chunks.push(EMPTY)
+      }
+      const n = b.copy(l.buf, l.end)
+      l.end += n
+      l.view = this.chunks[this.chunks.length - 1] = l.buf.subarray(0, l.end)
+      b = b.subarray(n)
+    }
   }
 
   #peek(n) {

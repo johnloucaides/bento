@@ -348,6 +348,23 @@ class Replica {
   ok(A.fingerprint() === B.fingerprint(), 'gap run converged')
 }
 {
+  console.log('gap closed by a snapshot…')
+  const A = new Replica('A')
+  const B = new Replica('B')
+  A.mutate((d) => (d.title = 'one'))
+  const snap = JSON.parse(JSON.stringify({ doc: A.doc, state: A.state.toJSON() }))
+  const b2 = A.mutate((d) => (d.title = 'two'))
+  const b3 = A.mutate((d) => (d.title = 'three'))
+  const b4 = A.mutate((d) => (d.title = 'four'))
+  B.receive(b3) // a replay that was cut off, or decrypted out of order
+  B.receive(b2)
+  B.state.mergeSnapshot(B.doc, snap.doc, snap.state)
+  ok(B.doc.title === 'three' && !B.state.gappedActors.length, `what waited for it is applied: "${B.doc.title}"`)
+  B.receive(b2)
+  B.receive(b4)
+  ok(B.doc.title === 'four' && A.fingerprint() === B.fingerprint(), 'and sent again, nothing gets stuck')
+}
+{
   console.log('snapshot merge (file fork / late joiner)…')
   const A = new Replica('A')
   const B = new Replica('B')

@@ -17,9 +17,11 @@
 //   [frames]   the WebSocket framing, against raw bytes and Node's own client
 //   [floods]   connections, messages and readers that never read are bounded,
 //              and a refused connection leaves no room behind; one computer's
-//              silent connections do not keep another one out
+//              silent connections do not keep another one out, nor do
+//              the new documents it makes
 //   [memory]   who fills it with messages they never finish is dropped, not the
-//              person who types; from one address or from many
+//              person who types; from one address or from many; a
+//              message in tiny pieces takes no more than it is counted for
 //   [disk]     past the limit edits and pictures are refused by name, what is
 //              there stays, and a snapshot makes space again; small edits are no
 //              exception; who was refused is called back when there is space
@@ -386,6 +388,21 @@ try {
     await stop(r)
   }
 
+  if (process.platform === 'linux') { // where every 127.x.x.x is this computer
+    const r = await start({ limits: { newRoomsPerAddress: 20, rooms: 25 } })
+    const heads = []
+    const open = async (room, from) => { const c = await raw(r.port, room, { from, headers: 'Origin: null\r\n' }); heads.push(c.head.split('\r\n')[0]); c.s.destroy(); return c.head.startsWith('HTTP/1.1 101') }
+    let made = 0
+    for (let n = 0; n < 40; n++) made += await open(`rFLOOD${n}`, '127.0.0.2')
+    ok(made === 20 && r.store.rooms === 20 && heads.at(-1).includes(' 429 '), `one computer opens 40 new documents, 20 an hour are allowed: ${made} are made, then "${heads.at(-1)}"`)
+    ok(await open('rFLOOD3', '127.0.0.2') && await open('rMINE', '127.0.0.1'), 'it can still open those it made, and another computer a new one')
+    ok(!statusPage(r.status(true)).html.includes('takes no new documents'), 'positive control: the page has nothing to say yet')
+    for (let n = 0; n < 6; n++) await open(`rMORE${n}`, '127.0.0.3')
+    const page = statusPage(r.status(true)).html
+    ok(r.store.rooms === 25 && heads.at(-1).includes(' 507 ') && page.includes('takes no new documents') && !page.includes('stores no new changes'), 'and when all of them together are too many, the page says so')
+    await stop(r)
+  }
+
   H('[memory] who fills it is who goes')
   {
     const edits = async (c, n, size) => { const had = c.got.filter((f) => f.ctl === 'ack').length; for (let x = 0; x < n; x++) { c.send(op(x, size)); await sleep(5) } return until(() => c.got.filter((f) => f.ctl === 'ack').length === had + n, 3000) }
@@ -401,6 +418,34 @@ try {
     for (const h of hogs) h.s.destroy()
     ok(await until(() => r.budget.used === 0) && r.budget.unfinished === 0 && r.budget.leaving === 0, 'the memory count comes back to nothing')
     await stop(r)
+
+    {
+      // the pieces go straight to the connection: one byte a packet is slow to send
+      const { WsConn, Budget } = await import('../server/local-sync/src/ws.mjs')
+      const { EventEmitter } = await import('node:events')
+      const conn = (message) => {
+        const s = Object.assign(new EventEmitter(), { setNoDelay() {}, setTimeout() {}, destroy() {}, end() {}, write() {}, cork() {}, uncork() {}, pause() {}, resume() {} })
+        const budget = new Budget(1e9)
+        return { s, budget, c: new WsConn(s, { maxMessage: 4e6, maxBacklog: 1e6, stallMs: 1e4, budget, on: { message, close() {} } }) }
+      }
+      const body = Buffer.from(Array.from({ length: 300_000 }, (_, i) => 97 + (i * 7 + (i >> 9)) % 26))
+      const frame = (b) => { const h = Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]); h.writeUInt32BE(b.length, 6); return Buffer.concat([h, b.map((x, i) => x ^ [1, 2, 3, 4][i & 3])]) }
+      const bytes = frame(body)
+      let got = []
+      const { s, budget, c } = conn((m) => got.push(m))
+      for (let i = 0; i < bytes.length - 1; i++) s.emit('data', Buffer.from(bytes.subarray(i, i + 1)))
+      const held = c.chunks.reduce((n, b) => n + b.length, 0)
+      ok(c.chunks.length < 200 && held === budget.unfinished, `a message of 300 KB, a byte at a time: ${c.chunks.length} pieces are kept, ${held} bytes, as many as are counted`)
+      s.emit('data', bytes.subarray(-1))
+      ok(got.length === 1 && got[0] === body.toString() && budget.used === 0, 'and it arrives whole')
+      // pieces of every size, several messages one after another
+      got = []
+      const many = Array.from({ length: 60 }, (_, n) => body.subarray(n, n + 1 + (n * 7919) % 20_000))
+      const all = Buffer.concat(many.map(frame))
+      let seed = 9
+      for (let at = 0; at < all.length;) { seed = (seed * 48271) % 2147483647; const n = seed % 3 ? 1 + seed % 60 : 1 + seed % 9000; s.emit('data', Buffer.from(all.subarray(at, at + n))); at += n }
+      ok(got.length === 60 && many.every((m, i) => got[i] === m.toString()) && budget.used === 0, 'sixty messages in pieces of every size arrive as they were')
+    }
 
     if (process.platform === 'linux') { // where every 127.x.x.x is this computer
       r = await start({ limits: { unfinishedPerAddress: 2_500_000, memory: 5_000_000 } })
@@ -468,6 +513,19 @@ try {
       ok(all.every((c) => c.code === null), 'while it is full nobody is sent away')
       await r.roomFor('rSMALL4').run((o) => o.state.storage.deleteAll())
       ok(await until(() => all.every((c) => c.code === 1013), 3000), 'when there is space again, those who were refused are, so that they connect and send what is missing')
+      await stop(r)
+    }
+    {
+      const r = await start({ limits: { silenceMs: 1200 } })
+      const c = await join_(r.port, 'rSNAP')
+      c.send(op(1)); await c.find((f) => f.ctl === 'ack')
+      r.store.limit = 1
+      c.send({ k: 'fork', snap: 1, q: 1, i: 'iv', d: 'x'.repeat(5000) })
+      ok((await c.find((f) => f.k === 'fork'))?.code === 'storage-failed', 'a refused snapshot is refused by name')
+      await sleep(700)
+      ok(c.code === null, 'and its sender stays connected while there is no space')
+      r.store.limit = Infinity
+      ok(await until(() => c.code === 1013, 3000), 'and is called back when there is: a snapshot may be all that carries what they wrote')
       await stop(r)
     }
     const full = await start({ limits: { disk: 1000 } })

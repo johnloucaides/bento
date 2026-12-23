@@ -909,6 +909,79 @@ H('putting pictures back: one that fails holds up no other, a busy relay is aske
   globalThis.fetch = prev;
 }
 
+// A download that is accepted and never answered kept its picture, and every later
+// try for any picture, waiting for the rest of the session.
+H('a download that never ends is given up, and tried again');
+{
+  const { blobKey, bytesToDataUri, encodeBlob } = await import('../kernel/src/sync/blobs.ts');
+  const rawKey = new Uint8Array(32).fill(91);
+  const pics = [31, 37].map((n) => new Uint8Array(70 * 1024).map((_, i) => (i * n) & 0xff));
+  const keys = await Promise.all(pics.map((p) => blobKey(rawKey, p)));
+  const stored = new Map(await Promise.all(pics.map(async (p, i) => [keys[i], await encodeBlob(rawKey, p)] as const)));
+  const prev = globalThis.fetch;
+  let gets = 0;
+  globalThis.fetch = (async (input: string | URL, init: RequestInit = {}) => {
+    const key = new URL(String(input)).pathname.split('/').pop()!;
+    if (!stored.has(key)) return new Response(null, { status: 404 });
+    if ((init.method ?? 'GET') === 'GET' && !gets++) return new Promise<Response>((_, no) => init.signal?.addEventListener('abort', () => no(new DOMException('aborted', 'AbortError')), { once: true }));
+    return new Response(stored.get(key) as unknown as BodyInit);
+  }) as typeof fetch;
+  const doc = newDoc();
+  doc.docId = `held-${Math.random().toString(36).slice(2, 10)}`;
+  const d = doc as unknown as { assets?: Record<string, string>; blobs?: Record<string, unknown> };
+  d.blobs = Object.fromEntries(keys.map((key, i) => [`p${i}`, { key, mime: 'image/png', size: pics[i].length }]));
+  const store = new Store(doc);
+  const sess = new SyncSession(store);
+  sess.offloadPutTimeoutMs = 300;
+  sess.addTransport(() => ({ kind: 'fake', send() {}, close() {}, writeReady: () => Promise.resolve(),
+    blobCreds: () => ({ base: 'http://relay.test', room: 'held', tok: 'tok_0123456789', rawKey }) } as never));
+  sess.onRelayReady(new Set());
+  const got = () => pics.filter((p, i) => (store.doc as unknown as typeof d).assets?.[`p${i}`] === bytesToDataUri(p, 'image/png')).length;
+  await settle(150);
+  ok(gets === 1 && got() === 0, `positive control: the first download is held open (${gets} GET)`);
+  for (let i = 0; i < 100 && got() < 2; i++) await settle(200);
+  ok(got() === 2, `both pictures arrive, with no reconnect and no edit (${got()} of 2, ${gets} GET)`);
+  sess.stop?.();
+  globalThis.fetch = prev;
+}
+
+// An upload that failed waited for the next edit. When the edit that places the
+// picture fits a nearly full server and the picture does not, nobody else would
+// ever ask for it.
+H('a picture whose upload failed is sent later without an edit; one that can never fit is not');
+{
+  const prev = globalThis.fetch;
+  const run = async (status: number, id: string) => {
+    let puts = 0, refuse = true;
+    globalThis.fetch = (async (input: string | URL, init: RequestInit = {}) => {
+      if (!String(input).includes(`/b/${id}/`)) return new Response(null, { status: 404 });
+      if (init.method !== 'PUT') return new Response(null, { status: 404 });
+      puts++;
+      return new Response('{}', { status: refuse ? status : 200 });
+    }) as typeof fetch;
+    const doc = newDoc();
+    doc.docId = id;
+    const store = new Store(doc);
+    const sess = new SyncSession(store);
+    sess.addTransport(() => ({ kind: 'fake', send() {}, close() {}, writeReady: () => Promise.resolve(),
+      blobCreds: () => ({ base: 'http://relay.test', room: id, tok: 'tok_0123456789', rawKey: new Uint8Array(32).fill(5) }) } as never));
+    const uri = 'data:image/png;base64,' + Buffer.alloc(80 * 1024, 66).toString('base64');
+    const d = () => store.doc as unknown as { assets?: Record<string, string>; blobs?: Record<string, unknown> };
+    store.commit(() => { (d().assets ??= {}).pic = uri; });
+    await settle(400);
+    const first = puts;
+    refuse = false;
+    for (let i = 0; i < 65 && !d().blobs?.pic; i++) await settle(200);
+    sess.stop?.();
+    return { first, puts, there: !!d().blobs?.pic };
+  };
+  const full = await run(503, 'later-503');
+  ok(full.first === 1 && full.there && full.puts === 2, `refused for want of space: sent again by itself (${full.puts} PUT)`);
+  const never = await run(507, 'later-507');
+  ok(never.first === 1 && !never.there && never.puts === 1, `the room's own limit: not asked again (${never.puts} PUT)`);
+  globalThis.fetch = prev;
+}
+
 // A room made anew under the same name numbers its log from 1 again. A reconnect
 // that asks for "everything after 20" then misses what stands there as 1 to 20.
 H('a reconnect notices that the room was made anew');

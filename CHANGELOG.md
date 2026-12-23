@@ -20,6 +20,17 @@ pre-1.0.
   the session had expired, or the sync server's data was deleted, a copy that lost its
   connection for a moment could miss what others wrote meanwhile, without a sign of
   it, until it was opened again. It now notices and fetches everything.
+- **Changes made offline reach the server when you open the saved copy.** If nobody
+  had edited since the deck was last opened, or the server had no space just then,
+  they reached only the people who had it open at that moment, and someone who
+  opened an older copy later did not get them.
+- **Text from others no longer goes missing after a reconnect that was cut short.**
+  When a connection broke in the middle of catching up, everything one person had
+  written after that point could stay hidden in your copy until it was opened again
+  or somebody else was there to send it.
+- **A large picture that could not be sent goes out later by itself,** without
+  waiting for your next edit. A picture download that hangs is given up and tried
+  again.
 
 ## [1.3.3] — 2026-12-20
 

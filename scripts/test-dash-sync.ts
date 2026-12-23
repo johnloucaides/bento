@@ -928,6 +928,22 @@ const cellAt = (r: Replica, col: string, rid: number): unknown => {
   ok(A.fingerprint() === B.fingerprint(), 'gap run converged')
 }
 {
+  console.log('gap closed by a snapshot…')
+  const [A, B] = pair()
+  A.commit([{ op: 'setTitle', title: 'one' }])
+  const snap = JSON.parse(JSON.stringify({ doc: A.doc, state: A.state.toJSON() }))
+  const b2 = A.commit([{ op: 'setTitle', title: 'two' }])
+  const b3 = A.commit([{ op: 'setTitle', title: 'three' }])
+  const b4 = A.commit([{ op: 'setTitle', title: 'four' }])
+  B.receive(b3) // a replay that was cut off, or decrypted out of order
+  B.receive(b2)
+  B.state.mergeSnapshot(B.doc, snap.doc, snap.state)
+  ok(B.doc.title === 'three' && !B.state.gappedActors.length, `what waited for it is applied: "${B.doc.title}"`)
+  B.receive(b2)
+  B.receive(b4)
+  ok(B.doc.title === 'four' && A.fingerprint() === B.fingerprint(), 'and sent again, nothing gets stuck')
+}
+{
   console.log('op-log catch-up (missingFor)…')
   const [A, B] = pair()
   const first = A.commit([{ op: 'setTitle', title: 'x1' }])

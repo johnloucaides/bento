@@ -1262,10 +1262,15 @@ export class SyncEngine {
     }
     this.vv[op.a] = op.s
     this.applyEffect(doc, op, res)
-    const g = this.gap[op.a]
-    while (g && g.length && g[0].s === this.vv[op.a] + 1) {
+    this.drainGap(doc, op.a, res)
+  }
+
+  /** Apply what was waiting for the ops of actor `a` that are here now. */
+  private drainGap(doc: BentoDoc, a: string, res: ApplyResult) {
+    const g = this.gap[a]
+    while (g && g.length && g[0].s === this.vv[a] + 1) {
       const next = g.shift()!
-      this.vv[op.a] = next.s
+      this.vv[a] = next.s
       this.applyEffect(doc, next, res)
     }
   }
@@ -2033,6 +2038,10 @@ export class SyncEngine {
       if (node && this.S.text in node) (node as unknown as Record<string, string>)[this.S.text] = materialize(this.txt[el])
       res.changed = true
     }
+    // The snapshot may be just what the waiting ops lacked. Nothing else would
+    // apply them: sent again, the first of them left its copy at the head of the
+    // queue, and everything behind it stayed there.
+    for (const a of this.gappedActors) this.drainGap(doc, a, res)
     if (res.structure) this.rematerialize(doc)
     return res
   }

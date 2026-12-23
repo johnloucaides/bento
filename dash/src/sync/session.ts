@@ -59,8 +59,11 @@ export interface Transport {
   close(): void
 }
 
-/** Why the relay refused a frame. Everything but 'rate-limited' is PERMANENT
- *  for the frame that drew it: retrying can only reproduce the refusal. */
+/** at most one notice in this time that edits were kept (refused()) */
+const KEPT_NOTICE_MS = 60_000
+
+/** Why the relay refused a frame. Only 'too-large' is PERMANENT for the frame
+ *  that drew it: retrying can only reproduce the refusal. */
 export type RefusalCode = 'too-large' | 'storage-failed' | 'room-full' | 'rate-limited'
 
 export interface SyncNotice {
@@ -120,6 +123,22 @@ export class SyncSession {
   private noticeListeners = new Set<(n: SyncNotice) => void>()
   private makeExtraTransports: Array<(docId: string, onFrame: (f: Frame) => void) => Transport> = []
   private forkPending = false
+  /**
+   * The relay may still lack what this copy brought along (doc values and
+   * registers, no ops: see onRelayReady), so each connection uploads a snapshot
+   * until one is known to be stored. A server that is full refuses it, and nothing
+   * else would ever send it. A number, 0 for nothing owed: a snapshot settles only
+   * what was owed when it was taken.
+   */
+  private forkOwed = 0
+  private forkCount = 0
+
+  /** For the snapshot taken now: what to call when it is stored. */
+  snapshotCovers(): () => void {
+    const owed = this.forkOwed
+    return () => { if (this.forkOwed === owed) this.forkOwed = 0 }
+  }
+  private lastKeptNotice = new Map<RefusalCode, number>()
   private bornWithCollab = false
   private explicitShare = false
   /** the current sheet, for presence — view state, never in the document */
@@ -164,7 +183,9 @@ export class SyncSession {
       // vector, and a snapshot exchange can merge the fork BOTH ways
       this.state = DashSync.fromJSON(this.actor, JSON.parse(JSON.stringify(saved)) as SyncStateJSON)
       this.forkPending = true
+      this.forkOwed = ++this.forkCount
     } else {
+      this.forkOwed = 0
       this.state = new DashSync(this.actor)
     }
     this.state.adopt(doc)
@@ -468,8 +489,9 @@ export class SyncSession {
   }
 
   /**
-   * The relay refused a frame. For the PERMANENT codes those ops can never be
-   * delivered, so they leave the resend log — otherwise every peer `need`
+   * The relay refused a frame. A full room or failed storage is not the edit's
+   * fault: it stays in the log, and the next reconnect sends it again. Ops that are
+   * too large can never be delivered, so they leave the resend log — otherwise every peer `need`
    * re-offers them, they are re-sent and re-refused forever. The price is real
    * and cannot be undone: this document keeps the change, remote replicas
    * never see it. So only the exact ops of the named frame are dropped, never
@@ -477,11 +499,17 @@ export class SyncSession {
    */
   refused(code: RefusalCode, ops: Op[] | null) {
     const doomed = ops ?? []
-    if (doomed.length) {
+    if (doomed.length && code === 'too-large') {
       const keys = new Set(doomed.map((o) => `${o.a}:${o.s}`))
       this.log = this.log.filter((o) => !keys.has(`${o.a}:${o.s}`))
     }
-    this.emitNotice({ code, permanent: code !== 'rate-limited', ops: doomed.length })
+    // a kept edit is refused again at each reconnect: say so once a minute
+    if (code !== 'too-large') {
+      const now = Date.now(), last = this.lastKeptNotice.get(code)
+      if (last !== undefined && Math.abs(now - last) < KEPT_NOTICE_MS) return
+      this.lastKeptNotice.set(code, now)
+    }
+    this.emitNotice({ code, permanent: code === 'too-large', ops: doomed.length })
   }
 
   // --- snapshots (online catch-up + file-fork merge) ------------------------
@@ -535,14 +563,13 @@ export class SyncSession {
    * Relay replay finished. `seen` holds the (actor,seq) pairs the room already
    * has; anything in our log it lacks gets (re)sent for persistence — covering
    * ops minted before the transport connected. Returns whether a fresh server
-   * snapshot should be uploaded (a fork just merged).
+   * snapshot should be uploaded (forkOwed).
    */
   onRelayReady(seen: Set<string>): boolean {
     const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
-    const fork = this.forkPending
     this.forkPending = false
-    return fork
+    return this.forkOwed !== 0
   }
 
   /**

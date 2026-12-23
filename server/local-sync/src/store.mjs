@@ -231,8 +231,9 @@ class RoomStorage {
   async put(key, value) {
     const text = JSON.stringify(value)
     if ((text.length > SMALL || CONTENT.test(key)) && !this.store.fits(text.length) && !(key === 'snap' && await this.frees(value, text.length))) {
-      if (key.startsWith('op:')) this.refused = text.length
-      else if (key !== 'snap') this.full = true
+      // the size, for host.mjs to call the sender back when there is space for it
+      if (key === 'snap' || key.startsWith('op:')) this.refused = text.length
+      else this.full = true
       throw Object.assign(new Error('this server is full'), { code: 'FULL' })
     }
     this.current.map.set(key, text)

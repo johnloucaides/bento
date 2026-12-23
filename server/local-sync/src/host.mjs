@@ -66,6 +66,9 @@ export const LIMITS = {
   /** Messages from one connection waiting for the relay. */
   queue: 256,
   queueBytes: 8 * MB,
+  /** Documents this server did not know, from one address in an hour. Each is
+   *  kept for 30 days, so without this one computer could use up `rooms` in minutes. */
+  newRoomsPerAddress: 300,
   /** New documents are refused past either of these. */
   rooms: 20_000,
   /** Edits and pictures stop being stored here as well (store.mjs, `put`). */
@@ -393,12 +396,12 @@ export class LocalRelay {
     } catch { return false }
   }
 
-  /** One more `what` from `ip`: how many in these 10 s? `more` 0 only asks. */
-  count(what, ip, more = 1) {
+  /** One more `what` from `ip`: how many in these 10 s (or `ms`)? `more` 0 only asks. */
+  count(what, ip, more = 1, ms = 10_000) {
     const now = Date.now()
     const key = `${what} ${ip}`
     let r = this.recent.get(key)
-    if (!r || now - r.since > 10_000) { r = { since: now, n: 0 }; if (more) this.recent.set(key, r) }
+    if (!r || now > r.until) { r = { until: now + ms, n: 0 }; if (more) this.recent.set(key, r) }
     return r.n += more
   }
 
@@ -464,9 +467,9 @@ export class LocalRelay {
     if (!name) return refuse(404, 'not found')
     const mine = this.perAddress.get(ip) ?? { count: 0, share: new Budget(this.limits.memoryPerAddress, this.limits.unfinishedPerAddress, this.budget) }
     if (this.stopping || this.conns.size >= this.limits.connections || mine.count >= this.limits.connectionsPerAddress) return refuse(503, 'too many connections')
-    if ((this.store.rooms >= this.limits.rooms || !this.store.fits(1)) && !this.store.has(name)) {
-      return refuse(507, 'this server is full')
-    }
+    const isNew = !this.store.has(name)
+    if (isNew && (this.store.rooms >= this.limits.rooms || !this.store.fits(1))) return refuse(507, 'this server is full')
+    if (isNew && this.count('new', ip, 1, 3600_000) > this.limits.newRoomsPerAddress) return refuse(429, 'too many new documents')
     this.perAddress.set(ip, mine)
     mine.count++
     const release = () => { if (--mine.count === 0) this.perAddress.delete(ip) }
@@ -531,8 +534,8 @@ export class LocalRelay {
       if (c.stalled(now) || c.dawdling(now, this.limits.messageMs) || (quiet > this.limits.silenceMs && !c.paused)) c.terminate()
       else if (quiet > this.limits.silenceMs / 2) c.ping()
     }
-    for (const [ip, r] of this.recent) if (now - r.since > 10_000) this.recent.delete(ip)
-    // An edit was refused for want of space, and now there is space for it. A
+    for (const [ip, r] of this.recent) if (now > r.until) this.recent.delete(ip)
+    // An edit or a snapshot was refused for want of space, and now there is space for it. A
     // document sends what is missing here when it connects, and only then.
     for (const c of this.conns.keys()) if (c.wants && this.store.fits(c.wants)) { c.wants = 0; c.close(1013, 'there is space again') }
   }
@@ -555,7 +558,7 @@ export class LocalRelay {
     return {
       version: this.version, lan: this.lan, addresses: this.addresses(), local,
       connections: this.conns.size, rooms: this.store.rooms, bytes: this.store.size(),
-      dir: local ? this.store.dir : null, full: !this.store.fits(1), trouble: this.trouble && Date.now() - this.trouble.at < 600_000 ? this.trouble.message : null,
+      dir: local ? this.store.dir : null, full: !this.store.fits(1) ? 'disk' : this.store.rooms >= this.limits.rooms ? 'documents' : null, trouble: this.trouble && Date.now() - this.trouble.at < 600_000 ? this.trouble.message : null,
     }
   }
 }

@@ -18705,7 +18705,13 @@ and its mutant rig.
   relay's own `storage-failed`, which clients keep and send again. A snapshot no larger than what it replaces is
   still taken, because that is how a room gets smaller. Size makes no difference: only the relay's own small
   bookkeeping is exempt, by its name. When space returns, whoever was refused is disconnected once, because a client
-  sends what is missing when it connects.
+  sends what is missing when it connects. New documents are also counted per computer (300 an hour), since each is
+  remembered for 30 days.
+- **A snapshot is owed until it is known to be stored.** What a saved copy brings along travels only as a snapshot,
+  and the relay neither acknowledges one nor says when it ignores one (it takes only a snapshot that stands past the
+  one it has). So a client (kernel and dash) sends it at each connection until an edit sent after it is acknowledged
+  or it comes back in a replay, and in a room where nobody wrote since the last snapshot it first stores an empty edit
+  frame. Rejected: an acknowledgement from the relay, which the deployed one and older ones do not send.
 - **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
   at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
   allowance: a deck with 250 of them used up the one for opening documents.

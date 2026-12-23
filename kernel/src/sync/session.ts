@@ -457,14 +457,30 @@ export class SyncSession {
 
   // --- lifecycle -----------------------------------------------------------
 
-  /** a restored offline fork still owes the room its snapshot */
+  /** a restored offline fork still owes the people here its snapshot */
   private forkPending = false
+
+  /**
+   * The relay may still lack what this copy brought along (doc values and
+   * registers, no ops: see onRelayReady), so each connection uploads a snapshot
+   * until one is known to be stored. A server that is full refuses it, and nothing
+   * else would ever send it. A number, 0 for nothing owed: a snapshot settles only
+   * what was owed when it was taken.
+   */
+  private forkOwed = 0
+  private forkCount = 0
+
+  /** For the snapshot taken now: what to call when it is stored. */
+  snapshotCovers(): () => void {
+    const owed = this.forkOwed
+    return () => { if (this.forkOwed === owed) this.forkOwed = 0 }
+  }
 
   /**
    * This replica carries offline-fork contributions that live only in its doc
    * VALUES + restored registers, never as replayable log ops. `forkPending`
-   * drives the ONE broadcast at our own hello and is cleared once the relay has
-   * our server snapshot; this stays set for the session, because a peer that
+   * drives the ONE broadcast at our own hello and is cleared once the relay is
+   * joined; this stays set for the session, because a peer that
    * joins LATER still can't learn those contributions from the log. Online late
    * joiners recover from the relay's server snapshot, but a same-machine tab
    * joins over BroadcastChannel, which has no replay — so we re-snap each new
@@ -511,12 +527,14 @@ export class SyncSession {
       // merge the fork BOTH ways (see docs/collab-design.md)
       this.state = this.host.engine.fromJSON(this.actor, JSON.parse(JSON.stringify(saved)))
       this.forkPending = true
+      this.forkOwed = ++this.forkCount
       this.carriesForkState = true
     } else {
       // no saved state, or state from the pre-composite-key era (v1) — that
       // scheme collapsed same-id-on-many-slides, so it is discarded and the
       // file joins as a never-synced adopt (deterministic keys from the doc)
       this.state = new this.host.engine(this.actor)
+      this.forkOwed = 0
     }
     this.state.adopt(doc)
     this.captureShadow(doc)
@@ -544,7 +562,7 @@ export class SyncSession {
     this.heartbeat = window.setInterval(() => {
       this.pushPresence()
       this.sweepPeers()
-      if (this.restoreDue) void this.offloadAssets()
+      if (this.restoreDue || this.offloadDue()) void this.offloadAssets()
       this.retryMissing()
     }, HEARTBEAT_MS)
   }
@@ -635,7 +653,14 @@ export class SyncSession {
   private offloadAgain = false
   /** Per asset key: not before `at`, after `n` failures. A failed upload used
    *  to be retried on the very next edit, indefinitely. */
-  private offloadHold = new Map<string, { at: number; n: number }>()
+  private offloadHold = new Map<string, { at: number; n: number; again: boolean }>()
+  /** Is it time to try a picture again whose upload failed for a reason that
+   *  passes (a server that was full, or out of reach)? Nobody has to edit for it. */
+  private offloadDue(): boolean {
+    const now = Date.now()
+    for (const h of this.offloadHold.values()) if (h.again && now >= h.at) return true
+    return false
+  }
   /** the room the holds above were earned in */
   private offloadRoom: string | null = null
   private assetInfo = new Map<string, { value: string; size: number | null }>()
@@ -663,6 +688,7 @@ export class SyncSession {
       return { key, len: value.length, offloadable: info.size !== null }
     })
     const picks = assetsToOffload(entries, BLOB_INLINE_MAX, INLINE_TOTAL_MAX)
+    for (const k of this.offloadHold.keys()) if (!picks.has(k)) this.offloadHold.delete(k)
     if (!picks.size) return
     const up = await this.uploadCreds()
     if (!up) return // the next edit tries again
@@ -696,7 +722,9 @@ export class SyncSession {
         const wait = res.reason === 'room-full' || res.reason === 'too-large'
           ? OFFLOAD_HOLD_MAX_MS
           : Math.min(OFFLOAD_HOLD_MS * 2 ** (n - 1), OFFLOAD_HOLD_MAX_MS)
-        this.offloadHold.set(k, { at: Date.now() + wait, n })
+        const role = doc.collab?.role
+        const again = res.reason === 'network' || (res.reason === 'forbidden' && role !== 'reader' && role !== 'audience')
+        this.offloadHold.set(k, { at: Date.now() + wait, n, again })
         continue
       }
       this.offloadHold.delete(k)
@@ -730,6 +758,8 @@ export class SyncSession {
 
   /** `ask` with a signal that aborts it after offloadPutTimeoutMs. */
   private async bounded<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    // A download that never answers would keep its picture, and every later try,
+    // waiting for the rest of the session.
     // ABORTED, not merely raced: a PUT that never answers (a half-open socket
     // after sleep or a network change) would otherwise hold the single-flight
     // latch for the rest of the session, and a timer that only stopped
@@ -874,7 +904,7 @@ export class SyncSession {
       try {
         // cache-first, so same-origin tabs need no relay at all
         const bytes = creds
-          ? await getBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, ref.key)
+          ? await this.bounded((signal) => getBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, ref.key, signal))
           : null
         if (!bytes) { this.notify('blob-unavailable', k); continue }
         // Land the materialised asset the way a REMOTE OP does — mutate the doc
@@ -984,7 +1014,7 @@ export class SyncSession {
    *    it goes, so a mid-diff throw leaves some changes stamped but never
    *    broadcast — they now live only in our doc VALUES. That is exactly the
    *    offline-fork case, and a snapshot is how those travel (see hello()).
-   *    forkPending re-sends it on the next reconnect too.
+   *    forkPending and forkOwed send it on the next reconnect too.
    *
    * Deliberately not a SyncNotice: those name conditions a user can act on
    * (too large, room full). This path is a bug — console is the right surface.
@@ -993,6 +1023,7 @@ export class SyncSession {
     console.error('[bento-sync] diff failed; recovering via snapshot', err)
     this.captureShadow(this.store.doc)
     this.forkPending = true
+    this.forkOwed = ++this.forkCount
     this.carriesForkState = true
     try {
       // snapshotPair() rather than this.snapshot() — that calls flush(), and
@@ -1729,12 +1760,11 @@ export class SyncSession {
    * Relay replay finished. `seen` holds the (actor,seq) pairs the room
    * already has; anything in our log it lacks gets (re)sent for persistence
    * — covers ops minted before the transport connected. Returns whether a
-   * fresh server snapshot should be uploaded (fork just merged).
+   * fresh server snapshot should be uploaded (forkOwed).
    */
   onRelayReady(seen: Set<string>): boolean {
     const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
-    const fork = this.forkPending
     this.forkPending = false
     this.restoreDue = this.restoreProbe = true
     this.restoreHold.clear()
@@ -1742,7 +1772,7 @@ export class SyncSession {
     void this.offloadAssets()
     this.missingHold = { at: 0, n: 0 }
     void this.resolveBlobs()
-    return fork
+    return this.forkOwed !== 0
   }
 
   /**

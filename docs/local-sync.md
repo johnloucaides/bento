@@ -115,9 +115,11 @@ holds.
 - Anyone who has a copy of a document can open it, as with the public server.
 - With `--lan`, anyone on the network can connect and take up space, but cannot
   open a document they have no copy of. There are limits on connections, speed,
-  memory and disk use, most of them for each computer, so that one cannot lock out
-  the others. At 20 GB the server stores no more edits or pictures, large or small,
-  and its page says so; documents keep their changes and send them again when there
+  memory and disk use, most of them for each computer, so that one cannot quickly
+  lock out the others. One computer can add 300 new documents an hour. The server
+  remembers 20,000 in all; past that it takes no new ones, the ones it knows go on
+  working, and its page says so. At 20 GB the server stores no more edits or pictures, large or small,
+  and its page says that too; documents keep their changes and send them again when there
   is space. Do not use it on a network you do not trust, and do not open it to the
   internet: it has no `https` of its own.
 - Other websites cannot use it. There is one gap: a document opened as a file looks

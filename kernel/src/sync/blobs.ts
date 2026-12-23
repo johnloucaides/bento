@@ -327,8 +327,9 @@ async function addressMatches(rawRoomKey: Uint8Array, key: string, plain: Uint8A
 /** Fetch and decrypt, cache-first. Null means "not available right now" —
  *  callers render a placeholder rather than a broken image, and may retry.
  *  A blob that fails its content-address check reads as unavailable too: a
- *  placeholder is recoverable, the wrong picture is not. */
-export async function getBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, key: string): Promise<Uint8Array | null> {
+ *  placeholder is recoverable, the wrong picture is not. `signal` aborts the
+ *  request, which reads as unavailable. */
+export async function getBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, key: string, signal?: AbortSignal): Promise<Uint8Array | null> {
   const hit = await cacheGet(key)
   try {
     // A hit is ciphertext: decrypt it and check its address exactly as a fetch
@@ -344,7 +345,7 @@ export async function getBlob(e: BlobEndpoint, rawRoomKey: Uint8Array, key: stri
       const fromCache = await decodeBlob(rawRoomKey, hit)
       if (fromCache && await addressMatches(rawRoomKey, key, fromCache)) return fromCache
     }
-    const res = await netFetch(url(e, key), {}, RELAY)
+    const res = await netFetch(url(e, key), { signal }, RELAY)
     if (!res.ok) return null
     const enc = new Uint8Array(await res.arrayBuffer())
     const plain = await decodeBlob(rawRoomKey, enc)

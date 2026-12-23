@@ -34,6 +34,14 @@ milestones.
   After the session expired, or the sync server's data was deleted, a copy that
   lost its connection for a moment could miss what others wrote meanwhile until
   it was opened again. It now notices and fetches everything.
+- **Changes from others no longer goes missing after a reconnect that was cut short.**
+  When a connection broke in the middle of catching up, everything one person had
+  written after that point could stay hidden in your copy until it was opened again
+  or somebody else was there to send it.
+- **Changes a full sync server refused are kept and sent again.** They stayed in
+  your copy and never reached anyone else. The same goes for changes made offline
+  in a saved copy: they now reach the server when you open it, also when nobody
+  had edited since the last time.
 
 ## [0.3.1] — 2026-12-20
 
