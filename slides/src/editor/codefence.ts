@@ -16,14 +16,18 @@
 // toggleCodeOnSelection touches the document.
 
 import { LANGS } from '../../../kernel/src/tokenize.ts'
+import { insertHtml } from './bigedit.ts'
 import { defaultCode, uid, type CodeElement, type SlideElement, type TextElement } from '../model.ts'
 
 /** A fence line: ``` with an optional info string (the language). Spaces and
  *  NBSPs around it are allowed — contentEditable turns spaces into NBSPs. */
 const FENCE = /^[ \t ]*```[ \t ]*([\w+#.-]*)[ \t ]*$/
 
-const isOpen = (line: string) => FENCE.test(line)
-const isClose = (line: string) => { const m = line.match(FENCE); return !!m && m[1] === '' }
+/** A fence is a short line: the bound keeps FENCE off a long run of spaces,
+ *  where its backtracking is quadratic. */
+const fence = (line: string) => (line.length > 256 ? null : line.match(FENCE))
+const isOpen = (line: string) => !!fence(line)
+const isClose = (line: string) => fence(line)?.[1] === ''
 
 /** Common info-string spellings → the built-in tokenizer's language ids. */
 const ALIASES: Record<string, string> = {
@@ -53,6 +57,41 @@ export function codeLanguage(info: string): string | undefined {
   return id in LANGS || id === 'diff' || id === 'md' ? id : undefined
 }
 
+/** Fenced blocks that become Code elements at once; past it they stay text. Each
+ *  is an element, drawn and selected: 2,000 took seconds, 10,000 never ended. */
+export const FENCES_MAX = 500
+/** …and once this many characters are in Code elements, the blocks after them stay
+ *  text too: all of it is highlighted and drawn at once. */
+export const FENCES_CHARS_MAX = 200_000
+
+/** …and so it is once the text between them costs this much to draw: a character
+ *  counts 1, a line 10, a formula 54 and each character in it 12 more (measured).
+ *  A megabyte of prose fits, a megabyte of formulas took 40 s and does not. Text past what
+ *  one box holds is not drawn, so it does not count. */
+export const FENCES_TEXT_MAX = 1_200_000
+const PART_COUNTED = 64 * 1024
+const CLOSER: Record<string, string> = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' }
+/** What each line costs, in order. The formulas are those of maths/delimiters.ts: one
+ *  with display ends may run over twenty lines, a pair of prices is none. */
+function lineCosts(): (l: string) => number {
+  let open = '', from = 0, over = 0
+  return (l) => {
+    let n = l.length + 10
+    if (open === '$' || open === '\\(' || ++over > 20) open = ''
+    for (const { 0: t, index: i } of l.matchAll(/\\[^]|\$\$?/g)) {
+      const ends = open === '$' ? t[0] === '$' && !/\s/.test(l[from] + l[i - 1]) && !/\d/.test(l[i + 1] ?? '') : t === CLOSER[open]
+      if (ends) {
+        n += 54 + (i - from) * 12
+        const next = open === '$' && t === '$$' // one ends, the next begins
+        open = next ? '$' : ''
+        from = i + 2
+      } else if (t in CLOSER && (!open || open === '$')) { open = t; from = i + t.length; over = 0 }
+    }
+    from -= l.length
+    return n
+  }
+}
+
 export type FencePart =
   | { kind: 'text'; lines: string[] }
   | { kind: 'code'; lines: string[]; lang?: string }
@@ -62,31 +101,45 @@ export type FencePart =
  * counts: an opener with no closer stays text, so a half-typed fence is never
  * swallowed. Blank lines at the edges of a text part are dropped, and a part
  * that is all blank disappears (the line between a heading and its fence).
+ * Past `maxCode` code parts, or once those hold `maxChars` characters or the text
+ * parts cost `maxText`, the rest is one text part, fences and all: each part becomes an element, and thousands
+ * of them, or a megabyte of code, freeze the editor.
  */
-export function splitFences(text: string): FencePart[] {
+export function splitFences(text: string, maxCode = Infinity, maxChars = Infinity, maxText = Infinity): FencePart[] {
   const lines = text.replace(/​/g, '').replace(/\r\n?/g, '\n').split('\n')
   const parts: FencePart[] = []
   let buf: string[] = []
   const flush = () => {
-    while (buf.length && !buf[0].trim()) buf.shift()
-    while (buf.length && !buf[buf.length - 1].trim()) buf.pop()
-    if (buf.length) parts.push({ kind: 'text', lines: buf })
+    let a = 0, b = buf.length
+    while (a < b && !buf[a].trim()) a++
+    while (b > a && !buf[b - 1].trim()) b--
+    if (a < b) parts.push({ kind: 'text', lines: buf.slice(a, b) })
     buf = []
   }
+  let codes = 0, chars = 0, cost = 0, held = 0, costOf = lineCosts()
+  let closable = true // no closer below one opener means none below any later one
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(FENCE)
-    if (m) {
+    const m = fence(lines[i])
+    if (m && closable && codes < maxCode && chars < maxChars && cost < maxText) {
       let j = i + 1
       while (j < lines.length && !isClose(lines[j])) j++
       if (j < lines.length) {
         flush()
+        held = 0
+        costOf = lineCosts()
+        codes++
         const lang = codeLanguage(m[1])
-        parts.push({ kind: 'code', lines: lines.slice(i + 1, j), ...(lang ? { lang } : {}) })
+        const code = lines.slice(i + 1, j)
+        for (const l of code) chars += l.length + 1
+        parts.push({ kind: 'code', lines: code, ...(lang ? { lang } : {}) })
         i = j
         continue
       }
+      closable = false
     }
     buf.push(lines[i])
+    if (held < PART_COUNTED) cost += costOf(lines[i])
+    held += lines[i].length + 1
   }
   flush()
   return parts
@@ -245,6 +298,6 @@ export function toggleCodeOnSelection(root: HTMLElement): boolean {
     : lines.map((l) => (l.replace(/​/g, '').trim() ? `<code>${l}</code>` : l)).join('<br>')
   sel.removeAllRanges()
   sel.addRange(range)
-  document.execCommand('insertHTML', false, html)
+  insertHtml(root, html)
   return true
 }

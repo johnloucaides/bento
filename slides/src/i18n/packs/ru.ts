@@ -21,6 +21,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Русский'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Часть скопированного не удалось вставить",
+  "That copy could not be pasted": "Скопированное не удалось вставить",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Слишком много для одного копирования. Копируйте меньше слайдов или объектов за раз.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Вставлены только первые {n} из {total} символов. Вставьте остальное в другой текстовый блок.",
+  "Part of this copy can’t be restored": "Часть этой копии нельзя восстановить",
+  "These parts are not valid and would be left out:": "Эти части недействительны и будут пропущены:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Журнал версий хранит полную копию среди последних 20 версий, не дольше 30 дней.",
+  "Version history keeps the complete copy until you save.": "Журнал версий хранит полную копию, пока вы не сохраните файл.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Полную копию нельзя сохранить здесь. Пропущенные части будут потеряны.",
+  "Restore the rest": "Восстановить остальное",
   "View": "Вид",
   "Current slide": "Текущий слайд",
   "Slide thumbnails": "Миниатюры слайдов",

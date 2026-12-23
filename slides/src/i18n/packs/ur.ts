@@ -39,6 +39,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'اردو'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "کاپی کیے گئے مواد کا کچھ حصہ چسپاں نہیں ہو سکا",
+  "That copy could not be pasted": "کاپی کیا گیا مواد چسپاں نہیں ہو سکا",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "ایک ساتھ کاپی کرنے کے لیے یہ بہت زیادہ ہے۔ ایک وقت میں کم سلائیڈیں یا آئٹم کاپی کریں۔",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total} میں سے صرف پہلے {n} حروف چسپاں ہوئے۔ باقی کسی دوسرے ٹیکسٹ باکس میں چسپاں کریں۔",
+  "Part of this copy can’t be restored": "اس کاپی کا کچھ حصہ بحال نہیں ہو سکتا",
+  "These parts are not valid and would be left out:": "یہ حصے درست نہیں ہیں اور چھوڑ دیے جائیں گے:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "ورژن کی تاریخ مکمل کاپی کو آخری 20 ورژنز میں زیادہ سے زیادہ 30 دن تک رکھتی ہے۔",
+  "Version history keeps the complete copy until you save.": "آپ کے محفوظ کرنے تک ورژن کی تاریخ مکمل کاپی رکھتی ہے۔",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "مکمل کاپی یہاں نہیں رکھی جا سکتی۔ چھوڑے گئے حصے ضائع ہو جائیں گے۔",
+  "Restore the rest": "باقی بحال کریں",
   "View": "منظر",
   "Current slide": "موجودہ سلائیڈ",
   "Slide thumbnails": "سلائیڈ کے تھمب نیل",

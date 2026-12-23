@@ -12,7 +12,10 @@
 //      yet, so a state would arrive orphaned), including a Shift-click range
 //      that runs across a parent and its states;
 //   3. the toast is plural for several slides ("paste them") and singular
-//      for one ("paste it").
+//      for one ("paste it");
+//   4. a range of 501 slides pastes as 501 slides. Past what a clip may carry,
+//      the copy says so and leaves the clipboard alone; and a clip that is
+//      refused on paste never lands as a text box of JSON.
 // The clipboard is observed by wrapping navigator.clipboard.writeText before
 // boot — the payload the editor writes, without clipboard permissions.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -119,6 +122,47 @@ try {
     const r = await copy()
     ok(JSON.stringify(slideIds(r)) === JSON.stringify([plan.ids[plan.plain]]), `just the current slide (${slideIds(r).join(', ') || 'none'})`)
     ok(r.toast === 'Slide copied — ⌘V in any deck to paste it', `the toast is singular ("${r.toast}")`)
+  }
+
+  console.log('\na whole big deck\n')
+  {
+    const load = (n) => p.evaluate((n) => {
+      const d = JSON.parse(JSON.stringify(window.bento.doc))
+      d.slides = Array.from({ length: Math.min(n, 500) }, (_, i) => ({ id: 'b' + i, background: '#ffffff', transition: 'none', notes: '', elements: [] }))
+      window.bento.loadDoc(JSON.stringify(d))
+      // past what loadDoc takes at once: more of the same, by paste
+      for (let k = 500; k < n; k += 500) {
+        const dt = new DataTransfer()
+        dt.setData('text/plain', JSON.stringify({ __bento: 'clip', kind: 'slides', slides: d.slides.slice(0, Math.min(500, n - k)) }))
+        document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      }
+    }, n).then(() => p.waitForTimeout(500))
+    const selectAll = async () => {
+      await thumb(0)
+      const end = p.locator('.ed-sidebar .ed-thumb').last()
+      await end.scrollIntoViewIfNeeded()
+      await end.click({ modifiers: ['Shift'] })
+    }
+    const paste = (text) => p.evaluate((d) => {
+      const dt = new DataTransfer(); dt.setData('text/plain', d)
+      document.activeElement?.blur?.()
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      const { slides } = window.bento.doc
+      return { slides: slides.length, json: slides.some((s) => s.elements.some((e) => (e.html ?? '').includes('__bento'))), toast: [...document.querySelectorAll('.ed-toast')].at(-1)?.textContent ?? '' }
+    }, text)
+    await load(501)
+    await selectAll()
+    let r = await copy()
+    ok(slideIds(r).length === 501, `501 slides are copied (${slideIds(r).length})`)
+    let after = await paste(await p.evaluate(() => window.__clips.at(-1)))
+    ok(after.slides === 1002 && !after.json, `and pasted as 501 more (${after.slides} slides, JSON on a slide: ${after.json})`)
+
+    after = await paste(JSON.stringify({ __bento: 'clip', kind: 'slides', slides: Array.from({ length: 2001 }, (_, i) => ({ id: 'z' + i, elements: [] })) }))
+    ok(after.slides === 1002 && !after.json && /too much/.test(after.toast), `a clip of 2,001 slides is refused in words, never as text ("${after.toast}")`)
+    await load(2001)
+    await selectAll()
+    r = await copy()
+    ok(r.payload === null && /too much/.test(r.toast), `copying 2,001 slides says so at once ("${r.toast}")`)
   }
 
   ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join('; ') : ''}`)
