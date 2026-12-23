@@ -13,7 +13,7 @@ import {
 } from '../../kernel/src/save.ts';
 import { ICONS } from './icons.ts';
 import { t } from './i18n.ts';
-import { tools, menuItems, panels, matchKey, readyFns, paginatedFns, selectionFns, text as labelText, type FeatureContext } from './features.ts';
+import { tools, menuItems, panels, matchKey, readyFns, paginatedFns, settleFns, selectionFns, text as labelText, type FeatureContext } from './features.ts';
 import './registry.ts';   // side-effect: every feature module registers itself
 import { i18nApi } from '../../kernel/src/i18n.ts';
 import { openAbout } from './about.ts';
@@ -720,10 +720,10 @@ window.addEventListener('keydown', e => {
   if (e.key === ']') document.querySelector('.t-main')!.classList.toggle('t-props-off');
 });
 document.getElementById('undo')!.addEventListener('mousedown', (e) => {
-  e.preventDefault(); store.undo(); editor.render(); refresh();
+  e.preventDefault(); editor.step(false);
 });
 document.getElementById('redo')!.addEventListener('mousedown', (e) => {
-  e.preventDefault(); store.redo(); editor.render(); refresh();
+  e.preventDefault(); editor.step(true);
 });
 
 // ────────────────────────────────────────────────────────── sidebar
@@ -1013,7 +1013,23 @@ function paintTitle() {
     : t('Save (⌘S)');
 }
 
+/**
+ * What is being typed goes into the document: words an input method has not
+ * finished, and a panel's field, which writes when it is left. The file would
+ * otherwise hold less than the screen shows.
+ */
+function settle(): void {
+  editor.settle();
+  const field = document.activeElement;
+  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+    field.blur();
+    if (field.isConnected) field.focus({ preventScroll: true });
+  }
+  for (const f of settleFns()) f();
+}
+
 async function save(forcePicker = false) {
+  settle();
   // Embeds leave this file without their sharing keys even if one reached the
   // live document by a path parseDoc never saw (a peer's sync op). The
   // document's OWN collab is kept — it is this file's.
@@ -1035,7 +1051,7 @@ addEventListener('keydown', (e) => {
 });
 // Leaving with unsaved work should cost a prompt. A document that edits itself
 // has no server-side copy to fall back on.
-addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', (e) => { settle(); if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 // ─────────────────────────────────────────────────────────────── printing
 //

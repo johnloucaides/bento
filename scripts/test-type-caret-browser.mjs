@@ -147,6 +147,81 @@ try {
     await p.waitForTimeout(200)
     await holds(p, ['one new twoにほ'], 'tracked, their words arrive while one is composed: both are kept', { caret: [0, 13] })
     eq(struck((await body(p))[0]), '', 'and nothing is struck out')
+
+    // Chrome dropped the composition with the page and never said it ended. A
+    // tracked document then took no typing at all, in any paragraph.
+    const three = { track: true, body: ['up here', 'one two', 'below it'].map((text, i) => ({ id: 'abc'[i], kind: 'para', text })) }
+    const begin = async (doc, b, at, text = 'にほ') => {
+      await reset(p, doc); await p.evaluate(([b, i]) => window.__mk.select(b, i), [b, at])
+      await c.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    }
+    const theirs = async () => { await p.evaluate(() => { const d = window.bento.doc; d.body[2] = { ...d.body[2], text: 'below it, says Bo' }; window.bento.editor.redraw() }); await p.waitForTimeout(200) }
+    const rest = (...mid) => ['up here', ...mid, 'below it, says Bo']
+    for (const track of [true, false]) {
+      const doc = { ...three, track }, t = track ? 'tracked' : 'not tracked'
+      await begin(doc, 1, 3); await theirs(); await p.keyboard.type('abc def')
+      await holds(p, rest('oneにほabc def two'), `${t}, their edit elsewhere drops a composition, then typing on`, { caret: [1, 12] })
+      await p.evaluate(() => window.__mk.select(0, 2)); await p.keyboard.type('yes')
+      await holds(p, ['upyes here', ...rest('oneにほabc def two').slice(1)], `${t}, and in another paragraph`, { caret: [0, 5] })
+      await begin(doc, 1, 7); await theirs(); await p.keyboard.type('x'); await press(p, 'Enter'); await p.keyboard.type('y')
+      await holds(p, rest('one twoにほx', 'y'), `${t}, and Enter`, { caret: [2, 1] })
+      await begin(doc, 1, 3); await theirs(); await c.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 }); await c.send('Input.insertText', { text: 'か' }); await p.keyboard.type('z')
+      await holds(p, rest('oneにほかz two'), `${t}, and the next composition`, { caret: [1, 7] })
+
+      // the caret goes elsewhere before the composition ends, as a phone's keyboard may do it
+      for (const [where, b, i, want] of [['another paragraph', 2, 3, ['up here', 'one日本 two', 'belQow it']], ['the same one', 1, 6, ['up here', 'one日本 Qtwo', 'below it']]]) {
+        await begin(doc, 1, 3, '日本')
+        const [x, y] = await p.evaluate(([b, i]) => { const w = document.createTreeWalker(document.querySelectorAll('#paper [data-id]')[b], 4), r = document.createRange(); let n = w.nextNode(), k = i; while (n.length <= k) { k -= n.length; n = w.nextNode() } r.setStart(n, k); r.setEnd(n, k + 1); const q = r.getBoundingClientRect(); return [q.left + 1, q.top + q.height / 2] }, [b, i])
+        await p.mouse.click(x, y)
+        await p.keyboard.type('Q')
+        const s = await look(p)
+        eq([s.screen.map(line), s.caret], [want, [b, i + 1]], `${t}, the caret moves to ${where} while composing: on screen`)
+        await holds(p, want, `${t}, the caret moves to ${where} while composing`)
+      }
+      await begin(doc, 1, 3); eq((await save(p)).body.map((b) => b.text), ['up here', 'oneにほ two', 'below it'], `${t}, saved half way through a word: in the file`)
+      await holds(p, ['up here', 'oneにほ two', 'below it'], `${t}, saved half way through a word`)
+      await begin(doc, 1, 3); await p.locator('#undo').dispatchEvent('mousedown')
+      await holds(p, ['up here', 'one two', 'below it'], `${t}, the Undo button half way through a word`)
+    }
+    await p.done()
+  })
+
+  // ─────────────────────────────── comments, and undoing the edit under them
+  await part('comments and undo', async () => {
+    const p = await open({ body: [{ id: 'b', kind: 'para', text: 'x' }] })
+    const on = () => p.evaluate(() => { const c = window.bento.doc.comments.t1; return [window.bento.doc.body.find((b) => b.id === c.block).text.slice(c.from, c.to), !!c.orphan] })
+    for (const track of [false, true]) for (const k of ['', 'footnote', 'formula']) {
+      const text = 'See report here', b = k ? { text, ...KINDS[k].put('See report', ' here') } : { text }
+      const doc = { track, body: [{ id: 'u', kind: 'para', text: 'up' }, { id: 'b', kind: 'para', ...b }], comments: { t1: { id: 't1', block: 'b', from: 4, to: 10, quote: 'report', messages: [{ id: 'm', author: 'Ann', at: '2026-01-01T00:00:00Z', text: 'why' }] } } }
+      const rows = [['Backspace', 4, 10, () => press(p, 'Backspace')], ['Ctrl+Delete', 4, 4, () => press(p, 'Control+Delete')], ['cut', 4, k ? 11 : 10, () => press(p, 'Mod+x')],
+        ['typed over', 4, 10, () => p.keyboard.type('new')], ['typed in front', 0, 0, () => p.keyboard.type('ab')], ['composed in front', 0, 0, () => compose(p, ...WORDS)], ['composed over', 4, k ? 11 : 10, () => compose(p, ...WORDS)]]
+      for (const [name, from, to, act] of rows) {
+        await reset(p, doc); await p.evaluate(([i, j]) => window.__mk.select(1, i, j), [from, to])
+        await act(); const after = await on()
+        await press(p, 'Mod+z'); eq(await on(), ['report', false], `${track ? 'tracked, ' : ''}${k || 'words'}: ${name}, undone: the comment is on its word again`)
+        await press(p, 'Mod+Shift+z'); eq(await on(), after, `and redone: where it was`)
+      }
+    }
+    await p.done()
+  })
+
+  // ─────────────────────────────── a formula of its own
+  await part('cut a display formula', async () => {
+    const M = { id: 'm', kind: 'math', text: 'x^2' }, up = { id: 'u', kind: 'para', text: 'up' }, on = { id: 'd', kind: 'para', text: 'below' }
+    const p = await open({ body: [up, M, on] })
+    const texts = async () => (await body(p)).map((b) => `${b.kind} ${b.text}`)
+    for (const [name, list, caret, left] of [['between', [up, M, on], [1, 0], ['para up', 'para below']], ['last', [up, M], [0, 2], ['para up']], ['alone', [M], [0, 0], ['para ']]]) {
+      await reset(p, { body: list })
+      await p.locator('#paper [data-id=m]').click(); await press(p, 'Shift+End', 'Mod+x')
+      eq([await texts(), (await look(p)).caret], [left, caret], `${name}: it is taken out, and the caret is beside where it was`)
+      eq(await p.evaluate(() => navigator.clipboard.readText()), 'x^2', `${name}: its source is on the clipboard`)
+      await press(p, 'Mod+z'); eq(await body(p), list, `${name}: one undo puts it back`)
+    }
+    await reset(p, { body: [up, M, on] })
+    await p.locator('#paper [data-id=m]').click(); await press(p, 'Shift+End', 'Mod+x')
+    await p.evaluate(() => window.__mk.select(1, 5)); await press(p, 'Mod+v')
+    eq((await body(p)).filter((b) => b.kind === 'math').length, 1, 'cut and pasted: there is one of it')
+    eq((await save(p)).body, await body(p), 'and in the file')
     await p.done()
   })
 
@@ -163,6 +238,22 @@ try {
     await p.mouse.click(at.x + 1, at.y + at.height / 2); await p.waitForTimeout(300)
     await press(p, 'Q')
     await holds(p, ['one <math y^3> two', 'Qafter'], 'and changed, by a click back in the text, which is where typing goes on', { caret: [1, 1] })
+    // saved, or closed, with the cursor still in the box
+    await p.evaluate(() => window.__mk.select(0, 5)); await p.waitForTimeout(300)
+    await box.click(); await press(p, 'Mod+a'); await p.keyboard.type('z^4')
+    eq((await save(p)).body[0].text, 'one z^4 two', 'saved from inside the box: the file has what the box shows')
+    ok(await box.evaluate((e) => e === document.activeElement), 'and the cursor is still in it')
+    const steps = await p.evaluate(() => window.bento.store.undoDepth)
+    await p.waitForTimeout(100); await box.evaluate((e) => e.blur()); await p.waitForTimeout(100)
+    eq(await p.evaluate(() => window.bento.store.undoDepth), steps, 'left without another change: nothing more to undo')
+    await box.click(); await press(p, 'End'); await p.keyboard.type('4')
+    ok(await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }), 'closing with a change only in the box warns')
+    eq((await body(p))[0].text, 'one z^44 two', 'and the document has it')
+    // a comment behind the formula, and its source gets longer
+    await reset(p, { body: [{ id: 'a', kind: 'para', text: 'one x^2 two', marks: [{ t: 'math', from: 4, to: 7 }] }], comments: { t1: { id: 't1', block: 'a', from: 8, to: 11, quote: 'two', messages: [{ id: 'm', author: 'Ann', at: '2026-01-01T00:00:00Z', text: 'why' }] } } })
+    await p.evaluate(() => window.__mk.select(0, 5)); await p.waitForTimeout(300)
+    await box.click(); await press(p, 'Mod+a'); await p.keyboard.type('x^{10}'); await save(p)
+    eq(await p.evaluate(() => { const c = window.bento.doc.comments.t1; return window.bento.doc.body[0].text.slice(c.from, c.to) }), 'two', 'a comment behind the formula stays on its word')
     await p.done()
   })
 

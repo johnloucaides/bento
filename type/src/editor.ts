@@ -23,11 +23,13 @@ import { edgeUnit, hasUnits, holdsUnit, markersAt, nearerEnd, offsetIn, outside,
 import { normalize, toggleMark, activeAt, setFont, fontAcross, type MarkType, type FontAttrs } from './inline.ts';
 import { isList, uid, MAX_LIST_LEVEL, type Block, type TypeDoc } from './model.ts';
 import type { Carets, Scope, Store } from './store.ts';
+import type { SyncEngine } from './sync/crdt.ts';
 import { commentsOnEdit, commentsOnSplit, commentsOnMerge } from './comments.ts';
 import { ATOM_KEYS, TEXT_KINDS, atomsAt, deleteSpan, insertBlocks, joinBlocks, sliceSpan, spacedAt, spliceKeep, splitIn, staysInside, takeOut, typedMarks,
   type AtomCounts, type By, type Fragment, type Spot } from './blocksplice.ts';
 import { hasLineBreak, plainBlocks, readTransfer } from './paste.ts';
 import { knownAuthor } from './comments.ts';
+import { follow, type Exact } from './follow.ts';
 import { tracking, trackEdit, editSpan, caretAfter, plainSpaces } from './track.ts';
 
 /**
@@ -76,7 +78,11 @@ export class Editor {
   }
 
   render(): void {
+    if (this.#composed) this.#takeComposed();            // or what is being composed is drawn over
     renderBody(this.store.doc, this.host);
+    // The browser drops a composition whose text is taken away, and Chrome does
+    // not say so. One that does go on says so itself (#input).
+    this.#composing = false;
   }
 
   // ───────────────────────────────────────────────────────── caret ↔ model
@@ -117,12 +123,63 @@ export class Editor {
     sel.addRange(r);
   }
 
-  /** Draw the document again, the caret where it was if it is in use here. */
-  redraw(): void {
-    if (this.#composed) this.#takeComposed();            // or what is being composed is drawn over
-    const c = this.host.contains(document.activeElement) ? this.caret() : null;
+  /** Draw the document again, the caret beside the words it was beside if it is in use here. */
+  redraw(exact?: Exact): void {
+    if (this.#composed) this.#takeComposed(exact);
+    const c = this.host.contains(document.activeElement) ? this.#moved(this.caret(), exact) : null;
     this.render();
     this.setCaret(c);
+  }
+
+  /**
+   * Called just before other people's edits go into the document: notes which
+   * characters the caret is beside, by the name the sync engine has for them,
+   * and returns the redraw to do afterwards.
+   */
+  hold(engine: Pick<SyncEngine, 'keepPlace' | 'placeNow'>): () => void {
+    const kept = new Map<string, ReturnType<SyncEngine['keepPlace']>>();
+    const name = (s: Spot, start: boolean) => `${s.id} ${s.at} ${start}`;
+    const keep = (s: Spot | null | undefined) => {
+      const b = s && this.store.block(s.id);
+      if (b && s.at <= b.text.length) for (const start of [false, true]) kept.set(name(s, start), engine.keepPlace(b.id, b.text, s.at, start));
+    };
+    if (this.#composed) keep(this.#composed.from);         // what it is in is not the document's text yet
+    else if (this.host.contains(document.activeElement)) {
+      const c = this.caret();
+      keep(c); keep(c?.over);
+      if (c?.to !== undefined) keep({ id: c.id, at: c.to });
+    }
+    return () => this.redraw((s, start) => { const p = kept.get(name(s, start)); return p ? engine.placeNow(s.id, p) : undefined; });
+  }
+
+  /** A block as the page shows it: what the document was when it was last drawn. */
+  #shown = (id: string): Block | undefined => {
+    const el = this.#el(id), kind = el?.dataset.kind as Block['kind'];
+    return el && !el.dataset.atomic ? readBlock(el, { id, kind, text: '' }) : undefined;
+  };
+
+  /** Where a caret on the page belongs in the document, which has changed since the page was drawn. */
+  #moved(c: Caret | null, exact?: Exact): Caret | null {
+    if (!c) return null;
+    const body = this.store.doc.body, ranged = !!c.over || (c.to !== undefined && (c.to !== c.at || !!c.toLeft));
+    const go = (s: Spot, start = false): Spot | null => follow(s, this.#shown, body, exact, start) ?? this.#before(s.id);
+    const a = go({ id: c.id, at: c.at, left: c.left }, ranged);
+    if (!a || !ranged) return a;
+    const b = go(c.over ?? { id: c.id, at: c.to!, left: c.toLeft });
+    const k = (s: Spot) => body.findIndex(x => x.id === s.id);
+    if (!b || k(b) < k(a) || (b.id === a.id && b.at < a.at)) return a;
+    return b.id === a.id ? { ...a, to: b.at, toLeft: b.left } : { ...a, over: b };
+  }
+
+  /** That paragraph is gone: the end of the nearest one before it that is still there. */
+  #before(id: string): Spot | null {
+    const ids = [...this.host.querySelectorAll<HTMLElement>('[data-id]')].map(el => el.dataset.id!);
+    for (let i = ids.indexOf(id) - 1; i >= 0; i--) {
+      const b = this.store.block(ids[i]);
+      if (b && TEXT_KINDS.has(b.kind)) return { id: b.id, at: b.text.length, left: atomsAt(b, b.text.length) };
+    }
+    const first = this.store.doc.body[0];
+    return first ? { id: first.id, at: 0, left: {} } : null;
   }
 
   /** A point inside this block, in the document's coordinates. */
@@ -202,15 +259,24 @@ export class Editor {
 
   // ─────────────────────────────────────────────────────────── input
 
-  /** An input method is composing; tracked, where it began and the paragraph as it was then are kept in `#composed` until it is done. */
+  /**
+   * An input method is composing. Tracked, what it has written is held back from
+   * the document until it is done: `#composed` is where it began, the paragraph
+   * as it was then, and how far the composed text goes.
+   *
+   * The browser may drop a composition without a word (Chrome does when the page
+   * is redrawn under it). Nothing here may wait for its end only: an ordinary
+   * key says as well that it is over (#over).
+   */
   #composing = false;
-  #composed: { from: Spot | null; was: Block } | null = null;
+  #composed: { from: Spot | null; was: Block; end?: number } | null = null;
   /**
    * What is composed over goes first, in the document, when the browser could
    * not take it out itself: several paragraphs, or a formula. The composition
    * then runs at a caret, and is one undo step with this.
    */
   #composeStart = (): void => {
+    this.#over();
     this.#snap();
     this.#composing = true;
     const sel = getSelection();
@@ -219,56 +285,86 @@ export class Editor {
     const own = block && this.store.block(block.dataset.id!);
     const one = own && this.#blockOf(r.endContainer) === block && TEXT_KINDS.has(own.kind) && holdsUnit(block, r);
     const span = one ? { a: this.#spot(block, r.startContainer, r.startOffset), b: this.#spot(block, r.endContainer, r.endOffset) } : this.#span();
-    if (span) this.#remove(span.a, span.b, span.a, `type:${span.a.id}:${Date.now()}`);
+    if (!span) return;
+    this.#remove(span.a, span.b, span.a, `type:${span.a.id}:${Date.now()}`);
+    this.#composing = true;                                // that drew the page, before anything was composed
   };
   #composeEnd = (e: Event): void => {
     this.#composing = false;
     if (this.#pending) this.#settle(e);
     else if (this.#composed) this.#takeComposed();
   };
-  #takeComposed(): void {
-    const { from, was } = this.#composed!, now = this.store.block(was.id), el = this.#el(was.id);
+  /** No composition is running, whatever was last heard of one: what it left goes into the document. */
+  #over(): void {
+    this.#composing = false;
+    if (this.#composed) this.#takeComposed();
+  }
+  /** For whoever is about to read the document (a save, an undo): everything on screen is in it. */
+  settle(): void {
+    if (this.#composed) this.#over();
+  }
+  #takeComposed(exact?: Exact): void {
+    const { from, was, end } = this.#composed!, now = this.store.block(was.id), el = this.#el(was.id);
     this.#composed = null;
-    if (!now || !el || JSON.stringify(now) === JSON.stringify(was)) {
+    if (!el) {                                             // its element went with its last characters
       this.#editing = from;
       this.#takeInput();
       return;
     }
+    // Read where it was composed: the caret may be anywhere by now.
+    const next = readBlock(el, was), least = editSpan(was, next), told = editSpan(was, next, end);
+    const mine = told.added.length > least.added.length ? least : told;
+    if (now && JSON.stringify(now) === JSON.stringify(was)) {
+      this.#takeInput({ id: was.id, from, end: mine.head + mine.added.length });
+      return;
+    }
+    if (!mine.added) return;
     // A collaborator changed this paragraph meanwhile, and the page does not
     // show it yet: read as it is, it would take their words out again.
-    const c = this.caret();
-    const mine = editSpan(was, readBlock(el, was), c?.id === was.id ? c.at : undefined), theirs = editSpan(was, now);
-    const moved = (at: number): Spot => ({ id: was.id, left: from?.at === at ? from.left : undefined,
-      at: at <= theirs.head ? at : Math.max(theirs.head + theirs.added.length, at + theirs.added.length - theirs.removed.length) });
-    const a = moved(mine.head), b = mine.removed ? moved(mine.head + mine.removed.length) : null;
-    if (mine.added) this.#insert({ spot: a, a: b && a, b }, plainBlocks(mine.added), true);
+    const old = (id: string) => id === was.id ? was : this.#shown(id);
+    const go = (at: number): Spot | null => follow({ id: was.id, at, left: from?.at === at ? from.left : undefined }, old, this.store.doc.body, exact);
+    const a = go(mine.head) ?? this.#before(was.id), b = mine.removed ? go(mine.head + mine.removed.length) : null;
+    if (!a) return;
+    const c = this.caret(), elsewhere = c && c.id !== was.id ? this.#moved(c, exact) : null;
+    const over = b?.id === a.id && b.at > a.at ? b : null;
+    this.#insert({ spot: a, a: over && a, b: over }, plainBlocks(mine.added), true);
+    this.setCaret(elsewhere);
   }
 
   #runId: string | null = null;
   /** blocks the browser made are being taken in (#adopt): undone whole */
   #wide = false;
 
-  #input = (): void => {
+  #input = (ev: Event): void => {
+    const e = ev as InputEvent;
     if (this.#pending) {
       // an insertion that could not be refused; #settle makes it in the model
       if (!this.#pending.composing) setTimeout(this.#settle);
       return;
     }
+    const composes = /Composition/.test(e.inputType ?? '');
+    if (composes && e.isComposing) this.#composing = true;
+    else if (!composes && !e.isComposing) this.#over();
     // Tracked, each step of a composition would be recorded as an edit, and
     // drawing that ends the composition: it is compared once, when it is done.
     if (this.#composing && tracking(this.store.doc)) {
-      const id = this.#composed ? null : this.caret()?.id, was = id ? this.store.block(id) : undefined;
+      const c = this.caret(), was = c && !this.#composed ? this.store.block(c.id) : undefined;
       if (was) this.#composed = { from: this.#editing, was: structuredClone(was) };
+      if (this.#composed && c?.id === this.#composed.was.id) this.#composed.end = c.at;
       if (this.#composed) return;
     }
     this.#takeInput();
   };
-  #takeInput(): void {
-    if (this.#lost()) return;
-    this.#adopt();
-    const from = this.#editing;
-    this.#editing = null;
-    const c = this.caret();
+  /** What the browser changed on the page goes into the document: the caret's block, or the one `held` names, where the edit reaches to `end`. */
+  #takeInput(held?: { id: string; from: Spot | null; end: number }): void {
+    if (!held) {
+      if (this.#lost()) return;
+      this.#adopt();
+    }
+    const from = held ? held.from : this.#editing;
+    if (!held) this.#editing = null;
+    const caret = this.caret();
+    const c = held ? { id: held.id, at: held.end, left: caret?.id === held.id && caret.at === held.end ? caret.left : undefined } : caret;
     if (!c) return;
     const el = this.#el(c.id);
     if (!el) return;
@@ -329,7 +425,11 @@ export class Editor {
       // footnote's number, a citation, a reference, a field's value. renderBody
       // does that for the whole document and this path never reaches it.
       fillMarkers(this.host, el, this.store.doc);
-      if (caretAt !== undefined) this.setCaret({ id: c.id, at: caretAt, left: caretAt === c.at ? c.left : undefined });
+      if (caretAt !== undefined && (!held || (caret?.id === c.id && caret.at === c.at))) this.setCaret({ id: c.id, at: caretAt, left: caretAt === c.at ? c.left : undefined });
+      else if (held && caret?.id === c.id) {                 // the caret went on without it
+        const spot = follow({ id: c.id, at: caret.at, left: caret.left }, () => next, [tracked]);
+        this.setCaret(spot);
+      }
     }
     this.onChange?.();
   }
@@ -363,6 +463,7 @@ export class Editor {
    * split is intercepted and the new block gets a fresh id here.
    */
   #beforeInput = (e: InputEvent): void => {
+    if (!e.isComposing && !/Composition/.test(e.inputType)) this.#over();
     if (this.#insertion(e)) return;
     // A selection the single-block path cannot follow — one that crosses
     // blocks, or one with an end outside every block (Select All over a
@@ -478,6 +579,7 @@ export class Editor {
       const el = block.cloneNode(true) as HTMLElement;
       delete el.dataset.id;
       box.append(el);
+      if (e.type === 'cut' && !this.store.locked) this.#takeBlock(own.id);
     } else {
       const all = widened(block, r);
       box.append(all.cloneContents());
@@ -497,6 +599,17 @@ export class Editor {
     for (const el of box.querySelectorAll('.t-math')) el.textContent = el.getAttribute('data-tex');
     e.clipboardData.setData('text/plain', box.textContent ?? '');
   };
+
+  /** Take a formula of its own out, as moving it by hand does: nothing is left behind, not even an empty line. */
+  #takeBlock(id: string): void {
+    this.#structural(d => {
+      const i = d.body.findIndex(b => b.id === id);
+      if (i < 0) return null;
+      takeOut(d, { id, at: 0 }, { id, at: d.body[i].text.length }, null);
+      const on = d.body[i], up = d.body[i - 1];
+      return up && !(on && TEXT_KINDS.has(on.kind)) ? { id: up.id, at: up.text.length, left: atomsAt(up, up.text.length) } : on ? { id: on.id, at: 0 } : null;
+    }, { before: { id, at: 0 } });
+  }
 
   /**
    * What this deletion takes, when that takes in anything drawn in place of
@@ -1133,6 +1246,7 @@ export class Editor {
 
   #keydown = (e: KeyboardEvent): void => {
     if (e.isComposing) return;
+    if (e.keyCode !== 229) this.#over();                   // 229: a key the input method has taken
     this.#snap();
     if (this.#toLineEdge(e)) { e.preventDefault(); return; }
     // Tab indents a list item. It is NOT swallowed elsewhere: in a document
@@ -1149,12 +1263,7 @@ export class Editor {
     const k = e.key.toLowerCase();
     if (k === 'z') {
       e.preventDefault();
-      const c = this.caret();
-      const stepped = e.shiftKey ? this.store.redo() : this.store.undo();
-      this.render();
-      const to = stepped ? this.store.steppedTo : null;
-      this.setCaret(to && this.#el(to.id) ? to : c);
-      this.onChange?.();
+      this.step(e.shiftKey);
       return;
     }
     if (k === 'b' || k === 'i' || k === 'u') {
@@ -1162,6 +1271,18 @@ export class Editor {
       this.toggle(k === 'b' ? 'b' : k === 'i' ? 'i' : 'u');
     }
   };
+
+  /** One step of undo, or of redo, and the caret where that edit was. */
+  step(redo: boolean): void {
+    this.settle();
+    const used = this.host.contains(document.activeElement);
+    const stepped = redo ? this.store.redo() : this.store.undo();
+    const c = used ? this.#moved(this.caret()) : null;
+    this.render();
+    const to = stepped && used ? this.store.steppedTo : null;
+    this.setCaret(to && this.#el(to.id) ? to : c);
+    this.onChange?.();
+  }
 
   /**
    * The marks in force at the caret.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
-// What the two marker rigs share (test-type-markers-browser.mjs and
-// test-type-caret-browser.mjs): the packaged editor opened on a document, and
+// What the marker rigs share (test-type-markers-browser.mjs,
+// test-type-caret-browser.mjs and test-type-together-browser.mjs): the packaged editor opened on a document, and
 // the page and the document read as the same list of tokens.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -86,6 +86,17 @@ export async function open(doc) {
   await p.evaluate(install)
   p.done = async () => { ok(!p.errors.length, `no page error ${p.errors.join(' | ')}`); await c.close() }
   return p
+}
+/** The same file open in a second tab: another person, over the app's own live session. */
+export async function tab(p) {
+  const q = await p.context().newPage()
+  q.errors = p.errors
+  q.on('pageerror', (e) => q.errors.push(e.message))
+  await q.goto(p.url())
+  await q.waitForFunction(() => window.bento?.sync?.peers?.().length, null, { timeout: 15000 })
+  await p.waitForFunction(() => window.bento.sync.peers().length, null, { timeout: 15000 })
+  await q.evaluate(install)
+  return q
 }
 export const clip = (p, text) => p.evaluate((t) => navigator.clipboard.writeText(t), text)
 export const layout = (p) => p.waitForTimeout(450)          // the page layout after an edit takes the caret and puts it back

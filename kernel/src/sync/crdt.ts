@@ -1135,6 +1135,32 @@ export class SyncEngine {
     return changed
   }
 
+  /**
+   * A place in a node's text, for `placeNow` to find again once other people's
+   * edits have been applied: behind the character in front of it, or, for the
+   * `start` of a stretch, in front of its first character. For an app to keep a
+   * caret on its words. Nothing of it is sent or saved.
+   */
+  keepPlace(id: string, text: string, at: number, start = false): { sd: Reg; t: string } | null {
+    const st = this.txt[id] ?? { sd: this.seedOf(id, text), toks: seedTokens(this.seedOf(id, text), text) }
+    const a = anchorsOf([{ at }], start ? ['at', 'at'] : ['at'], st, text)
+    return a?.t[0] ? { sd: a.sd, t: a.t[0] } : null
+  }
+
+  /** The offset of that place now; null when its character is gone, undefined when this text cannot say. */
+  placeNow(id: string, place: { sd: Reg; t: string }): number | null | undefined {
+    const st = this.txt[id]
+    if (!st || cmpReg(st.sd, place.sd) !== 0) return undefined
+    if (place.t === '^') return 0
+    const c = place.t.lastIndexOf(':'), tok = place.t.slice(0, c)
+    let n = 0
+    for (const t of st.toks) {
+      if (t.id === tok) return t.d ? null : n + Number(place.t.slice(c + 1))
+      if (!t.d) n += t.t.length
+    }
+    return undefined
+  }
+
   /** The seed a text gets when it is first edited (see diffText). */
   private seedOf(el: string, html: string): Reg {
     return [Math.max(this.regs[`${el} ${this.S.text}`]?.[0] ?? 0, this.births[el]?.[0] ?? 0), contentHash(html)]

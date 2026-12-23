@@ -10,7 +10,8 @@
 //    200-page handbook, because nine snapshots exhausted the memory budget. A
 //    typing run here records only the BLOCK it touched. That is fast and deep —
 //    and it is only correct while the mutation touched nothing else, so `doc`
-//    stays the default and callers must ASK for the narrow scope.
+//    stays the default and callers must ASK for the narrow scope. Comments on
+//    that block move with its text, so where they were is part of the snapshot.
 //
 // 2. PRESENTATION IS NOT AN EDIT. Repagination, typesetting and footnote
 //    placement all mutate the DOM and none of them mutate the document, so they
@@ -21,6 +22,7 @@
 import type { AtomCounts } from './blocksplice.ts';
 import type { Block, TypeDoc } from './model.ts';
 import { copyIsReceiveOnly } from './model.ts';
+import { pinsOf, repin, type Pins } from './comments.ts';
 import { FROM_LIVE, applyRestore, type RestoreDirection } from '../../kernel/src/docfields.ts';
 import { RESTORE_RULES } from './restorerules.ts';
 
@@ -30,7 +32,7 @@ interface CaretAt { id: string; at: number; left?: AtomCounts }
 
 type Snap = { carets?: Carets } & (
   | { kind: 'doc'; doc: TypeDoc }
-  | { kind: 'block'; id: string; index: number; block: Block });
+  | { kind: 'block'; id: string; index: number; block: Block; pins: Pins });
 
 export type Scope = 'doc' | { block: string };
 type Listener = (doc: TypeDoc) => void;
@@ -113,7 +115,7 @@ export class Store {
     if (scope === 'doc') return { kind: 'doc', doc: clone(this.#doc) };
     const index = this.#doc.body.findIndex(b => b.id === scope.block);
     if (index < 0) return { kind: 'doc', doc: clone(this.#doc) };
-    return { kind: 'block', id: scope.block, index, block: clone(this.#doc.body[index]) };
+    return { kind: 'block', id: scope.block, index, block: clone(this.#doc.body[index]), pins: pinsOf(this.#doc, scope.block) };
   }
 
   #push(s: Snap) {
@@ -202,13 +204,16 @@ export class Store {
     // it had, rather than dropping the user's text on the floor.
     const at = this.#doc.body.findIndex(b => b.id === s.id);
     if (at >= 0) {
-      const inverse: Snap = { kind: 'block', id: s.id, index: at, block: clone(this.#doc.body[at]) };
+      const now = this.#doc.body[at];
+      const inverse: Snap = { kind: 'block', id: s.id, index: at, block: clone(now), pins: pinsOf(this.#doc, s.id, s.pins) };
       this.#doc.body[at] = s.block;
+      repin(this.#doc, s.id, now.text, s.block.text, s.pins);
       return inverse;
     }
     const index = Math.min(s.index, this.#doc.body.length);
     const inverse: Snap = { kind: 'doc', doc: clone(this.#doc) };
     this.#doc.body.splice(index, 0, s.block);
+    repin(this.#doc, s.id, s.block.text, s.block.text, s.pins);
     return inverse;
   }
 
