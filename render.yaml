@@ -74,6 +74,23 @@ services:
         name: Access-Control-Allow-Origin
         value: "*"
 
+  # A preview: no signed release yet (type/README.md).
+  - type: web
+    runtime: static
+    name: jlbento-type
+    repo: https://github.com/johnloucaides/bento
+    branch: main
+    rootDir: type
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    previews:
+      generation: off
+    headers:
+      - path: /releases/*
+        name: Access-Control-Allow-Origin
+        value: "*"
+
   # spaces with slides, dash and draw inside (docs/jlbento-workspace.md). Its
   # build reads all four apps, so it runs from the repository root.
   - type: web

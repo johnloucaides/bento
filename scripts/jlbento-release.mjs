@@ -5,7 +5,7 @@
 // Cut a jlbento release of ONE app, signed with YOUR offline key, ready for
 // its Render site to serve:
 //
-//   node scripts/jlbento-release.mjs <slides|dash|spaces|draw|workspace> [--key ~/.bento/release-key.json] [--notes "What changed"]
+//   node scripts/jlbento-release.mjs <slides|dash|spaces|draw|type|workspace> [--key ~/.bento/release-key.json] [--notes "What changed"]
 //
 // What it does:
 //   1. builds the app's single-file shell (npm run build:single in its folder)
@@ -45,7 +45,7 @@ const opt = (name) => {
   return i >= 0 ? args[i + 1] : undefined
 }
 const name = args.find((a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--'))
-// The four apps on the jlbento channel. Kept here rather than read from
+// The apps on the jlbento channel. Kept here rather than read from
 // scripts/apps.mjs, which lists upstream's released apps and has no draw.
 // appId must match each app's configureApp({ appId }): a shell refuses a
 // manifest signed for another app.
@@ -54,6 +54,7 @@ const CHANNEL = {
   dash: { appId: 'bento-dash', dir: 'dash', shell: 'Bento_Dash.bento.html', label: 'bento/dash' },
   spaces: { appId: 'bento-spaces', dir: 'spaces', shell: 'Bento_Spaces.bento.html', label: 'bento/spaces' },
   draw: { appId: 'bento-draw', dir: 'draw', shell: 'Bento_Draw.bento.html', label: 'bento/draw' },
+  type: { appId: 'bento-type', dir: 'type', shell: 'Bento_Type.bento.html', label: 'bento/type' },
   // spaces with slides, dash and draw inside (docs/jlbento-workspace.md): its
   // own build, folder and release, at spaces' package.json version
   workspace: { appId: 'bento-workspace', dir: 'spaces', shell: 'Bento_Workspace.bento.html', label: 'jlbento workspace', build: 'build:workspace', dist: 'dist-workspace', publicDir: 'public-workspace' },
