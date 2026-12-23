@@ -143,7 +143,7 @@ export const rulesFor = (direction: RestoreDirection): RestoreRules =>
  * the bytes (the pool is pruned on save, where nothing else can still be
  * pointing at it). Version restore and Replace from JSON carry their own pool,
  * so there `assets` follows like any content — and the step that undoes one
- * holds the pool it replaced (`Entry.pool`).
+ * holds the pool it replaced (`Entry.pool`) and puts it back (`withHeld`).
  */
 const UNDO_RULES: RestoreRules = { ...RESTORE_RULES, keepLive: { assets: 'live' } }
 validateRestoreRules(UNDO_RULES)
@@ -191,6 +191,26 @@ type Entry = { json: string; held: Held[]; viewId: string } & ({ kind: 'doc'; po
  * Held BY REFERENCE: nothing adds to this pool while another document is open.
  */
 interface Pool { assets: SpacesDoc['assets'] }
+
+/** A pool as a table of entries. A hand-made file can have anything here (a
+ *  string, an array, a null among the pictures) and still opens and saves. */
+const isTable = (pool: unknown): pool is Record<string, unknown> =>
+  typeof pool === 'object' && pool !== null && !Array.isArray(pool)
+
+/** The pictures in a pool: what is shared and weighed. Anything else in it is
+ *  carried as it is. */
+const pictures = (pool: unknown): Array<[string, string]> =>
+  isTable(pool) ? Object.entries(pool).filter((e): e is [string, string] => typeof e[1] === 'string') : []
+
+/**
+ * The pool after undoing or redoing a replace: everything `held`, and what the
+ * live pool has besides. Nothing is dropped, because in a live session another
+ * person's page or undo step can point at a picture that this document no
+ * longer shows, and a drop here is a delete on their side too. An entry that
+ * nothing points at is only bytes, as after undoing an image insert.
+ */
+const withHeld = (held: SpacesDoc['assets'], live: SpacesDoc['assets']): SpacesDoc['assets'] =>
+  isTable(live) && (held === undefined || isTable(held)) ? { ...held, ...live, ...held } : held
 
 /**
  * An embedded app's document (`Page.app.block`) or a kept app's own file
@@ -461,13 +481,13 @@ export class Store {
       if (bytes > UNDO_BUDGET && i < newest) { this.undoStack.splice(0, i + 1); break }
     }
     if (!this.undoStack.some((e) => e.kind === 'doc' && e.pool)) return
-    const shared = new Set(Object.values(this.doc.assets ?? {}))
-    let pictures = 0
+    const shared = new Set(pictures(this.doc.assets).map(([, v]) => v))
+    let weight = 0
     for (let i = this.undoStack.length - 1; i >= 0; i--) {
       const e = this.undoStack[i]
       if (e.kind !== 'doc' || !e.pool) continue
-      for (const v of Object.values(e.pool.assets ?? {})) if (!shared.has(v)) { shared.add(v); pictures += v.length }
-      if (pictures > POOL_BUDGET && i < this.undoStack.length - 1) { this.undoStack.splice(0, i + 1); break }
+      for (const [, v] of pictures(e.pool.assets)) if (!shared.has(v)) { shared.add(v); weight += v.length }
+      if (weight > POOL_BUDGET && i < this.undoStack.length - 1) { this.undoStack.splice(0, i + 1); break }
     }
   }
 
@@ -496,7 +516,8 @@ export class Store {
         else this.doc.pages[h.page!].app!.block = h.text
       }
       if (entry.pool) {
-        if (entry.pool.assets) this.doc.assets = entry.pool.assets
+        const pool = withHeld(entry.pool.assets, this.doc.assets)
+        if (pool !== undefined) this.doc.assets = pool
         else delete this.doc.assets
       }
     }
@@ -580,7 +601,7 @@ export class Store {
     this.doc = applyRestore(this.doc, next, direction, rulesFor(direction), at)
     // The same picture in both pools is one string, not two copies in memory.
     const now = this.doc.assets
-    if (was && now) for (const k of Object.keys(now)) if (Object.hasOwn(was, k) && now[k] === was[k]) now[k] = was[k]
+    if (isTable(was) && isTable(now)) for (const [k, v] of pictures(was)) if (Object.hasOwn(now, k) && now[k] === v) now[k] = v
     this.reindex()
     this.pageId = homePage(next)?.id ?? ''
     this.emit('doc')

@@ -524,6 +524,48 @@ H('Duplicate as a new space never syncs with its ancestor')
 }
 
 // ---------------------------------------------------------------------------
+H('undoing a restore keeps the pictures a colleague can still bring back')
+{
+  // Undo puts back the pool the restore replaced. Swapped in exactly, it was a
+  // delete for the whole room: the colleague's own undo then brought back a
+  // picture's block and not its bytes.
+  const add = (s: AnyStore, k: string) => s.commit(() => {
+    ;(s.doc.assets ??= {})[k] = `data:image/png;base64,${k}`
+    s.doc.pages[0].blocks.push({ id: `i-${k}`, type: 'image', src: `asset:${k}` } as never)
+  })
+  const shows = (s: AnyStore, k: string) => !!s.block(`i-${k}`) && s.doc.assets?.[k] === `data:image/png;base64,${k}`
+  const type = (s: AnyStore) => s.runEdit('b1', () => { s.block('b1')!.html = 'typed by B' })
+  // the older version has a picture of its own, that the space has lost since
+  const older = space('undo-restore')
+  add(older, 'old')
+
+  for (const [name, k, act] of [
+    ['a picture added since the restore', 'new', (b: AnyStore) => add(b, 'new')],
+    ['a picture the restored version brought', 'old', () => {}],
+  ] as Array<[string, string, (b: AnyStore) => void]>) {
+    const a = space(`undo-restore-${k}`), b = space(`undo-restore-${k}`)
+    const sa = new SyncSession(a), sb = new SyncSession(b)
+    await settle()
+    add(a, 'mine')
+    await settle()
+    a.replaceDoc({ ...JSON.parse(JSON.stringify(older.doc)), docId: a.doc.docId }, 'back')
+    await settle()
+    act(b)
+    await settle()
+    ok(shows(a, k) && shows(b, k) && !a.block('i-mine'), `${name}: on both sides`)
+    type(b)
+    await settle()
+    a.undo()
+    await settle()
+    ok(shows(a, 'mine') && shows(b, 'mine') && !b.block(`i-${k}`), '…A undoes the restore: A\'s picture is back on both sides')
+    b.undo()
+    await settle()
+    ok(shows(b, k) && shows(a, k), '…B undoes their typing: the picture comes back with its bytes, on both sides')
+    closeTab(sa); closeTab(sb)
+  }
+}
+
+// ---------------------------------------------------------------------------
 H('the people UI: who is on which page')
 {
   // Only the pure part. The panel, the dots and the three button states were

@@ -234,20 +234,21 @@ console.log('\n4. the assets trap: undo checkpoints omit the pool\n')
     const s = new Store(mk())
     s.doc.assets!.later = LATER
     s.commit(() => { s.doc.pages[0].blocks.push({ id: 'bl', type: 'image', src: 'asset:later' } as never) })
-    const before = J(s.doc.assets), pages = J(s.doc.pages)
+    const before = { ...s.doc.assets }, pages = J(s.doc.pages)
+    const holds = (pool: object) => Object.entries(pool).every(([k, v]) => s.doc.assets?.[k] === v)
     replace(s)
-    const after = J(s.doc.assets)
-    ok(text(s.doc) === 'older text' && after !== before, `${name}: its own pool is in place`)
+    const after = { ...s.doc.assets }
+    ok(text(s.doc) === 'older text' && !s.doc.assets?.later, `${name}: its own pool is in place`)
     // an edit on top, so the replace is not the newest step when it is undone
     s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed after' })
     s.undo()
-    ok(J(s.doc.assets) === after, '…and undoing a later edit does not touch it')
+    ok(J(s.doc.assets ?? {}) === J(after), '…and undoing a later edit does not touch it')
     s.undo()
-    ok(J(s.doc.pages) === pages && J(s.doc.assets) === before, '…undoing it brings back every picture with its bytes')
+    ok(J(s.doc.pages) === pages && holds(before), '…undoing it brings back every picture with its bytes')
     s.redo()
-    ok(text(s.doc) === 'older text' && J(s.doc.assets) === after, '…redo applies it again, pool and all')
+    ok(text(s.doc) === 'older text' && holds(after), '…redo applies it again, pool and all')
     s.undo()
-    ok(J(s.doc.assets) === before, '…and it can be undone again')
+    ok(J(s.doc.pages) === pages && holds(before), '…and it can be undone again')
     s.undo()
     s.redo()
     ok(s.doc.pages[0].blocks.some((b) => b.id === 'bl') && s.doc.assets?.later === LATER, '…with the picture still there for the steps before it')
@@ -284,6 +285,34 @@ console.log('\n4. the assets trap: undo checkpoints omit the pool\n')
   let n = 0
   while (s.canUndo) { s.undo(); n++ }
   ok(n >= 1 && n <= 3, `four replaces of 100 MB of pictures keep ${n} steps, not all of them`)
+}
+{
+  // A hand-made file can have a pool that is not a table of strings. It opens,
+  // edits and saves, so replacing it must leave a document that still edits:
+  // this threw on every later edit, or half way through the replace.
+  for (const assets of [{ bad: null }, { ok: PHOTO, bad: 7 }, [PHOTO, null], 'abc', null] as unknown[]) {
+    for (const own of [undefined, assets]) {
+      const name = `assets ${J(assets).slice(0, 24)}, replaced by ${own === undefined ? 'none' : 'the same'}`
+      const s = new Store(mk({ assets: assets as never }))
+      const older = mk({ assets: own as never })
+      older.pages[0].blocks[0].html = 'older text'
+      let drew = 0
+      s.on('page', () => { drew++ })
+      let threw = ''
+      try {
+        s.replaceDoc(clone(older), 'back')
+        ok(text(s.doc) === 'older text' && drew === 1, `${name}: in place and drawn`)
+        s.commit(() => { s.doc.pages[0].blocks.push({ id: 'n1', type: 'p', html: 'next' }) })
+        s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed' })
+        ok(text(s.doc) === 'typed' && !!s.block('n1'), '…edits after it are in the document')
+        s.undo(); s.undo(); s.undo()
+        ok(text(s.doc) === 'live text' && J(s.doc.assets) === J(assets), '…undo walks back to the document before it, pool as it was')
+        s.redo()
+        ok(text(s.doc) === 'older text', '…and redo applies it again')
+      } catch (e) { threw = String(e) }
+      ok(threw === '', `…and nothing threw ${threw}`)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
