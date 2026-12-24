@@ -91,3 +91,10 @@ and handle isolation. Existing share projection/security regressions remain.
 CI pending; actual 141 MB browser heap and latency, encrypted streaming and
 other export formats are not qualified here. Next prioritize representative
 large-deck end-to-end qualification and remaining recovery activation gates.
+
+## Sealed output in parts
+
+A document sealed by a password or by its own key goes the same way
+(`prepareSealedHtml`): encoded into one buffer from these parts, encrypted as a
+whole, and written as base64 fragments. Announced hosts still get one string.
+See docs/DECISIONS.md, 2026-12-24.

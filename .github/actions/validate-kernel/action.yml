@@ -201,6 +201,13 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-preview.ts
 
+    - name: Sealed save in pieces
+      # A document sealed by a password is encrypted without whole copies of it,
+      # and the envelope is the one released files read (the reader is written
+      # out in the rig, not taken from the app).
+      shell: bento-step {0}
+      run: node scripts/test-sealed-save-parts.ts
+
     - name: Encrypted-title rig
       # An encrypted file must not announce its subject in plaintext: the
       # <title> and the suggested download filename both used to derive from

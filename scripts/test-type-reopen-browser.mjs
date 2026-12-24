@@ -24,7 +24,8 @@
 //   3. it shows the Share button, and window.bento.sync exists;
 //   4. it reconnects to the same relay room, the transport reports 'open',
 //      and the Share button shows the live state;
-//   5. a document that never went live also reopens clean, with Share.
+//   5. a document that never went live also reopens clean, with Share;
+//   6. what is typed while a save is on its way still counts as unsaved.
 //
 // Mutation (run, judged by exit code): move `tryJoin(); store.on(() =>
 // tryJoin());` in type/src/collab.ts back above the Share button's
@@ -123,6 +124,34 @@ try {
   ok(d.errors.length === 0 && plainShare,
     `a never-shared document, saved and reopened: no page error, Share button and bento.sync present (errors ${JSON.stringify(d.errors)}; share ${plainShare})`)
   await d.ctx.close()
+
+  // 6. a large document takes a while to write; here the disk is what is slow
+  const e = await context()
+  await e.p.goto(SHELL)
+  await e.p.waitForFunction(() => window.bento?.doc && window.bento?.sync)
+  const marks = await e.p.evaluate(async () => {
+    let landed
+    window.showSaveFilePicker = async () => ({
+      kind: 'file', name: 'slow.bento.html', getFile: async () => new File([''], 'slow.bento.html', { lastModified: 1 }),
+      createWritable: async () => ({ write: async () => {}, abort: async () => {}, close: () => new Promise((r) => { landed = r }) }),
+    })
+    const write = (text) => { const d = JSON.parse(JSON.stringify(window.bento.doc)); d.body = [{ id: 'p1', kind: 'para', text }]; window.bento.loadDoc(JSON.stringify(d)) }
+    const unsaved = () => document.title.startsWith('• ')
+    const save = async (meanwhile) => {
+      landed = null
+      const done = window.bento.save(false)
+      for (let i = 0; i < 1000 && !landed; i++) await new Promise((r) => setTimeout(r, 5))
+      meanwhile?.()
+      landed()
+      await done
+      return unsaved()
+    }
+    write('one')
+    const before = unsaved(), typed = await save(() => write('two')), after = await save()
+    return { before, typed, after }
+  })
+  ok(marks.before && marks.typed && !marks.after, `what is typed while a save is on its way still counts as unsaved (${JSON.stringify(marks)})`)
+  await e.ctx.close()
 } finally {
   await browser.close()
   rmSync(dir, { recursive: true, force: true })
