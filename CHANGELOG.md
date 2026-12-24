@@ -11,6 +11,8 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **⌘S while presenting no longer opens the speaker window.** Only S on its own does.
+
 ## [1.3.4] — 2026-12-24
 
 - **You choose the sync server.** A new deck no longer uses a server on its

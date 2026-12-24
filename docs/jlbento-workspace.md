@@ -19,8 +19,9 @@ and carries none of them.
 - Opening such a page runs that app on its document. Its work reaches the
   workspace when the app saves (⌘S, or its autosave), and at the latest when
   the workspace is saved: **Save** has every open app save first. The unsaved
-  dot counts work that is still inside an app. If an app does not save (it is
-  presenting, or it is stuck), the workspace says which one and stays unsaved.
+  dot counts work that is still inside a deck, workbook or drawing; an app that
+  came with a file is asked only when the workspace is saved or closed. If an
+  app does not save, the workspace says which one and stays unsaved.
 - **Save as standalone file** (top right of an app page) downloads the
   document as its own `.bento.html`, which opens in that app on its own.
 

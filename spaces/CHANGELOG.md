@@ -19,7 +19,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **jlbento workspace: Save includes what is still inside the open apps.** The
   workspace said "Saved" while a deck, workbook or drawing on screen held edits
   that were not in the file. It now has the open apps save first, and names any
-  that did not. The unsaved dot, copies and exports count that work too.
+  that did not. Copies and exports include that work too, and the unsaved dot
+  counts what is still inside a deck, workbook or drawing.
 - **jlbento workspace: very large decks no longer crash the tab.** One edit and
   save of a 141 MB deck ran out of memory; 200 MB now works as well.
 

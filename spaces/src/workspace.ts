@@ -348,8 +348,8 @@ const esc = (js: string) => js.replace(/<\/(script)/gi, '<\\/$1')
  * `watch` also asks once in a while, so the workspace's unsaved dot is true.
  * Only for the bundled apps: a kept app's guard may do more than answer
  * (bento/type closes the field being typed in), so it is asked only when the
- * workspace is saving. Up to `ms` per save; an app that does not take ⌘S (it
- * is presenting, say) is answered for at once.
+ * workspace is saving. Up to `ms` per save; an app that does not take ⌘S has
+ * three seconds, in which its own autosave may still hand the work over.
  */
 function asker(watch: boolean): string {
   return `var held=function(){var e=new Event('beforeunload',{cancelable:true});dispatchEvent(e);return e.defaultPrevented};` +
@@ -358,7 +358,7 @@ function asker(watch: boolean): string {
     (watch ? `setInterval(function(){var d=held();if(d!==last)tell(d)},700);` : '') +
     `var hand=function(n,ms){if(!held())return tell(false,n);` +
     `var k=new KeyboardEvent('keydown',{key:'s',code:'KeyS',ctrlKey:true,bubbles:true,cancelable:true});` +
-    `(document.activeElement||document.body).dispatchEvent(k);if(!k.defaultPrevented)return tell(true,n);` +
+    `(document.activeElement||document.body).dispatchEvent(k);if(!k.defaultPrevented)ms=Math.min(ms,3000);` +
     `var end=Date.now()+ms;var wait=function(){var d=held();if(d&&Date.now()<end)return setTimeout(wait,${watch ? 60 : 250});tell(d,n)};setTimeout(wait,0)};`
 }
 
@@ -368,7 +368,7 @@ function shim(token: string, watch: boolean): string {
     `postMessage:function(s){parent.postMessage({bentoWs:t,m:s},'*')}};` +
     asker(watch) +
     `addEventListener('message',function(e){if(e.source!==parent||!e.data||e.data.bentoWs!==t)return;` +
-    `if(e.data.hand)hand(e.data.hand,e.data.ms);else if(o.onmessage)o.onmessage({data:e.data.r})});` +
+    `if(e.data.hello)tell(last===true);else if(e.data.hand)hand(e.data.hand,e.data.ms);else if(o.onmessage)o.onmessage({data:e.data.r})});` +
     `window.__bentoTrayNative=o})()`
   // data-bento-transient: an app's own "Save a copy" leaves them out
   // (kernel save.ts), so the copy saves like any file once it is on its own
@@ -414,6 +414,7 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
   let n = 0
   let up = false // the frame's scripts are running: before that it holds nothing
   let held = false, asked = 0
+  let silent = false // it left the last question unanswered: do not wait long again
   const asking = new Map<number, (clean: boolean) => void>()
   const setHeld = (v: boolean) => { if (held !== v) { held = v; hooks.unsaved() } }
   const onMessage = async (e: MessageEvent) => {
@@ -421,6 +422,7 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
     if (e.source !== frame.contentWindow || !d || d.bentoWs !== token) return
     if (typeof d.held === 'boolean') {
       up = true
+      silent = false
       setHeld(d.held)
       if (typeof d.n === 'number') asking.get(d.n)?.(!d.held)
       return
@@ -469,13 +471,26 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
     } else reply(false, 'unsupported')
   }
   addEventListener('message', onMessage)
+  // Whatever the frame shows after a load is asked to speak up. One that went
+  // to another address has no shim to answer: that app is gone, and with it
+  // anything it held.
+  frame.addEventListener('load', () => {
+    up = false
+    setHeld(false)
+    frame.contentWindow?.postMessage({ bentoWs: token, hello: true }, '*')
+  })
   const handOver = (ms: number) => new Promise<boolean>((resolve) => {
     if (!up) { resolve(true); return }
     const n = ++asked
     const done = (clean: boolean) => { clearTimeout(timer); asking.delete(n); resolve(clean) }
-    // longer than the app's own limit: this one is for an app that is stuck,
-    // or has not started, and then what it last said stands
-    const timer = setTimeout(() => done(!held), ms + 500)
+    // Longer than the app's own limit: this one is for an app that is stuck.
+    // Unless it is watched and last said it holds nothing, that means it may
+    // hold work, so it is unsaved until it answers.
+    const timer = setTimeout(() => {
+      silent = true
+      if (!isAppFormat(format)) setHeld(true)
+      done(!held)
+    }, silent ? 1000 : ms + 500)
     asking.set(n, done)
     frame.contentWindow?.postMessage({ bentoWs: token, hand: n, ms }, '*')
   })

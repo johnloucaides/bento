@@ -382,7 +382,7 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // needs the click that asked for it to be recent, so a save that will open
     // one waits less, and what an app hands over too late is saved after it.
     const picks = canWriteInPlace() && !hasFileHandle()
-    if (editor.unsavedApps().length) editor.status(t('Saving…'), 20_000)
+    if (editor.appsOpen()) editor.status(t('Saving…'), 20_000)
     const late = (await editor.collectApps(picks ? 3000 : 20_000)).length > 0
     // Every write of THIS file goes through `saves` (the in-place self-update
     // too, below): the queue keeps two writes from overlapping on one handle,
@@ -421,6 +421,9 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
       return
     }
     if (out.kind !== 'written') { editor.status(''); return }
+    if (late && picks && hasFileHandle()) return doSave()
+    // asked again: an app that was late may have been in time for the file
+    const left = late ? editor.unsavedApps() : []
     // A SAVE IS THE MOMENT WORTH KEEPING. The throttle below catches long
     // editing runs, but the point somebody chose to write the file is the
     // point they would most want back, so it is never throttled away. The
@@ -439,16 +442,12 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
       // "Saved" is doing real work here: on a browser without file-system
       // access this was a NEW download, and saying so is the difference
       // between understanding that and losing track of which copy is current
-      if (late && picks && hasFileHandle()) return doSave()
-      // asked again: an app that was late may have been in time for the file
-      const left = editor.unsavedApps()
-      if (late && left.length) { editor.status(''); editor.notice(editor.appsLeft(left), 8000) }
+      if (left.length) editor.status('')
       else editor.status(canWriteInPlace() ? t('Saved') : t('Saved a new copy'))
     } else {
-      // an app handed its work over while the first file was being written
-      if (late && picks && hasFileHandle()) return doSave()
       editor.status('')
     }
+    if (left.length) editor.notice(editor.appsLeft(left), 8000)
   }
 
   /**

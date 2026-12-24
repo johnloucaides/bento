@@ -774,6 +774,8 @@ export class Editor {
     return !this.store.readOnly && this.unsavedApps().length > 0
   }
 
+  appsOpen(): boolean { return this.apps.size > 0 }
+
   /** The titles of the pages whose app holds work this workspace does not. */
   unsavedApps(): string[] {
     return [...this.apps].filter(([, a]) => a.unsaved()).map(([id]) => this.appTitle(id))

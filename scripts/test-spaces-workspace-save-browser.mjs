@@ -15,6 +15,9 @@
 //   3. an app that will not save is named, and the dot stays on;
 //   4. closing asks first while anything is unsaved, password or not, and
 //      asks nothing once it is saved;
+//   3b. the same is said where the browser cannot save in place, and of a
+//      stuck app that came with a file; an app that is gone does not hold up
+//      a save, and saving during a slideshow opens no speaker window;
 //   5. a whole document crosses between an app and the workspace as a Blob,
 //      never as text. As text a 141 MB deck ran the tab out of memory.
 //
@@ -37,11 +40,12 @@ const DOC = /<script type="application\/bento\+json" id="bento-doc">([\s\S]*?)<\
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
 /** a workspace whose file is kept in memory */
-async function open(pageUrl = url) {
+async function open(pageUrl = url, inPlace = true) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 860 }, acceptDownloads: true })
   await ctx.route(/^https?:/, (r) => r.abort())
-  await ctx.addInitScript(() => {
+  await ctx.addInitScript((inPlace) => {
     if (window !== top) return
+    if (!inPlace) { delete window.showSaveFilePicker; return }
     window.__file = ''; window.__writes = 0
     window.showSaveFilePicker = async () => ({
       name: 'w.bento.html',
@@ -55,7 +59,7 @@ async function open(pageUrl = url) {
         }
       },
     })
-  })
+  }, inPlace)
   const page = await ctx.newPage()
   page.setDefaultTimeout(20000)
   page.asked = 0
@@ -150,6 +154,52 @@ async function kept() {
   const html = await save(page)
   ok(JSON.parse(DOC.exec(html)[1]).pages.some((p) => p.app?.format === 'bento/type' && p.app.block.includes('TYPEMARK')),
     'an app that came with a file is saved by the workspace too')
+  // stuck: it never answers, nor hands anything over
+  await page.mouse.click(700, 500)
+  await page.keyboard.type('DEAFMARK')
+  await inner(page).evaluate(() => { window.setTimeout = () => 0; window.__bentoTrayNative.postMessage = () => {} })
+  const deaf = await save(page)
+  ok(!deaf.includes('DEAFMARK') && await dot(page) && /Not included/.test(await page.locator('.sp-notice').innerText().catch(() => '')),
+    'an app with a file that does not answer is taken to hold work: named, and never "Saved"')
+  const t = Date.now()
+  await save(page)
+  ok(Date.now() - t < 4000 && await dot(page), `and the next save does not wait for it as long (${Date.now() - t} ms)`)
+  await page.context().close()
+}
+
+async function noFilePicker() {
+  const page = await open(url, false)
+  await show(page, 'A drawing')
+  await inner(page).evaluate(() => { addEventListener('keydown', (e) => { if (e.key === 's') e.stopImmediatePropagation() }, true) })
+  await type['A drawing'](page, 'STUCKMARK')
+  const dl = page.waitForEvent('download')
+  await page.locator('.sp-dirty').locator('xpath=..').click()
+  await dl
+  await page.waitForTimeout(300)
+  ok(/A drawing/.test(await page.locator('.sp-notice').innerText().catch(() => '')) && await dot(page),
+    'where a save is a download, an app left out of it is named as well')
+  await page.context().close()
+}
+async function gone() {
+  const page = await open()
+  await show(page, 'A drawing')
+  await inner(page).evaluate(() => { location.href = 'about:blank' }).catch(() => {})
+  await page.waitForTimeout(500)
+  const t = Date.now()
+  await save(page)
+  ok(Date.now() - t < 3000, `an app that has left its frame does not hold up a save (${Date.now() - t} ms)`)
+  await page.context().close()
+}
+async function presenting() {
+  const page = await open()
+  await show(page, 'A deck')
+  await type['A deck'](page, 'SHOWMARK')
+  let popups = 0
+  page.on('popup', () => popups++)
+  await page.keyboard.press('F5')
+  await page.waitForTimeout(400)
+  const html = await save(page)
+  ok(popups === 0 && blockIn(html, 'A deck').includes('SHOWMARK'), `saving during a slideshow opens no window (${popups}) and holds the edit`)
   await page.context().close()
 }
 
@@ -215,7 +265,7 @@ async function crossing() {
 
 try {
   // two or three at a time: each is its own window on its own file
-  const jobs = [() => each('A drawing'), () => each('A workbook'), () => each('A deck'), elsewhere, kept, closes, closesSealed, crossing]
+  const jobs = [() => each('A drawing'), () => each('A workbook'), () => each('A deck'), elsewhere, kept, closes, closesSealed, crossing, noFilePicker, gone, presenting]
   const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7)
   if (only) jobs.splice(0, jobs.length, ...jobs.filter((j) => j.name === only))
   const run = async () => { for (let j; (j = jobs.shift());) await j().catch((e) => ok(false, `${j.name || 'an app'} threw: ${String(e.message).split('\n').slice(0, 4).join(' | ')}`)) }
