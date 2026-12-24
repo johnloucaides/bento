@@ -119,6 +119,7 @@ export class WsConn {
     this.closing = false // our close frame is out
     this.broken = false // no more input is read
     this.gone = false
+    this.evicted = false // hung up on for what it sent or held
     this.paused = false
     budget.join(this)
     socket.setNoDelay(true)
@@ -160,6 +161,7 @@ export class WsConn {
 
   /** Too much is held and this one holds the most: 'busy', and hang up. */
   evict() {
+    this.evicted = true
     // behind a backlog a goodbye would never arrive
     if (!this.closing && !this.backlog) {
       const why = Buffer.from('..busy')

@@ -19,7 +19,7 @@ import { hostname, networkInterfaces } from 'node:os'
 import { isIP } from 'node:net'
 import stream, { Readable } from 'node:stream'
 import worker, { Room } from '../../sync-worker/src/worker.js'
-import { Store } from './store.mjs'
+import { PER_ITEM, Store } from './store.mjs'
 import { acceptKey, Budget, handshakeProblem, WsConn } from './ws.mjs'
 import { statusPage } from './page.mjs'
 
@@ -61,8 +61,12 @@ export const LIMITS = {
    *  hundreds of pictures asks for each of them, for everyone who opens it. Only
    *  requestsPerAddress of them may be without the document's token. */
   picturesPerAddress: 6000,
-  /** Messages from one connection in 10 s; the relay itself ignores those over 200. */
+  /** Messages from one connection in 10 s; whoever sends more is disconnected. */
   messages: 2000,
+  /** What the relay takes from one connection (RATE_BURST and RATE_WINDOW_MS in
+   *  worker.js). It ignores the rest and says nothing, so the rest waits here. */
+  relayMessages: 200,
+  relayWindowMs: 10_000,
   /** What one address may have done for it in a second. The server does one thing at
    *  a time, and each message is copied to everyone in its room: 190 connections to
    *  one room could keep it busy for good with very few bytes, and so could a few bytes
@@ -72,6 +76,8 @@ export const LIMITS = {
   /** Messages from one connection waiting for the relay. */
   queue: 256,
   queueBytes: 8 * MB,
+  /** The same, of connections of one address that are already closed. */
+  partingBytes: 8 * MB,
   /** Documents this server did not know, from one address in an hour. Each is
    *  kept for 30 days, so without this one computer could use up `rooms` in minutes. */
   newRoomsPerAddress: 300,
@@ -428,6 +434,17 @@ export class LocalRelay {
     return Math.max(0, paid - now - 1000)
   }
 
+  /** `ms`, or until `over()`. */
+  async pause(ms, over) {
+    for (let left, until = Date.now() + ms; (left = until - Date.now()) > 0 && !over();) await new Promise((r) => setTimeout(r, Math.min(left, 1000)))
+  }
+
+  /** How many ms until the relay takes the next message of `ws`. */
+  pace(ws) {
+    const { count = 0, windowStart = 0 } = ws.deserializeAttachment() ?? {}
+    return count < this.limits.relayMessages ? 0 : Math.max(0, windowStart + this.limits.relayWindowMs + 1 - Date.now())
+  }
+
   /** What `ip` may still add to the disk. Null: this computer, as much as fits. */
   shareOf(ip) {
     if (loopback(ip)) return null
@@ -514,18 +531,20 @@ export class LocalRelay {
     const room = this.roomFor(name)
     let out
     try { out = await worker.fetch(this.relayRequest(req), this.env) } catch { out = { status: 500 } }
-    this.charge(ip, 20 + (out.webSocket?.server.early ?? []).reduce((n, [, text]) => n + (text?.length ?? 0), 0) / 2048)
+    this.charge(ip, 20 + (out.webSocket?.server.early ?? []).reduce((n, [, text]) => n + (text?.length ?? 0) + PER_ITEM, 0) / 2048)
     opened()
     if (out.status !== 101) {
       release()
       return refuse(out.status === 500 ? 503 : out.status, out.status === 500 ? 'the room could not be opened' : await out.text())
     }
     const ws = out.webSocket.server
-    const leave = () => {
-      release()
+    let line = Promise.resolve() // its messages, one after the other
+    // What arrived before the goodbye is handled before it, and until then it counts
+    // as a connection.
+    const leave = () => line.then(() => {
       ws.done = true
-      room.run((r) => r.webSocketClose(ws)).catch(() => {}).then(() => { room.sockets.delete(ws); this.maybeForget(room) })
-    }
+      return room.run((r) => r.webSocketClose(ws))
+    }).catch(() => {}).then(() => { release(); room.sockets.delete(ws); this.maybeForget(room) })
     if (socket.destroyed || !socket.writable) return leave()
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`)
     if (head.length) socket.unshift(head)
@@ -536,13 +555,15 @@ export class LocalRelay {
     let since = Date.now()
     let count = 0
     let turn = false // waiting for it
+    const over = () => ws.done || conn.evicted || this.stopping
     const owe = (debt) => {
       if (!debt || turn) return
       turn = true
       conn.pause()
       setTimeout(() => { turn = false; more() }, debt).unref()
     }
-    const more = () => { if (!turn && waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume() }
+    // Past its work, an address is not read from while it has messages waiting here.
+    const more = () => { if (!turn && (!waiting || !this.charge(ip, 0)) && waiting < this.limits.queue / 2 && waitingBytes < this.limits.queueBytes / 2) conn.resume() }
     const tooMany = () => {
       const now = Date.now()
       if (now - since > 10_000) { since = now; count = 0 }
@@ -552,28 +573,34 @@ export class LocalRelay {
       maxMessage: this.limits.message, maxBacklog: this.limits.backlog, stallMs: this.limits.stallMs, budget: mine.share,
       on: {
         message: (data) => {
-          if (tooMany()) return conn.close(1013, 'too many messages')
+          // not close(): that reads on for 5 s, and what it read then was not counted
+          if (tooMany()) { ws.done = true; return conn.evict() }
           const ping = room.auto && data === room.auto.request
-          // a message is handled by the room, and copied to everyone in it
-          owe(this.charge(ip, ping ? 2 : 10 + room.sockets.size * (1 + data.length / 16_384)))
           // keepalive, answered without waking the room, as on Cloudflare
-          if (ping) return conn.send(room.auto.response)
+          if (ping) { owe(this.charge(ip, 2)); return conn.send(room.auto.response) }
           const size = data.length
           waiting++
           waitingBytes += size
           conn.queue(size)
-          if (waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
+          if (this.charge(ip, 0) || waiting >= this.limits.queue || waitingBytes >= this.limits.queueBytes) conn.pause()
           // One message of an address at a time: what it makes the relay read is known,
-          // and charged, only afterwards.
-          mine.line = (mine.line ?? Promise.resolve()).then(async () => {
-            for (let debt; (debt = this.charge(ip, 0)) && !ws.done && !this.stopping;) await new Promise((r) => setTimeout(r, Math.min(debt, 1000)))
-            if (ws.done || this.stopping) return done()
-            await new Promise((handled) => {
-              room.run((r) => ws.done ? undefined : r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }, share, (read) => { this.charge(ip, read / 2048); handled() }).catch((e) => {
-                // what the relay says itself when an edit cannot be stored
-                if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
-              }).then(done)
-            })
+          // and charged, only afterwards. And one of each connection: they take turns.
+          line = line.then(async () => {
+            await this.pause(this.pace(ws), over)
+            const before = mine.line
+            let next
+            mine.line = new Promise((r) => { next = r })
+            await before
+            // What is owed NOW, once. Until nothing is owed was for ever: the others at
+            // this address go on being charged for what they send meanwhile.
+            await this.pause(this.charge(ip, 0), over)
+            if (over()) { next(); return done() }
+            // a message is handled by the room, and copied to everyone in it
+            this.charge(ip, 10 + room.sockets.size * (1 + size / 16_384))
+            await new Promise((handled) => room.run((r) => r.webSocketMessage(ws, data), (bytes) => { conn.wants = bytes }, share, (read) => { this.charge(ip, read / 2048); next(); handled() }).catch((e) => {
+              // what the relay says itself when an edit cannot be stored
+              if (e.code === 'FULL') conn.send(JSON.stringify({ ctl: 'refused', code: 'storage-failed', bytes: size, k: /"k"\s*:\s*"([A-Za-z0-9_-]{1,32})"/.exec(data.slice(0, 160))?.[1] }))
+            }).then(done))
           })
           const done = () => {
             waiting--
@@ -587,7 +614,17 @@ export class LocalRelay {
           if (control && tooMany()) return conn.terminate() // a goodbye would be more to read
           owe(this.charge(ip, 2))
         },
-        close: () => { this.conns.delete(conn); leave() },
+        close: () => {
+          this.conns.delete(conn)
+          // evicted, or too much for something nobody waits for: then it is not handled
+          if (conn.evicted || (mine.parting ?? 0) + waitingBytes > this.limits.partingBytes) ws.done = true
+          else {
+            const held = waitingBytes
+            mine.parting = (mine.parting ?? 0) + held
+            line.then(() => { mine.parting -= held })
+          }
+          void leave()
+        },
       },
     })
     this.conns.set(conn, ip)

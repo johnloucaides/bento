@@ -18821,6 +18821,11 @@ and its mutant rig.
   address waits; nothing is dropped, so an honest burst is late and not lost. 190 connections to one made-up room kept
   the server busy for good with tiny frames. Rejected: fewer connections per address, because several people can share
   one address, and 120 connections were already enough.
+- **Waiting is per message, and connections of one address take turns.** The first form waited until the address owed
+  nothing. With many people behind one address that never came: they went on being charged on arrival, and one message
+  got through per round. A message is charged when it is handled now, waits once for what is owed at its turn, and each
+  connection has one in the line. Nor does a connection hand over more than the relay takes (200 in 10 s): what had
+  waited came out at once, and the relay drops the rest without an answer. What arrived before a goodbye is still handled.
 - **The list of removed devices goes with the server's data.** It is only in the room, on the public relay too. The
   docs say so. Keeping it in the owner's file and sending it again to a new room is a format change and is left for later.
 - **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while

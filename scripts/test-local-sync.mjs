@@ -436,6 +436,62 @@ try {
     ok((await join_(r.port, 'rME')).open && Date.now() - t < 500 && took > 1500, `one computer opens it four times at once: one after another (${took} ms), and another computer does not wait (${Date.now() - t} ms)`)
     await stop(r)
 
+    // Many people behind one address, more than its share allows. It was served one
+    // message per round of waiting, so nothing there got through while they went on;
+    // and what had waited came out at once, past what the relay takes from one
+    // connection, and the relay ignores the rest without a word.
+    const worker = readFileSync(join(root, 'server/sync-worker/src/worker.js'), 'utf8')
+    const { LIMITS } = await import('../server/local-sync/src/host.mjs')
+    const theirs = (name) => Number(new RegExp(`const ${name} = ([\\d_]+)`).exec(worker)?.[1].replaceAll('_', ''))
+    ok(theirs('RATE_BURST') === LIMITS.relayMessages && theirs('RATE_WINDOW_MS') === LIMITS.relayWindowMs, 'the pace kept here is the one the relay accepts')
+    const y = await start({ limits: { workPerAddress: 3000 } })
+    const acks = (c) => c.frames().filter((f) => f[1].includes('"ack"')).length
+    const here = await raw(y.port, 'rHERE', { from: '127.0.0.6' })
+    const many = await Promise.all(Array.from({ length: 30 }, () => raw(y.port, 'rBUSY', { from: '127.0.0.6' })))
+    const eager = await raw(y.port, 'rEAGER', { from: '127.0.0.7' })
+    for (let n = 0; n < 230; n++) eager.frame(0x81, JSON.stringify(op(n)))
+    let going = true
+    const talk = Promise.all(many.map(async (c) => { while (going) { c.frame(0x81, JSON.stringify({ i: 'busy', d: '' })); await sleep(100) } }))
+    await sleep(1500)
+    let longest = 0
+    for (let n = 0; n < 4; n++) {
+      const t = Date.now()
+      here.frame(0x81, JSON.stringify(op(n)))
+      await until(() => acks(here) > n, 4000)
+      longest = Math.max(longest, Date.now() - t)
+    }
+    ok(acks(here) === 4 && longest < 2500, `an address past its share is slowed, not stopped: an edit there takes at most ${longest} ms`)
+    const bye = await raw(y.port, 'rBYE', { from: '127.0.0.6' })
+    for (let n = 0; n < 5; n++) bye.frame(0x81, JSON.stringify(op(`bye${n}`)))
+    bye.frame(0x88, Buffer.from([3, 232]))
+    await sleep(500)
+    going = false
+    await talk
+    const after = await join_(y.port, 'rBYE')
+    ok(await until(() => after.got.filter((f) => /bye/.test(f.i ?? '')).length === 5, 9000), 'edits sent just before a goodbye are stored, behind all that')
+    ok(await until(() => acks(eager) === 230, 13_000), `230 edits at once on one connection are all stored, at the relay’s pace (${acks(eager)})`)
+    await stop(y)
+
+    // told that it sent too much, it was read from for 5 s more, uncounted
+    const z = await start()
+    const me2 = await join_(z.port, 'rME'), you2 = await join_(z.port, 'rME')
+    const flood = Buffer.concat(Array(12_000).fill(Buffer.from([0x81, 0x80, 0, 0, 0, 0])))
+    const rude = await Promise.all(Array.from({ length: 20 }, () => raw(z.port, 'rRUDE', { from: '127.0.0.5' })))
+    const ping = Buffer.concat(Array(2001).fill(Buffer.concat([Buffer.from([0x81, 0x84, 0, 0, 0, 0]), Buffer.from('ping')])))
+    for (const c of rude) { c.s.write(ping); const go = () => { while (!c.closed && c.s.write(flood)); }; c.s.on('drain', go); go() }
+    await sleep(300)
+    let most = 0
+    for (let n = 0; n < 12; n++) {
+      const t = Date.now()
+      me2.send(op(`z${n}`))
+      await until(() => you2.got.some((f) => f.i === `ivz${n}`), 5000)
+      most = Math.max(most, Date.now() - t)
+      await sleep(100)
+    }
+    ok(most < 400, `whoever sends too much is not read from any more: another’s edits take at most ${most} ms`)
+    for (const c of rude) c.s.destroy()
+    await stop(z)
+
     // a few bytes that make the relay read a large snapshot back, and pings, which never reach a room
     const w = await start()
     const slow = async (n) => {

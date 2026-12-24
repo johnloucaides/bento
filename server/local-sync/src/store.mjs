@@ -29,6 +29,8 @@ import stream, { Readable } from 'node:stream'
 const { pipeline } = stream.promises ?? {}
 const GONE = Symbol('deleted')
 const layer = () => ({ wiped: false, map: new Map(), alarm: undefined })
+/** Reading back one thing costs as much as this many characters, however short it is. */
+export const PER_ITEM = 600
 const empty = (l) => !l.wiped && l.map.size === 0 && l.alarm === undefined
 
 /** Bookkeeping (counts, alarms, a token) up to this size is written even past
@@ -206,7 +208,7 @@ class RoomStorage {
   get alarmSet() { return this.current.alarm }
 
   /** `read`: how many characters this message had read back, for host.mjs to charge. */
-  parse(text) { this.read += text.length; return JSON.parse(text) }
+  parse(text) { this.read += text.length + PER_ITEM; return JSON.parse(text) }
 
   // --- the Durable Object API --------------------------------------------------
 

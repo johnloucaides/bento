@@ -9,13 +9,13 @@ server as one file you start yourself. It needs no internet and no account.
 You need [Node](https://nodejs.org) 22.13 or newer, and the server file. Getting
 those two needs the internet once. Running the server does not.
 
-1. Get `bento-sync-server-v0.2.0.mjs` and put it in a folder of its own. If
+1. Get `bento-sync-server-v0.2.1.mjs` and put it in a folder of its own. If
    someone gave you the file, that is all. There is no download page for it yet, so
    otherwise make it yourself: see [Build the file](#build-the-file).
 2. Open a terminal in that folder and type:
 
    ```sh
-   node bento-sync-server-v0.2.0.mjs
+   node bento-sync-server-v0.2.1.mjs
    ```
 
 3. Open <http://localhost:8787/>. The page says it is running.
@@ -62,7 +62,7 @@ all the pictures.
 ## Let other people on your network use it
 
 ```sh
-node bento-sync-server-v0.2.0.mjs --lan
+node bento-sync-server-v0.2.1.mjs --lan
 ```
 
 It prints the address to use, such as `ws://192.168.1.20:8787`. Choose that one
