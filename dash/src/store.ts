@@ -205,8 +205,10 @@ export type Patch =
    * five hundred threads, against a 24MB history cap — and under collaboration
    * it is a single LWW register, so two people adding a thread in the same
    * moment keep one of them. Keyed by id, exactly as `setView` is.
+   *
+   * `from` is in an undo only: what the undone edit had left (commentAfter).
    */
-  | { op: 'setComment'; sheet: string; id: string; comment?: Comment; at?: number }
+  | { op: 'setComment'; sheet: string; id: string; comment?: Comment; at?: number; from?: Comment }
   /**
    * Cells on a SPREADSHEET sheet (`kind: 'canvas'` — the sparse A1 map that has
    * been in the format since commit one).
@@ -434,6 +436,41 @@ const canvas = (doc: DashDoc, id: string): CanvasSheet => {
   const s = doc.sheets.find((x: Sheet) => x.id === id)
   if (!s || s.kind !== 'canvas') throw new Error(`no spreadsheet sheet ${id}`)
   return s
+}
+
+/**
+ * What a `setComment` patch leaves of the comment that is there now (undefined: none).
+ *
+ * An undo puts back the thread as it was, and between the edit and the undo others
+ * may have replied, or resolved it. So it takes back only what that edit changed:
+ * the difference between `from` and `comment`, made to the thread as it stands.
+ */
+export function commentAfter(cur: Comment | undefined, p: { comment?: Comment; from?: Comment }): Comment | undefined {
+  const to = p.comment, from = p.from
+  if (!from || !to || cur === from) return to
+  if (!cur) return undefined // somebody deleted the thread: undoing a reply does not bring it back
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+  const next: Comment = { ...cur }
+  for (const k of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (k === 'replies' || same(from[k as keyof Comment], to[k as keyof Comment])) continue
+    if (k in to) Object.assign(next, { [k]: to[k as keyof Comment] })
+    else delete next[k as keyof Comment]
+  }
+  const replies = [...(cur.replies ?? [])]
+  const had = from.replies ?? [], want = to.replies ?? []
+  for (const id of new Set([...had, ...want].map((r) => r.id))) {
+    const a = had.find((r) => r.id === id), b = want.find((r) => r.id === id)
+    if (same(a, b)) continue
+    const at = replies.findIndex((r) => r.id === id)
+    if (at >= 0) replies.splice(at, 1, ...(b ? [b] : []))
+    else if (b && !a) {
+      const later = replies.findIndex((r) => r.at > b.at)
+      replies.splice(later < 0 ? replies.length : later, 0, b)
+    }
+  }
+  if (replies.length) next.replies = replies
+  else delete next.replies
+  return next
 }
 
 /**
@@ -821,16 +858,20 @@ export function applyPatch(doc: DashDoc, p: Patch): { inverse: Patch; touched: T
       sheet.comments ??= []
       const at = sheet.comments.findIndex((c) => c.id === p.id)
       const was = at < 0 ? undefined : sheet.comments[at]
-      if (p.comment === undefined) { if (at >= 0) sheet.comments.splice(at, 1) }
-      else if (at >= 0) sheet.comments[at] = p.comment
+      const next = commentAfter(was, p)
+      if (next === undefined) { if (at >= 0) sheet.comments.splice(at, 1) }
+      else if (at >= 0) sheet.comments[at] = next
       else if (typeof p.at === 'number' && p.at >= 0 && p.at <= sheet.comments.length) {
-        sheet.comments.splice(p.at, 0, p.comment)
-      } else sheet.comments.push(p.comment)
+        sheet.comments.splice(p.at, 0, next)
+      } else sheet.comments.push(next)
       // add-then-remove must not leave `comments: []` behind — a round trip
       // that changes the file is a diff every other reader has to explain
       if (sheet.comments.length === 0) delete sheet.comments
       return {
-        inverse: { op: 'setComment', sheet: p.sheet, id: p.id, comment: was, at: at < 0 ? undefined : at },
+        // an undo that found the thread gone did nothing, and its redo must not delete it
+        inverse: p.from && !was
+          ? { op: 'setComment', sheet: p.sheet, id: p.id, comment: p.from, from: p.comment }
+          : { op: 'setComment', sheet: p.sheet, id: p.id, comment: was, at: at < 0 ? undefined : at, ...(next ? { from: next } : {}) },
         touched: { sheet: p.sheet },
       }
     }

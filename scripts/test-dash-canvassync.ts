@@ -586,6 +586,34 @@ const cell = (r: Replica, a1: string, sheet = 'c1'): CanvasCell | undefined => c
   ok(added.length === 1 && added[0].op === 'ins' && !A.state.unsynced, 'nor does adding a sheet, which is an op that late joiners get too')
 }
 {
+  console.log('a sheet too large for an op, deleted and put back…')
+  const names = (r: Replica) => r.doc.sheets.map((s) => s.id).join()
+  const A = new Replica('A'), B = new Replica('B')
+  const big = { id: 'big', name: 'big', kind: 'canvas', cells: { A1: { v: 'x'.repeat(1_300_000) } } } as unknown as CanvasSheet
+  for (const r of [A, B]) { r.doc.sheets.push(clone(big)); r.state.adopt(r.doc) }
+  // what "Start from scratch" commits
+  B.receive(A.commit([{ op: 'setSheet', id: 'new', at: 0, sheet: { id: 'new', name: 'new', kind: 'canvas', cells: {} } } as unknown as Patch, ...A.doc.sheets.map((s) => ({ op: 'setSheet', id: s.id }) as Patch)]))
+  ok(names(B) === 'new', `goes from the others (${names(B)})`)
+  const seq = A.state.vv.A
+  const ops = A.undo()
+  ok(names(A) === 'c1,c2,t1,big' && !ops.some((o) => JSON.stringify(o).length > 1_250_000) && A.state.untracked && A.state.unsynced, 'comes back here, is not sent as an op, and the dialog can say that copies differ')
+  ok(ops.map((o) => o.s).join() === ops.map((_, i) => seq + 1 + i).join(), 'and no number is left out, which the others would wait for')
+  B.receive(ops)
+  ok(names(B) === 'c1,c2,t1', `the others get back what fits (${names(B)})`)
+  const other = B.snapshot()
+  A.state.mergeSnapshot(A.doc, other.doc, other.state)
+  ok(names(A).includes('big'), `and a merge with their copy does not take it from here (${names(A)})`)
+  const back = A.snapshot()
+  B.state.mergeSnapshot(B.doc, back.doc, back.state)
+  ok(names(B).includes('big'), `a merge the other way brings it to them (${names(B)})`)
+
+  const C = new Replica('C'), D = new Replica('D')
+  for (const r of [C, D]) { r.doc.sheets = [clone(big)]; r.state = new DashSync(r.actor); r.state.adopt(r.doc) }
+  D.receive(C.commit([{ op: 'setSheet', id: 'new', at: 0, sheet: { id: 'new', name: 'new', kind: 'canvas', cells: {} } } as unknown as Patch, { op: 'setSheet', id: 'big' } as Patch]))
+  D.receive(C.undo())
+  ok(D.doc.sheets.length > 0, 'nobody is left with a workbook that has no sheet')
+}
+{
   // A ROW INSERT ON A SPREADSHEET, which is the case this rig cannot exercise
   // because the patch does not exist: `setCanvasCells` and `setCanvasSizes`
   // are the only two spreadsheet patches in store.ts and neither moves an

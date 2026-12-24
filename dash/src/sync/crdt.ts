@@ -152,9 +152,9 @@
 // `setSheetProps` refuses `undefined` on purpose — and the CRDT must be able
 // to.)
 
-import { applyPatch, readCell, type Patch } from '../store.ts'
+import { applyPatch, commentAfter, readCell, type Patch } from '../store.ts'
 import { APPEARANCE_FIELDS } from '../model.ts'
-import type { CanvasCell, CanvasSheet, CellOverride, Column, ColumnData, DashDoc, Sheet, TableSheet } from '../model.ts'
+import type { CanvasCell, CanvasSheet, CellOverride, Column, ColumnData, Comment, DashDoc, Sheet, TableSheet } from '../model.ts'
 
 /**
  * Sync format version — stamped into SyncStateJSON (`v`) and every wire frame
@@ -1005,15 +1005,15 @@ export class DashSync {
    */
   local(doc: DashDoc, patches: Patch[]): Op[] {
     const ops: Op[] = []
-    this.sheetRun = { ids: doc.sheets.map((s) => s.id), bytes: 0 }
+    this.sheetRun = { ids: doc.sheets.map((s) => s.id), unsent: new Set() }
     for (const p of patches) this.localOne(doc, p, ops)
     return ops
   }
 
-  /** the sheet list as this commit's patches leave it, and what the sheets it
-   *  adds weigh */
-  private sheetRun = { ids: [] as string[], bytes: 0 }
-  /** A frame is one commit's ops and the relay takes 1.9 MB of it, encrypted and
+  /** the sheet list as this commit's patches leave it, and which of the sheets it
+   *  adds are too large for an op */
+  private sheetRun = { ids: [] as string[], unsent: new Set<string>() }
+  /** A frame holds at least one op and the relay takes 1.9 MB of it, encrypted and
    *  in base64. Refused ops never come back, and everything this copy minted
    *  after them would wait at the others for ever. */
   static SHEET_BYTES = 1_200_000
@@ -1306,15 +1306,25 @@ export class DashSync {
         const now = doc.sheets.find((s) => s.id === p.id)
         if (!p.sheet) {
           if (at < 0) break
-          push(this.sheetDel(p.id))
           this.sheetRun.ids.splice(at, 1)
+          // The others would be left with no sheet at all.
+          if (this.sheetRun.unsent.size && this.sheetRun.ids.every((id) => this.sheetRun.unsent.has(id))) break
+          push(this.sheetDel(p.id))
           break
         }
         if (at < 0) {
           const pos = p.at !== undefined && p.at >= 0 && p.at <= this.sheetRun.ids.length ? p.at : this.sheetRun.ids.length
           this.sheetRun.ids.splice(pos, 0, p.id)
-          this.sheetRun.bytes += new TextEncoder().encode(JSON.stringify(p.sheet)).length
-          if (this.sheetRun.bytes > DashSync.SHEET_BYTES) { this.unsynced = true; break }
+          if (new TextEncoder().encode(JSON.stringify(p.sheet)).length > DashSync.SHEET_BYTES) {
+            // Not sent, but here again: an undo of its delete that left it dead in
+            // this copy's own state lost it at the next merge.
+            const seq = this.seq
+            this.sheetIns(doc, p.sheet, this.sheetRun.ids)
+            this.vv[this.actor] = this.seq = seq // no op has this number
+            this.sheetRun.unsent.add(p.id)
+            this.unsynced = this.untracked = true
+            break
+          }
           push(this.sheetIns(doc, p.sheet, this.sheetRun.ids))
           break
         }
@@ -1340,8 +1350,9 @@ export class DashSync {
         break
       }
       case 'setComment': {
-        const was = doc.sheets.find((s) => s.id === p.sheet)?.comments
-        this.mintList(shNode(p.sheet), 'comments', was, withItem(was, p.id, p.comment, p.at), push)
+        const was = doc.sheets.find((s) => s.id === p.sheet)?.comments as Comment[] | undefined
+        const next = commentAfter(was?.find((c) => c.id === p.id), p)
+        this.mintList(shNode(p.sheet), 'comments', was, withItem(was, p.id, next, p.at), push)
         break
       }
       case 'setView':

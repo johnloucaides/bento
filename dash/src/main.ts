@@ -1872,25 +1872,24 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // the theme and the live session stay ("Save as new workbook…" is the action
   // that changes identity). One commit, so ⌘Z brings the whole workbook back.
   //
-  // THE BLANK SHEET TAKES THE ID OF THE SHEET ON SCREEN. `Grid.sheet` throws
-  // when the id it holds names nothing, and its `doc` listener runs first —
-  // tabs.ts's beforePatch steers the grid off a doomed sheet, but here every
-  // existing sheet is doomed and the new one does not exist yet. Replacing the
-  // showing sheet IN PLACE means the grid never points at nothing, on the way
-  // in or on the ⌘Z back out.
+  // THE BLANK SHEET IS A NEW SHEET, with an id of its own. It used to take the id
+  // of the sheet on screen. The sync engine has no edit for "other rows and
+  // columns in the same sheet", so in a live session the others kept the old
+  // sheet, and an undo left the copies different. A sheet added and sheets
+  // deleted are edits it does have. The grid is moved over by tabs.ts's
+  // beforePatch, on the way in and on the ⌘Z back out.
   const startFromScratch = (): void => {
     if (store.readOnly) return
     const doc = store.doc
     if (!window.confirm(t('Replace all {n} sheets with one blank sheet? ⌘Z undoes this.', { n: String(doc.sheets.length) }))) return
-    const cur = grid.showingId()
-    const keepId = doc.sheets.some((s) => s.id === cur) ? cur : mintSheetId(doc)
-    const patches: Patch[] = [{ op: 'setSheet', id: keepId, sheet: blankSheet(keepId, t('Sheet'), new Date().toISOString()) }]
-    for (const s of doc.sheets) if (s.id !== keepId) patches.push({ op: 'setSheet', id: s.id, sheet: undefined })
+    const id = mintSheetId(doc)
+    const patches: Patch[] = [{ op: 'setSheet', id, at: 0, sheet: blankSheet(id, t('Sheet'), new Date().toISOString()) }]
+    for (const s of doc.sheets) patches.push({ op: 'setSheet', id: s.id, sheet: undefined })
     for (const name of Object.keys(doc.measures ?? {})) patches.push({ op: 'setMeasure', name, measure: undefined })
     const drop = ['story', 'chart', 'names', 'views'].filter((k) => k in doc)
     if (drop.length) patches.push({ op: 'setDocProps', props: {}, drop })
     store.commit(patches)
-    grid.setSheet(keepId)
+    grid.setSheet(id)
   }
   const saveMenu = installSaveMenu({
     button: app.querySelector<HTMLElement>('[data-act="save"]')!,

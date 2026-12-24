@@ -766,6 +766,13 @@ export class Grid {
    *  "which tab am I on" wants. */
   showingId(): string { return this.sheetId }
 
+  /**
+   * The document is about to change, and `id` is what to show once it has: the
+   * sheet on screen goes and this one does not exist yet. Nothing is painted here;
+   * the document's own event does that, and the caller then calls setSheet.
+   */
+  expectSheet(id: string): void { this.sheetId = id }
+
   setSheet(id: string): void {
     // ANY OPEN MENU BELONGS TO THE SHEET YOU WERE ON. A column menu is about a
     // column, and after this line that column may not exist — switching from a

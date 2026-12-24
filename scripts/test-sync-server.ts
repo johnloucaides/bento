@@ -585,6 +585,20 @@ for (const app of [slides, dash]) {
     await wait(200)
     a.title('Changed while not sharing')
     await until(() => third.store.doc.title === 'Changed while not sharing')
+    {
+      // what undo puts back, in one step, may be large (last here: so much makes the relay ask for a pause)
+      const before = names(a.store.doc)
+      const filled = (id: string, kb: number) => blank(id, { cells: Object.fromEntries(Array.from({ length: kb }, (_, i) => [`A${i + 1}`, { v: 'x'.repeat(985) }])) })
+      commit(['b1', 'b2'].map((id) => ({ op: 'setSheet', id, sheet: filled(id, 700) })))
+      await until(() => names(third.store.doc) === names(a.store.doc), 15000)
+      const all = names(a.store.doc)
+      commit([{ op: 'setSheet', id: 'fresh', at: 0, sheet: blank('fresh') }, ...all.split(',').map((id) => ({ op: 'setSheet', id }))])
+      ok(await until(() => names(third.store.doc) === 'fresh', 15000), `one new sheet in place of all others (${names(third.store.doc)})`)
+      undo()
+      ok(await until(() => names(third.store.doc) === all, 15000) && names(a.store.doc) === all, `undo brings all of them back, for everyone (${names(third.store.doc)})`)
+      undo()
+      await until(() => names(third.store.doc) === before)
+    }
   }
 
   H('Reset access keeps the server; taking it away keeps the keys')
@@ -598,6 +612,21 @@ for (const app of [slides, dash]) {
     const guest = peer(app, clone({ ...a.store.doc, assets: {} }) as AnyDoc)
     ok(await until(() => guest.store.doc.assets?.pic === picture), 'where a copy made after the reset finds it')
     guest.close()
+
+    // the reset comes while another one is being uploaded
+    const real = g.fetch as (u: string, i?: { method?: string }) => Promise<unknown>
+    g.fetch = async (u: string, i?: { method?: string }) => { if (i?.method === 'PUT') await wait(500); return real(u, i) }
+    const late = picture.slice(0, -8) + 'AAAAAAA='
+    ;(a.store as never as { commit(f: () => void): void }).commit(() => { a.store.doc.assets!.late = late })
+    await wait(250)
+    await online.rotateKeys(a.session, a.store as never)
+    await online.startSharing(a.session, a.store as never)
+    await until(() => !!a.store.doc.blobs?.late, 4000)
+    await wait(700)
+    g.fetch = real
+    const next = peer(app, clone({ ...a.store.doc, assets: {} }) as AnyDoc)
+    ok(await until(() => next.store.doc.assets?.late === late), 'a picture that was being uploaded at the reset gets there as well')
+    next.close()
   }
   const { key, room } = clone(c())
   online.dropServer(a.session, a.store as never)

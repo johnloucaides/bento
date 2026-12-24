@@ -13,7 +13,9 @@
  * dash: two people edit cells in their own copies, save with ⌘S and close, and
  * give the reopened files the same server: each gets the other's cells. The
  * same after dash's automatic save to the file. A workbook saved by a version
- * that kept no edit history is told to send new copies.
+ * that kept no edit history is told to send new copies. Live together, "Start
+ * from scratch" and its undo reach the other person, and undoing a reply leaves
+ * the replies of others.
  * Each app: a file that arrived without credentials says that copies of it do
  * not meet; the dialog warns about a second window; a view-only copy without a
  * server does not claim to follow a session.
@@ -242,6 +244,59 @@ try {
       writeFileSync(auto, await a.evaluate(() => window.__disk.at(-1)))
       await close(a)
       await meet(auto, await other(start), 'edited and saved automatically')
+
+      // live together, in a workbook of their own
+      const third = await open(join(ROOT, app.shell), 'A')
+      await setServer(third, app)
+      await third.keyboard.press('Escape')
+      start = await save(third)
+      await close(third)
+      a = await open(start, 'A')
+      const b = await open(start, 'B')
+      const errors = []
+      for (const [who, p] of [['A', a], ['B', b]]) p.on('pageerror', (e) => errors.push(`${who}: ${e.message}`))
+      const sheets = (p) => p.evaluate(() => JSON.stringify(window.bento.doc.sheets))
+      const same = (...ps) => until(async () => new Set(await Promise.all(ps.map(sheets))).size === 1, 5000)
+      const ids = (p) => p.evaluate(() => window.bento.doc.sheets.map((s) => s.id).join())
+      const was = await sheets(a), wasIds = await ids(a)
+      await until(() => b.evaluate(() => /2|connected/i.test(document.querySelector('.dx-share')?.textContent ?? '')), 3000)
+      await a.locator('.dxs-caret').click()
+      await a.locator('.dxs-item', { hasText: 'Start from scratch…' }).click()
+      ok(await until(async () => await ids(a) !== wasIds && await ids(b) === await ids(a)) && await same(a, b), `"Start from scratch" reaches the other person (${await ids(b)})`)
+      ok(await b.evaluate(() => [...document.querySelectorAll('.dg-row .dg-cell[data-ci]')].filter((c) => c.textContent.trim()).length === 0), 'whose screen shows the blank sheet')
+      const late = await open(start, 'late')
+      ok(await until(async () => await ids(late) === await ids(a)) && await same(a, late), 'and someone who opens their copy later')
+      await close(late)
+      await a.keyboard.press('Control+z')
+      ok(await until(async () => await ids(a) === wasIds) && await sheets(a) === was, 'undo brings the whole workbook back')
+      ok(await same(a, b), `for the other person too (${await ids(b)})`)
+      await a.keyboard.press('Control+y')
+      ok(await until(async () => await ids(a) !== wasIds) && await same(a, b), 'and redo clears both')
+      await a.keyboard.press('Control+z')
+      await same(a, b)
+
+      const table = (p) => p.evaluate(() => window.bento.doc.sheets.find((s) => s.kind === 'table').id)
+      const thread = { id: 'th', anchor: { kind: 'sheet' }, author: 'A', at: '2026-01-01T00:00:00Z', text: 'here' }
+      const write = (p, sheet, comment) => p.evaluate(([sheet, comment]) => window.bento.commit({ op: 'setComment', sheet, id: 'th', comment }), [sheet, comment])
+      const now = (p) => p.evaluate(() => { const c = window.bento.doc.sheets.flatMap((s) => s.comments ?? []).find((c) => c.id === 'th'); return c ? [c.resolved ? 'resolved' : 'open', ...(c.replies ?? []).map((r) => r.text)].join() : 'none' })
+      const reply = async (p, sheet, text, at) => {
+        const c = await p.evaluate(() => window.bento.doc.sheets.flatMap((s) => s.comments ?? []).find((c) => c.id === 'th'))
+        await write(p, sheet, { ...c, replies: [...(c.replies ?? []), { id: `r${text}`, author: text, at, text }] })
+      }
+      const both = (want) => until(async () => await now(a) === want && await now(b) === want)
+      const sheet = await table(a)
+      await write(a, sheet, thread)
+      await both('open')
+      await reply(a, sheet, 'ra', '2026-01-01T00:01:00Z')
+      await both('open,ra')
+      await reply(b, sheet, 'rb', '2026-01-01T00:02:00Z')
+      await both('open,ra,rb')
+      await a.keyboard.press('Control+z')
+      ok(await both('open,rb'), `undoing your reply leaves the reply of someone else (A ${await now(a)} / B ${await now(b)})`)
+      await a.keyboard.press('Control+y')
+      ok(await both('open,ra,rb'), `and redo puts it back in its place (${await now(b)})`)
+      ok(!errors.length, `no page errors (${errors.join(' | ')})`)
+      await close(a); await close(b)
 
       const before = structuredClone(sent); delete before.collab.sync
       const old = await open(fileWith(app, before), 'old')

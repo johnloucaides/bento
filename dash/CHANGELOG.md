@@ -50,6 +50,11 @@ milestones.
   reached only the people connected at that moment, and a deleted one nobody.
   Someone who opens their copy later now gets both. A sheet of more than about
   1 MB still reaches only the people connected.
+- **"Start from scratch…" reaches everyone in a live session, and so does its
+  undo.** The others kept the old sheet, with blank columns mixed in, and after
+  an undo the copies stayed different.
+- **Undoing your reply to a comment, or a Resolve, leaves what others wrote
+  there.** It used to put the whole thread back as it was, without their replies.
 - **A workbook made with "Save as new workbook…" can go live at once.** It said
   that it was live and connected to nothing until the file was opened again.
 - **Security: another file can no longer choose this workbook's server.** Local

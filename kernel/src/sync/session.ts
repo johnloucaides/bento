@@ -745,6 +745,7 @@ export class SyncSession {
       if (hold && Date.now() < hold.at) continue
       const parsed = dataUriToBytes(info.value)
       if (!parsed) continue
+      const roomKey = doc.collab?.key
       const res = await this.uploadBlob(creds, parsed.bytes)
       if (!res.ok) {
         // 'unsupported' = relay has no blob storage. Not an error: small assets
@@ -762,6 +763,9 @@ export class SyncSession {
         continue
       }
       this.offloadHold.delete(k)
+      // The address is made from the key: "Reset access" meanwhile, and this one is
+      // for a room that nobody goes to any more.
+      if (this.store.doc.collab?.key !== roomKey) { this.offloadAgain = true; return }
       if (roomAt(creds) === this.restored.room) this.restored.keys.add(res.key)
       const write = this.store.record ? this.store.record.bind(this.store) : this.store.commit.bind(this.store)
       write(() => {
