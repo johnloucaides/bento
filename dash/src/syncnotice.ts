@@ -10,8 +10,8 @@ export function syncNoticeText(n: SyncNotice): string {
   switch (n.code) {
     case 'too-large':
       return n.snapshot
-        ? t('This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.')
-        : t('That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.')
+        ? t('Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.')
+        : t('That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.')
     case 'room-full':
       return t('This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.')
     case 'storage-failed':
@@ -20,5 +20,11 @@ export function syncNoticeText(n: SyncNotice): string {
       return t('Too many changes at once — live sync is catching up.')
     case 'patch-refused':
       return t('That change was not made: a collaborator has just deleted the row or column.')
+    case 'still-arriving':
+      return t('This sheet is still arriving, so it can’t be deleted yet. Delete it once it is complete.')
+    case 'history-not-saved':
+      return t('This workbook’s edit history is too large to save with it. If you edit this file while it is not live, the others’ versions may replace those edits when it reconnects.')
+    case 'history-missing':
+      return t('This file was saved without its edit history, which was too large. Edits made in it while it was not live may be replaced by the others’ versions. Keep a copy of the file until you have checked them.')
   }
 }

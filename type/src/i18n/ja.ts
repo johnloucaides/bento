@@ -4,6 +4,11 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "この変更は大きすぎてライブ共有できません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同期サーバーはこの画像を受け取れません。大きすぎるか、空き容量がありません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "Too many changes at once — live sync is catching up.": "変更が多すぎます — ライブ同期が追いついています。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "この文書は開いたときに共有用の鍵を持っていなかったため、以前に渡したコピーはこの文書と合流できません。保存してから、全員に新しいコピーを送ってください。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "この文書を別のウィンドウでも開いている場合は、先にそのウィンドウを閉じてください。そちらで保存すると、この変更が元に戻ります。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "これは閲覧専用のコピーです。ライブセッションに追従するには、所有者が使っているサーバーを設定してください。",

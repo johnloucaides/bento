@@ -149,6 +149,11 @@ jobs:
         # read back. Metrics are the baseline for porting the slides
         # performance work.
         run: node scripts/test-dash-large-doc-browser.mjs
+      - name: A large sheet on its way says so
+        # 90,000 rows between two copies over the real relay: "Sending…", the
+        # question before the author's window closes, the line above the grid of
+        # whoever has a part, and that it goes when the rest has come.
+        run: node scripts/test-dash-arriving-browser.mjs
       - name: A sealed dash workbook writes no plaintext of itself
         # bento/connect §E on the shared sealed TEST document: recovery snapshots,
         # the version timeline, the preview, recovery read-back and drop-open

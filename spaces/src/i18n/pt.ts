@@ -18,6 +18,10 @@
 import type { Catalog } from '../i18n'
 
 export const pt: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Essa alteração é grande demais para compartilhar ao vivo. Ela está salva nesta cópia, mas os outros não a verão. As alterações seguintes continuam chegando a eles.",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "O servidor de sincronização não pode aceitar essa imagem: ela é grande demais ou não há mais espaço. Ela está salva nesta cópia, mas os outros não a verão. As alterações seguintes continuam chegando a eles.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Esta sessão ao vivo está cheia, então sua última alteração ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "A sessão ao vivo não conseguiu armazenar sua última alteração, então ela ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "Este documento não tinha chaves de compartilhamento quando foi aberto, então as cópias entregues antes não conseguem se encontrar com esta. Salve-o e depois envie a todos uma nova cópia.",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "Se este documento também estiver aberto em outra janela, feche essa janela primeiro. Salvar nela desfaria esta mudança.",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "Esta é uma cópia somente leitura. Para acompanhar a sessão ao vivo, escolha o servidor que o proprietário usa.",
@@ -547,11 +551,9 @@ export const pt: Catalog = {
   "Text": "Texto",
   "Text and background color": "Cor do texto e do plano de fundo",
   "Text formatting": "Formatação de texto",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "Essa alteração é grande demais para compartilhar ao vivo (máx. cerca de 1 MB). Ela fica salva na sua cópia, mas os colaboradores não a verão.",
   "That file could not be read": "Não foi possível ler esse arquivo",
   "That file could not be read as an image": "Não foi possível ler esse arquivo como imagem",
   "That file is not a bento/spaces document": "Esse arquivo não é um documento bento/spaces",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "Essa imagem é grande demais para compartilhar ao vivo (máx. cerca de 1 MB). Ela fica salva na sua cópia, mas os colaboradores não a verão.",
   "That is not a bento/spaces document": "Isso não é um documento bento/spaces",
   "That is {n} files — importing them all may take a moment. Continue?": "São {n} arquivos — importar todos pode levar um momento. Continuar?",
   "That needs to be an http or https address": "Precisa ser um endereço http ou https",
@@ -567,7 +569,6 @@ export const pt: Catalog = {
   "The document block is not valid JSON — {detail}.": "O bloco do documento não é JSON válido — {detail}.",
   "The document, the editor and the search are all in this one file. Opening it needs nothing else — no server, no account, no install.": "O documento, o editor e a pesquisa estão todos neste único arquivo. Abri-lo não exige mais nada — nem servidor, nem conta, nem instalação.",
   "The images in these notes come to {size} so far, and they all travel inside the file. Keep embedding them?": "As imagens destas notas já somam {size}, e todas viajam dentro do arquivo. Continuar incorporando-as?",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "A sessão ao vivo não conseguiu armazenar essa alteração. Ela fica salva na sua cópia, mas os colaboradores não a verão.",
   "The next save writes this space as plain, readable JSON — anybody who opens the file can read every page.": "O próximo salvamento grava este espaço como JSON simples e legível — qualquer pessoa que abrir o arquivo consegue ler todas as páginas.",
   "The page becomes a new file of its own: a whole space, with a new document id and none of this one’s sharing keys.": "A página vira um arquivo próprio: um espaço completo, com um novo id de documento e sem nenhuma das chaves de compartilhamento deste.",
   "The pages without the editing tools": "As páginas sem as ferramentas de edição",
@@ -598,7 +599,6 @@ export const pt: Catalog = {
   "This is a view-only copy — it follows the live session but can’t change this space.": "Esta é uma cópia somente para visualização — ela acompanha a sessão ao vivo, mas não pode alterar este espaço.",
   "This is not a bento/spaces document — {detail}.": "Isso não é um documento bento/spaces — {detail}.",
   "This list": "Esta lista",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "Esta sessão ao vivo ficou sem espaço. Sua alteração fica salva na sua cópia, mas os colaboradores não a verão.",
   "This page only": "Apenas esta página",
   "This space has no live session to follow": "Este espaço não tem sessão ao vivo para acompanhar",
   "This space has no pages.": "Este espaço não tem páginas.",

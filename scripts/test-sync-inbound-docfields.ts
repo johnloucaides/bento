@@ -144,12 +144,12 @@ for (const bad of [null, 5, { key: 5, mime: 'image/png' }, { key: 'k', mime: { t
   const s = new SyncSession(store);
   await settle(40);
   const tried: string[] = [];
-  // no relay here: each reference that is tried reports itself unavailable
-  (s as unknown as { notify: (c: string, k: string) => void }).notify = (_c, k) => { tried.push(k); };
+  // no relay here: each reference that is tried is noted as being fetched
+  (s as unknown as { fetching: unknown }).fetching = { has: () => false, add: (k: string) => tried.push(k), delete() {} };
   const set = (n: number, k: string, v: unknown) => ({ a: 'peer', s: n, l: 50 + n, op: 'set', k, v });
   s.applyRemote([set(1, 'blobs.a', bad), set(2, 'blobs.b', { key: 'kb', mime: 'image/png', size: 1 })] as never);
   await settle(20);
-  ok(tried.join() === 'b', `${JSON.stringify(bad)}: skipped, and the next one is tried (${tried.join() || 'none'})`);
+  ok(tried.join() === 'kb', `${JSON.stringify(bad)}: skipped, and the next one is tried (${tried.join() || 'none'})`);
   s.stop?.();
 }
 
@@ -335,16 +335,17 @@ H('a request is answered again after any change to the log, even one that leaves
   edit('1'); edit('2');
   ok(asked()?.length === 2, 'the first request is answered');
   again('no change');
-  // refusal then a new edit: the length is the same, the log is not
+  // a refused edit is replaced in the log, under its number
   const length = inner.log.length;
   s.refused('too-large', [inner.log[0]] as never);
+  ok(inner.log.length === length, 'a refusal leaves the log as long as it was');
   edit('3');
   const after = asked();
-  ok(inner.log.length === length && after?.some((o) => o.v === '3') === true, 'a refusal and a new edit (same length): answered at once, with the new edit');
+  ok(after?.some((o) => o.v === '3') === true && after.map((o) => o.s).sort().join() === '1,2,3', 'a refusal and a new edit: answered at once, with the new edit and no number missing');
   again('after the refusal and edit');
   // a refusal alone
-  s.refused('too-large', [inner.log[0]] as never);
-  ok(asked()?.length === length - 1, 'a refusal alone: answered at once');
+  s.refused('too-large', [inner.log.find((o) => o.v)] as never);
+  ok(asked()?.length === length + 1, 'a refusal alone: answered at once');
   again('after a refusal');
   edit('4');
   ok(asked()?.some((o) => o.v === '4') === true, 'a local edit: answered at once');

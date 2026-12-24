@@ -19,13 +19,14 @@ import type { SyncNotice } from './sync/session.ts'
 export function syncNoticeText(n: SyncNotice): string {
   switch (n.code) {
     case 'too-large':
-      return n.media
-        ? t('That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.')
-        : t('That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.')
+      return t('That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.')
+    case 'picture-too-large':
+    case 'picture-room-full':
+      return t('The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.')
     case 'room-full':
-      return t('This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.')
+      return t('This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.')
     case 'storage-failed':
-      return t('The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.')
+      return t('The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.')
     case 'rate-limited':
       return t('Too many changes at once — live sync is catching up.')
   }

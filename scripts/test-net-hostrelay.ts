@@ -39,8 +39,6 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const KSRC = process.env.BENTO_KERNEL_SRC || join(root, 'kernel/src')
-// dash keeps its own transport, which calls netWebSocket directly (another copy may stand in)
-const DASH_ONLINE = process.env.BENTO_DASH_ONLINE || join(root, 'dash/src/sync/online.ts')
 let checks = 0, failures = 0
 const ok = (c: boolean, m: string) => { checks++; if (!c) failures++; console.log(`  ${c ? 'ok  ' : 'FAIL'}  ${m}`) }
 
@@ -224,7 +222,7 @@ function walk(dir: string, out: string[] = []): string[] {
 const files: Array<[string, string]> = [
   ...walk(KSRC).map((p) => [`kernel/src/${relative(KSRC, p)}`, p] as [string, string]),
   ...['slides/src', 'spaces/src', 'dash/src', 'type/src', 'home/web/src'].flatMap((d) => walk(join(root, d)).map((p) => [relative(root, p), p] as [string, string])),
-].map(([rel, p]) => [rel, rel === 'dash/src/sync/online.ts' ? DASH_ONLINE : p] as [string, string])
+]
 // any `relay:` key, whatever its value (`{ relay: !0 }` asks too), outside comments
 const ASKS = /\brelay\s*:/g
 const asks: Record<string, number> = {}
@@ -247,16 +245,9 @@ ok(sorted(asks) === sorted(want), `[policy] relay: true appears in exactly sync/
   const u = strip(readFileSync(join(KSRC, 'update.ts'), 'utf8'))
   ok(!/RELAY|relay\s*:/.test(u), '[policy] update.ts never asks for the exception (update checks stay sandboxed)')
 }
-{
-  // dash's transport: its socket must stay refused in a --live frame, so it must not ask
-  const d = strip(readFileSync(DASH_ONLINE, 'utf8'))
-  const calls = [...d.matchAll(/netWebSocket\(([^\n]*)\)\n/g)].map((m) => m[1])
-  ok(calls.length === 1 && !/,\s*\{/.test(calls[0]),
-    `[policy] dash's transport calls netWebSocket(url) alone, so its socket stays refused in a --live frame (${calls.join(' | ')})`)
-}
 // Slides opts in, once, at boot (its tryJoin then joins only when a host declared
 // a relay: scripts/test-slides-host-relay.mjs). spaces and type follow in their
-// own PRs; dash stays out (above). A new caller must be added here on purpose.
+// own PRs; dash stays out: its socket is the kernel's, and refused in a --live frame. A new caller must be added here on purpose.
 ok(JSON.stringify(joins.sort()) === JSON.stringify(['slides/src/main.ts']), `[policy] only slides/src/main.ts calls allowHostRelay() (${joins.join(', ') || 'none'})`)
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

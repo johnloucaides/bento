@@ -48,7 +48,7 @@ import { installTopbar, shutMenus } from './topbar.ts'
 import { ICONS as SHARED } from './icons.ts'
 import { ridBase, ridBlockFor, docForExport } from './model.ts'
 import { setRidBlock } from './rowcol.ts'
-import { importXlsx, installNames, exportXlsx, xlsxFileName } from './xlsx.ts'
+import { importXlsx, importPatches, exportXlsx, xlsxFileName } from './xlsx.ts'
 import { runPivot, mountPivot, defaultPivot, newPivotSheet, isPivotSheet, readPivotSpec, type PivotSheet, type PivotSpec } from './pivot.ts'
 import { buildPivotFields } from './pivotfields.ts'
 import { buildSheetPreview } from './preview.ts'
@@ -481,6 +481,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     `<button class="dx-btn dx-bridge" data-cmd="bridge" hidden style="flex:0 0 auto;margin-inline-start:8px"></button>` +
     `</div>` +
     `<div class="dx-findings" hidden></div>` +
+    `<div class="dx-arriving" role="note" hidden></div>` +
     `<div class="dx-body"><div class="dx-grid"></div>` +
     `<div class="dx-dash" hidden></div>` +
     // THE PIVOT SHEET, drawn where the grid was. A pivot is a sheet with a tab,
@@ -1712,15 +1713,40 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   saving.stamp = (d) => sync.stampInto(d)
   setRidBlock(ridBase(ridBlockFor(sync.actor)))
   ;(window as unknown as Record<string, unknown>).__sync = sync
-  sync.onNotice((n) => toast(syncNoticeText(n)))
 
-  // The relay refused something for its size, or it was never sent (online.ts).
-  // Said once: a big workbook would meet it again on every reconnect.
-  let toldTooLarge = false
+  // A sheet that is still arriving looks like a whole one, and every total over it is
+  // wrong. Said on every sheet, because a dashboard or a pivot may be made from it.
+  const arrivingEl = app.querySelector<HTMLElement>('.dx-arriving')!
+  const showArriving = () => {
+    const lines = store.doc.sheets.flatMap((s) => {
+      const n = sync.state.missing(s.id), big = sync.state.tooLarge(s.id), out: string[] = []
+      const vars = { sheet: s.name, n: n.toLocaleString() }, no = { ...vars, n: big.toLocaleString() }
+      if (n) out.push(s.kind === 'canvas'
+        ? t('“{sheet}” is not complete here yet. Cells still to come: {n}. They arrive while whoever added them has this workbook open.', vars)
+        : t('“{sheet}” is not complete here yet. Rows still to come: {n}. They arrive while whoever added them has this workbook open.', vars))
+      if (big) out.push(s.kind === 'canvas'
+        ? t('“{sheet}” is not complete here. Cells too large to send live: {n}. Ask whoever added them for a new copy.', no)
+        : t('“{sheet}” is not complete here. Rows too large to send live: {n}. Ask whoever added them for a new copy.', no))
+      return out
+    })
+    const text = lines.join('\n')
+    if (arrivingEl.textContent === text) return
+    arrivingEl.textContent = text
+    arrivingEl.hidden = !text
+  }
+  store.on('doc', showArriving)
+  sync.onArriving = showArriving
+  showArriving()
+
+  // The relay refused something, or it was too large to send.
+  // these stay: a toast is gone when the next one comes
+  const note = (text: string) => {
+    const was = [...findingsEl.querySelectorAll('.dx-f > span:last-child')].map((e) => ({ message: e.textContent ?? '' }))
+    showFindings(findingsEl, [...(findingsEl.hidden ? [] : was), { message: text }])
+  }
   sync.onNotice((n) => {
-    if (n.code !== 'too-large' || toldTooLarge) return
-    toldTooLarge = true
-    toast(t('Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.'))
+    if (n.code === 'history-not-saved' || n.code === 'history-missing') { note(syncNoticeText(n)); return }
+    toast(syncNoticeText(n), 12_000) // sentences to read
   })
 
   store.on('doc', markDirty)
@@ -2631,9 +2657,7 @@ async function pickCsv(store: Store, host: HTMLElement, grid: Grid): Promise<voi
  * `store.commit` already no-ops when `readOnly` is set, which is enough to keep
  * the document intact but not enough to be honest: a file picker that opens, a
  * file that reads, and then nothing at all on screen reads as a bug in the
- * import, and the next thing the user does is try a different file. Worse, the
- * xlsx path never went through `commit` — it pushed onto `store.doc.sheets` and
- * called `replaceDoc`, which walks straight past the lock.
+ * import, and the next thing the user does is try a different file.
  */
 function refuseWrite(host: HTMLElement, store: Store): boolean {
   if (!store.readOnly) return false
@@ -2650,9 +2674,7 @@ function applyImport(store: Store, host: HTMLElement, grid: Grid, text: string, 
     source,
     at: new Date().toISOString(),
   })
-  store.commit({ op: 'setTitle', title: store.doc.title })  // one checkpoint boundary
-  store.doc.sheets.push(r.sheet)
-  store.replaceDoc(store.doc)
+  store.commit(importPatches(store.doc, [r.sheet]))
   grid.setSheet(sheetId)
   showFindings(host, r.findings)
 }
@@ -3105,16 +3127,14 @@ async function pickXlsx(store: Store, host: HTMLElement, grid: Grid): Promise<vo
     if (refuseWrite(host, store)) return
     void f.arrayBuffer().then(async (buf) => {
       try {
-        // See dropopen.ts for why `names` and `installNames` are one change:
+        // See dropopen.ts for why `names` and `importPatches` are one change:
         // the live-formula gate trusts that a name it was told about exists.
         const r = await importXlsx(new Uint8Array(buf), {
           source: f.name, at: new Date().toISOString(),
           idPrefix: `xl-${Math.floor(Date.now() % 1e8).toString(36)}`,
           names: true,
         })
-        store.doc.sheets.push(...r.sheets)
-        installNames(store.doc, r.names)
-        store.replaceDoc(store.doc)
+        store.commit(importPatches(store.doc, r.sheets, r.names))
         if (r.sheets.length) grid.setSheet(r.sheets[0].id)
         showFindings(host, r.findings as never)
       } catch (e) {

@@ -233,12 +233,15 @@ this relay rather than start beside it.
 - **Silent drops become a retry loop.** The peer's version vector stays behind,
   the `need`/`vv` catch-up asks for the missing op, the sender re-sends the
   same oversized frame from its log, and the relay drops it again — forever.
-  Bandwidth burned on an op that can never land.
+  Bandwidth burned on an op that can never land. FIXED in the clients: a `nop`
+  takes the op's place under its number.
 - **Snapshots die the same way, and take pruning with them.** A snapshot
   carries the whole document, so a deck over ~750 KB exceeds the cap. Since the
   relay only prunes covered ops when a snapshot lands, **the op log then grows
   unbounded for the room's 30-day life** — the decks that cost the most storage
-  are exactly the ones where pruning has silently stopped.
+  are exactly the ones where pruning has silently stopped. FIXED in the clients
+  (`kernel/src/sync/parts.ts`): such a snapshot goes out in pieces, stored like
+  edits, and an empty one that covers what came before them prunes the room.
 - **Raising `MAX_FRAME` alone would be a mistake**: it multiplies the
   worst-case abuse write by 32×. It must land together with a per-room storage
   cap and byte-based rate limiting.

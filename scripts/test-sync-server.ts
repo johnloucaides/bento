@@ -6,7 +6,7 @@
 //   node scripts/test-sync-server.ts
 //
 // The real store, session and online transport of bento/slides (the kernel's)
-// and of bento/dash (its own port), against the real relay Room from
+// and of bento/dash, against the real relay Room from
 // server/sync-worker in the fake Durable Object world of lib/relay-harness.ts.
 // Only the network between them is made up: a WebSocket and a fetch that find a
 // relay by address, refuse an address with none, and count every attempt.
@@ -201,7 +201,7 @@ const { Store: DashStore } = await import('../dash/src/store.ts')
 const { SyncSession: DashSession } = await import('../dash/src/sync/session.ts')
 const { starterDoc } = await import('../dash/src/starter.ts')
 const dash: App = {
-  name: 'dash (its own port)',
+  name: 'dash',
   online: await import('../dash/src/sync/online.ts') as never,
   open(doc = starterDoc() as never) {
     const store = new DashStore(doc as never)
@@ -218,10 +218,7 @@ function peer(app: App, doc: AnyDoc) {
   const p = app.open(doc)
   const c = p.store.doc.collab!
   let tr!: InstanceType<typeof app.online.OnlineTransport>
-  p.session.addTransport((docId, onFrame) => (tr = new app.online.OnlineTransport(c.room, c.key, docId, onFrame, {
-    onSnap: (d, s) => p.session.applySnapshot(d, s), getSnapshot: () => p.session.snapshot(), onOpen: () => p.session.hello(),
-    onReady: (seen) => p.session.onRelayReady(seen), onRefused: (code, ops) => p.session.refused(code as never, ops),
-  }, { kind: 'direct', pub: c.owner!, priv: c.ownerPriv! })) as never)
+  p.session.addTransport((docId, onFrame) => (tr = new app.online.OnlineTransport(c.room, c.key, docId, onFrame, app.online.sessionHooks(p.session), { kind: 'direct', pub: c.owner!, priv: c.ownerPriv! })) as never)
   return { ...p, tr: () => tr, close: () => { p.session.stop?.(); tr.close() } }
 }
 
@@ -347,6 +344,7 @@ async function savedThenMet() {
   {
     relay('192.168.1.61:8787')
     const x = await born()
+    const sent = await save(x)
     for (const n of [1, 2]) commit(x, { op: 'setSheet', id: `big${n}`, sheet: { id: `big${n}`, name: 'big', kind: 'canvas', cells: { A1: { v: 'y'.repeat(1_000_000) } } } })
     const file = await save(x); close(x)
     const again = dash.open(file)
@@ -354,9 +352,12 @@ async function savedThenMet() {
     again.session.onNotice((n) => told.push(n.code))
     longest = 0
     await online.setServer(again.session, again.store as never, 'ws://192.168.1.61:8787')
-    await wait(300)
-    ok(told.includes('too-large'), 'the person is told')
+    sent.collab!.room = again.store.doc.collab!.room; sent.collab!.on = true
+    const b = peer(dash, sent)
+    const has = (id: string) => JSON.stringify((b.store.doc as never as { sheets: Array<{ id: string }> }).sheets.find((s) => s.id === id) ?? '').length > 1_000_000
+    ok(await until(() => has('big1') && has('big2'), 5000) && !told.length, `it reaches an older copy in pieces (told ${told})`)
     ok(longest < 1_900_000 && online.onlineTransport()?.status === 'open', `and no frame the relay would refuse is sent (longest ${longest})`)
+    b.close()
     online.dropServer(again.session, again.store as never); close(again)
   }
 }

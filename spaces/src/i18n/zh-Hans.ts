@@ -11,6 +11,10 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hans: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此更改太大，无法实时共享。它已保存在此副本中，但其他人看不到。之后的更改仍会送达他们。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同步服务器无法接收这张图片：图片太大，或空间已用完。它已保存在此副本中，但其他人看不到。之后的更改仍会送达他们。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此实时会话空间已满，你的最新更改尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "实时会话无法保存你的最新更改，因此尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文档打开时没有共享密钥，因此之前分发的副本无法与它会合。请先保存，再给每个人发送一份新副本。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文档还在另一个窗口中打开，请先关闭那个窗口。在那里保存会撤销这次更改。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "这是仅供查看的副本。要跟随实时会话，请设置其所有者使用的服务器。",
@@ -540,11 +544,9 @@ export const zh_Hans: Catalog = {
   "Text": "文本",
   "Text and background color": "文字与背景颜色",
   "Text formatting": "文字格式",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "该更改过大，无法实时共享（上限约 1 MB）。它已保存在你的副本中，但协作者不会看到。",
   "That file could not be read": "无法读取该文件",
   "That file could not be read as an image": "无法将该文件作为图片读取",
   "That file is not a bento/spaces document": "该文件不是 bento/spaces 文档",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "该图片过大，无法实时共享（上限约 1 MB）。它已保存在你的副本中，但协作者不会看到。",
   "That is not a bento/spaces document": "这不是 bento/spaces 文档",
   "That is {n} files — importing them all may take a moment. Continue?": "一共 {n} 个文件，全部导入需要一点时间。继续吗？",
   "That needs to be an http or https address": "这里需要填写 http 或 https 地址",
@@ -560,7 +562,6 @@ export const zh_Hans: Catalog = {
   "The document block is not valid JSON — {detail}.": "文档数据块不是有效的 JSON — {detail}。",
   "The document, the editor and the search are all in this one file. Opening it needs nothing else — no server, no account, no install.": "文档、编辑器和搜索都在这一个文件里。打开它不需要别的东西——不需要服务器、账号或安装。",
   "The images in these notes come to {size} so far, and they all travel inside the file. Keep embedding them?": "这些笔记里的图片已经有 {size}，而且都会随文件一起走。继续嵌入吗？",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "实时会话无法保存该更改。它已保存在你的副本中，但协作者不会看到。",
   "The next save writes this space as plain, readable JSON — anybody who opens the file can read every page.": "下一次保存会把这个空间写成可直接阅读的 JSON——任何打开这个文件的人都能读到每一页。",
   "The page becomes a new file of its own: a whole space, with a new document id and none of this one’s sharing keys.": "该页面会成为一个独立的新文件：一个完整的空间，拥有新的文档 ID，且不带本空间的任何共享密钥。",
   "The pages without the editing tools": "不带编辑工具的页面",
@@ -591,7 +592,6 @@ export const zh_Hans: Catalog = {
   "This is a view-only copy — it follows the live session but can’t change this space.": "这是只读副本 — 会跟随实时会话，但无法修改此 Space。",
   "This is not a bento/spaces document — {detail}.": "这不是 bento/spaces 文档 — {detail}。",
   "This list": "本列表",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "此实时会话空间已满。你的更改已保存在你的副本中，但协作者不会看到。",
   "This page only": "仅此页面",
   "This space has no live session to follow": "此 Space 没有可跟随的实时会话",
   "This space has no pages.": "此空间没有页面。",

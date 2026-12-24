@@ -26,6 +26,9 @@ import {
   isOp,
   BLOB_INLINE_MAX,
   DOC_NODE,
+  goesAsBlob,
+  keyEl,
+  keySlide,
   type BlobRef,
   type CollabCreds,
   type Op,
@@ -36,6 +39,8 @@ import {
 // Re-exported: these are DOCUMENT-FORMAT types and live with the engine, but
 // every consumer meets them through the session.
 export type { BlobRef, CollabCreds, SyncDoc }
+import { RoomView, splitSnapshot } from './parts.ts'
+import { OP_BYTES, utf8 } from './size.ts'
 import { putBlob, getBlob, hasBlob, blobKey, dataUriToBytes, bytesToDataUri, encodedSize, MAX_BLOB, type PutResult } from './blobs.ts'
 import { mintCollab, cachedMemberPub, cachedMemberIdentity, importSignKey } from './online.ts'
 import { KeyProofs, signProof, roomIdOf, type KeyProof } from './keyproof.ts'
@@ -212,17 +217,34 @@ interface SnapFrame {
   doc: SyncDoc
   state: SyncStateJSON
 }
+/** Pictures too large for an op, between the windows of one browser. The relay's
+ *  blob store carries them to everyone else, and without a relay these windows had
+ *  only the reference. `have`: these are here. `want`: send me these. `put`: the
+ *  bytes. Never sent to a relay; older windows ignore it. */
+interface MediaFrame {
+  t: 'media'
+  a: string
+  to?: string
+  have?: string[]
+  want?: string[]
+  put?: Record<string, string>
+}
 /** every frame is stamped with the sync protocol version (`pv: SYNC_V`) by
  * send(); frames without the current pv (old builds, stale relay logs from
  * the bare-id era) are dropped in onFrame — their keys don't interoperate */
-export type Frame = (HelloFrame | OpsFrame | NeedFrame | PresFrame | ByeFrame | SnapFrame | IdqFrame) & {
+export type Frame = (HelloFrame | OpsFrame | NeedFrame | PresFrame | ByeFrame | SnapFrame | IdqFrame | MediaFrame) & {
   pv?: number
 }
 
 export interface Transport {
   readonly kind: string
-  send(frame: Frame): void
+  /** `to`: who asked, when this answers a request (see OnlineTransport.send) */
+  send(frame: Frame, to?: 'join' | 'need'): void
   close(): void
+  /** the room has not got all of this copy's snapshot yet */
+  readonly owes?: boolean
+  /** and is sending it: closing now leaves the others with a part */
+  readonly sending?: boolean
   // ——— broadcast (the online transport only; BroadcastChannel has no show) ———
   /** resolves once the socket may write (proven, or an older/relay reader) */
   writeReady?(): Promise<void>
@@ -283,7 +305,8 @@ export type RefusalCode = 'too-large' | 'storage-failed' | 'room-full' | 'rate-l
  * sentence (t() must run at display time, so no text crosses this boundary).
  */
 export interface SyncNotice {
-  code: RefusalCode
+  /** 'picture-…': a picture that the relay will not store. It is only in this copy. */
+  code: RefusalCode | 'picture-too-large' | 'picture-room-full'
   /** true = the change will never reach collaborators (too large); false = kept, and sent again */
   permanent: boolean
   /** how many ops were abandoned (0 when the refused frame wasn't ours to name) */
@@ -338,6 +361,8 @@ const NEED_REPEAT_MS = 30_000
 const KEPT_NOTICE_MS = 60_000
 const DIFF_DEBOUNCE_MS = 90
 const HEARTBEAT_MS = 5000
+/** JSON bytes in one piece of a snapshot: with encryption, one ordinary edit frame. */
+const PIECE_BYTES = 350_000
 // The TTL must clear the worst LEGITIMATE beat interval, not a multiple of the
 // ideal one. A browser throttles a backgrounded tab's timers hard — Chrome to
 // about once a MINUTE after a few minutes hidden, Safari sooner — so a
@@ -452,7 +477,10 @@ export class SyncSession {
     this.attach()
     store.on('doc', () => this.onLocalChange())
     for (const ev of host.presenceEvents) store.on(ev, () => this.pushPresence())
-    window.addEventListener('beforeunload', () => this.broadcast({ t: 'bye', a: this.actor }))
+    window.addEventListener('beforeunload', (e) => {
+      if (this.transports.some((tr) => tr.sending)) { e.preventDefault(); e.returnValue = '' }
+      this.broadcast({ t: 'bye', a: this.actor })
+    })
     // A backgrounded tab's heartbeat is throttled to ~once a minute, so beat the
     // instant it changes visibility: on return the peer refreshes before the TTL
     // could sweep it, and on leaving it carries `away` so peers dim promptly.
@@ -580,6 +608,10 @@ export class SyncSession {
     this.log = []
     this.unstored.clear()
     this.logChanges++
+    this.room = new RoomView()
+    this.unsent.clear()
+    this.toldPictures = new Map(Object.entries(doc.assets ?? {}))
+    this.media = new Map(this.bigAssets())
     this.peersMap.clear()
     this.proofs.reset()
     this.proofGen++
@@ -620,6 +652,7 @@ export class SyncSession {
   }
 
   removeTransport(tr: Transport) {
+    if (tr.owes) { this.forkPending = true; this.forkOwed = ++this.forkCount } // the next connection sends the rest
     tr.close()
     this.transports = this.transports.filter((x) => x !== tr)
     this.makeExtraTransports = []
@@ -736,11 +769,11 @@ export class SyncSession {
     for (const k of picks) {
       const info = this.assetInfo.get(k)
       if (!info || info.value !== assets[k] || info.size === null) continue
+      if (!creds) continue // no relay yet; retry on the next edit
       if (encodedSize(info.size) > MAX_BLOB) {
-        this.notify('blob-too-large', k)
+        this.tellPicture('picture-too-large', k)
         continue
       }
-      if (!creds) continue // no relay yet; retry on the next edit
       const hold = this.offloadHold.get(k)
       if (hold && Date.now() < hold.at) continue
       const parsed = dataUriToBytes(info.value)
@@ -750,7 +783,7 @@ export class SyncSession {
       if (!res.ok) {
         // 'unsupported' = relay has no blob storage. Not an error: small assets
         // still inline, and same-origin tabs resolve from the local cache.
-        if (res.reason !== 'unsupported') this.notify(`blob-${res.reason}`, k)
+        if (res.reason === 'too-large' || res.reason === 'room-full') this.tellPicture(`picture-${res.reason}`, k)
         // Back off this asset: doubling from 5 s to 5 min. 'room-full' and
         // 'too-large' are permanent for the room, so they wait the longest.
         const n = (hold?.n ?? 0) + 1
@@ -947,7 +980,7 @@ export class SyncSession {
         const bytes = creds
           ? await this.bounded((signal) => getBlob({ base: creds.base, room: creds.room, tok: creds.tok }, creds.rawKey, ref.key, signal))
           : null
-        if (!bytes) { this.notify('blob-unavailable', k); continue }
+        if (!bytes) continue // the element stays visibly empty; retryMissing asks again
         // Land the materialised asset the way a REMOTE OP does — mutate the doc
         // and emit the store's change events, NOT store.commit. A read-only
         // live-viewer copy no-ops commit (store.readOnly), so going through it
@@ -989,9 +1022,62 @@ export class SyncSession {
     }
     return null
   }
-  private notify(code: string, detail?: string) {
-    // routed through the existing notice channel so the editor can toast it
-    try { (this as unknown as { noticeFn?: (c: string, d?: string) => void }).noticeFn?.(code, detail) } catch { /* none */ }
+  /** pictures there is nothing to say about: told already, or not put in here */
+  private toldPictures = new Map<string, string>()
+  /** The relay will not store this picture. Said once, to whoever put it in: the
+   *  others may well have one that was in the file when it was opened. */
+  private tellPicture(code: 'picture-too-large' | 'picture-room-full', key: string) {
+    const value = this.store.doc.assets?.[key]
+    if (value === undefined || this.toldPictures.get(key) === value) return
+    this.toldPictures.set(key, value)
+    this.emitNotice({ code, permanent: true, ops: 0, media: true })
+  }
+
+  // --- pictures between the windows of one browser ----------------------------
+
+  private bigAssets(): Array<[string, string]> {
+    return Object.entries(this.store.doc.assets ?? {}).filter(([, v]) => goesAsBlob(v))
+  }
+  /** the large pictures as the other windows have been told of them */
+  private media = new Map<string, string>()
+
+  private sendMedia(f: Omit<MediaFrame, 't' | 'a'>) {
+    for (const tr of this.transports) if (tr.kind === 'local') tr.send({ t: 'media', a: this.actor, pv: SYNC_V, ...f })
+  }
+
+  /** Pictures added or replaced here since the last flush. */
+  private pushMedia() {
+    const now = this.bigAssets()
+    const put = Object.fromEntries(now.filter(([k, v]) => this.media.get(k) !== v))
+    this.media = new Map(now)
+    if (Object.keys(put).length) this.sendMedia({ put })
+  }
+
+  private onMedia(f: MediaFrame) {
+    if (f.to && f.to !== this.actor) return
+    const doc = this.store.doc, has = (k: string) => Object.hasOwn(doc.assets ?? {}, k)
+    if (Array.isArray(f.have)) {
+      // one this copy removed stays removed: its register is still here
+      const want = f.have.filter((k) => typeof k === 'string' && !has(k) && !this.state.regs[`${DOC_NODE} assets.${k}`])
+      if (want.length) this.sendMedia({ to: f.a, want })
+    }
+    if (Array.isArray(f.want)) {
+      const put = Object.fromEntries(this.bigAssets().filter(([k]) => f.want!.includes(k)))
+      if (Object.keys(put).length) this.sendMedia({ to: f.a, put })
+    }
+    if (!f.put || typeof f.put !== 'object') return
+    let changed = false
+    for (const [k, v] of Object.entries(f.put)) {
+      if (k === '__proto__' || !goesAsBlob(v) || (f.to && has(k)) || doc.assets?.[k] === v) continue
+      ;(doc.assets ??= {})[k] = v
+      ;(this.shadow.assets ??= {})[k] = v
+      this.media.set(k, v)
+      this.toldPictures.set(k, v)
+      changed = true
+    }
+    if (!changed) return
+    this.store.setDirty(true)
+    for (const ev of this.host.changeEvents) this.quietly(() => this.store.emit(ev))
   }
 
   /** The differ needs detached containers, not a second serialized deck.
@@ -1004,6 +1090,7 @@ export class SyncSession {
 
   flush() {
     if (this.applying) return
+    this.retryUnsent()
     const before = this.shadow
     let ops: Op[]
     try {
@@ -1022,9 +1109,9 @@ export class SyncSession {
     // Any large asset the differ just skipped needs its bytes offloaded; the
     // resulting reference syncs on the next flush like an ordinary change.
     void this.offloadAssets()
+    this.pushMedia()
     if (!ops.length) return
-    this.log.push(...ops)
-    for (const o of ops) this.unstored.add(`${o.a}:${o.s}`)
+    for (const o of ops) { this.log.push(o); this.unstored.add(`${o.a}:${o.s}`) }
     this.logChanges++
     this.broadcast({ t: 'ops', a: this.actor, ops })
     if (this.showCfg) this.projectToAudience(ops)
@@ -1095,7 +1182,9 @@ export class SyncSession {
         this.send({ t: 'need', a: this.actor, vv: this.state.vv })
         // answered like a `need`: the same request is not answered again soon
         const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing })
+        if (missing.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing }, 'join')
+        const have = this.bigAssets().map(([k]) => k)
+        if (have.length) this.sendMedia({ to: f.a, have })
         // A fork's offline contributions aren't in the log — the log catch-up
         // above can't convey them. We snapshot them ONCE at our own hello, which
         // a peer that joins LATER misses; re-send to each genuinely new peer so
@@ -1113,7 +1202,7 @@ export class SyncSession {
         break
       case 'need': {
         const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing })
+        if (missing.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing }, 'need')
         break
       }
       case 'p':
@@ -1124,6 +1213,9 @@ export class SyncSession {
         break
       case 'snap':
         this.applySnapshot(f.doc, f.state)
+        break
+      case 'media':
+        this.onMedia(f)
         break
       case 'bye': {
         // behind any beat from this actor still being judged, or it would return
@@ -1155,7 +1247,13 @@ export class SyncSession {
     // make sure our own pending edits are diffed first (they pre-date the
     // remote batch locally; LWW settles the rest)
     this.flush()
-    for (const op of ops) if (!this.log.some((o) => o.a === op.a && o.s === op.s)) this.logChanges += this.log.push(op)
+    // one look at the whole log for each op took minutes for a long catch-up
+    const logged = ops.length > 8 ? new Set(this.log.map((o) => `${o.a}:${o.s}`)) : null
+    for (const op of ops) {
+      if (logged ? logged.has(`${op.a}:${op.s}`) : this.log.some((o) => o.a === op.a && o.s === op.s)) continue
+      this.logChanges += this.log.push(op)
+      logged?.add(`${op.a}:${op.s}`)
+    }
     this.applying = true
     // Before the document moves, not after: see captureView on the host shape.
     const view = this.host.captureView?.()
@@ -1651,29 +1749,32 @@ export class SyncSession {
   private lastKeptNotice = new Map<RefusalCode, number>()
 
   /**
-   * A transport reports that the relay refused a frame. Only 'too-large' is
-   * permanent: the named ops can never be delivered, so they leave the resend
-   * log. 'room-full' and 'storage-failed' are not the edit's fault: those ops
-   * stay in the log, and the next reconnect sends them again.
+   * A transport reports that the relay refused a frame. 'room-full' and
+   * 'storage-failed' are not the edit's fault: those ops stay in the log, and the
+   * next reconnect sends them again.
    *
-   * Why dropping a too-large edit is the right call, and why it is narrow: `missingFor` answers
-   * every peer `need` (and `onRelayReady`) out of `log`, so an op the relay
-   * will always refuse would be re-offered, re-sent, re-refused — forever.
-   * That loop is the bug this exists to break. The price is real and cannot be
-   * undone: the local document KEEPS the change, remote replicas never see it,
-   * and nothing reconciles it later (short of the file being re-opened, which
-   * re-adopts the doc wholesale). Because it is a permanent divergence we drop
-   * ONLY the exact ops the refused frame carried — never a range, never the
-   * rest of the log, and never anything when the frame couldn't be identified.
+   * 'too-large' is permanent: the relay will never take that op. It can neither stay
+   * in the log (every catch-up would send it again) nor just leave it: the others
+   * apply one person's ops in order, so everything this person did afterwards would
+   * wait for it, for ever. A `nop` takes its place, under its number. The change
+   * itself stays here, and goes out whole with the next one that makes it fit.
    */
   refused(code: RefusalCode, ops: Op[] | null, opts?: { snapshot?: boolean }) {
-    const doomed = ops ?? []
+    const doomed = (ops ?? []).filter((o) => o.op !== 'nop')
+    if (ops?.length && !doomed.length) return // it would refuse anything
     // Only size is the edit's own fault. A full room or failed storage is not: the
     // edits stay in the log, and the next reconnect sends them.
     if (doomed.length && code === 'too-large') {
       const keys = new Set(doomed.map((o) => `${o.a}:${o.s}`))
+      const nops: Op[] = doomed.map(({ a, s, l }) => ({ a, s, l, op: 'nop' }))
       this.log = this.log.filter((o) => !keys.has(`${o.a}:${o.s}`))
+      this.log.push(...nops)
       this.logChanges++
+      this.carriesForkState = true // a window opened later gets the change from the snapshot
+      this.send({ t: 'ops', a: this.actor, ops: nops })
+      const mine = doomed.filter((o) => o.a === this.actor)
+      for (const o of mine) if (o.op === 'ins') this.unsent.add(o.id)
+      if (!mine.length) return // another window's edit: that window says so
     }
     // A kept edit is sent again at the next reconnect, and every refusal of it
     // would say the same thing again: one notice a minute for each code.
@@ -1690,6 +1791,26 @@ export class SyncSession {
       ...(this.host.carriesMedia(doomed) ? { media: true } : {}),
       ...(opts?.snapshot ? { snapshot: true } : {}),
     })
+  }
+
+  /** nodes whose insertion no relay takes, so the others do not have them */
+  private unsent = new Set<string>()
+  /** Those that have become small enough are new to the next diff. */
+  private retryUnsent() {
+    for (const id of this.unsent) {
+      const S = this.state.S, el = keyEl(id) === id ? null : keyEl(id), pid = el === null ? id : keySlide(id), list = (d: SyncDoc) => (d as unknown as Record<string, Array<Record<string, unknown>>>)[S.parents]
+      const kids = (p?: Record<string, unknown>) => (S.children && p?.[S.children] as Array<Record<string, unknown>> | undefined) || []
+      const of = (d: SyncDoc) => { const p = list(d).find((x) => x.id === pid); return el === null ? p : kids(p).find((x) => x.id === el) }
+      const node = of(this.store.doc)
+      // a parent's children go in ops of their own if they have to
+      if (node && utf8(JSON.stringify(el === null && S.children ? { ...node, [S.children]: 0 } : node)) > OP_BYTES) continue
+      this.unsent.delete(id)
+      const was = node && of(this.shadow)
+      if (!was) continue
+      this.state.forgetNode(id)
+      const from = el === null ? list(this.shadow) : kids(list(this.shadow).find((x) => x.id === pid))
+      from.splice(from.indexOf(was), 1)
+    }
   }
 
   // --- snapshots (online catch-up + file-fork merge) ------------------------
@@ -1719,7 +1840,7 @@ export class SyncSession {
     const assets = doc.assets
     if (assets)
       for (const [k, v] of Object.entries(assets))
-        if (typeof v === 'string' && v.length > BLOB_INLINE_MAX) delete assets[k]
+        if (goesAsBlob(v)) delete assets[k]
     return doc
   }
 
@@ -1758,6 +1879,57 @@ export class SyncSession {
     return this.snapshotPair()
   }
 
+  /** what the relay's room holds, from what it stored and replayed */
+  private room = new RoomView()
+
+  /** The relay stored this, or replayed it. */
+  held(f: Frame | { t: 'state'; doc?: SyncDoc; state: SyncStateJSON } | null) {
+    if (!f) { this.room = new RoomView(); return }
+    if (f.t === 'ops') this.room.ops(this.state.S, f.ops.filter(isOp))
+    else if ((f.t === 'state' || f.t === 'snap') && f.state?.v === SYNC_V) this.room.state(f.state)
+  }
+
+  roomLacks(): boolean {
+    const { doc, state } = this.snapshot()
+    const got = splitSnapshot(this.state.S, doc, state, this.room, PIECE_BYTES, OP_BYTES)
+    return got.pieces.length > 0 || got.left.length > 0 || !!state.wait?.some((o) => !this.room.has(o))
+  }
+
+  /**
+   * The snapshot of a document too large for one frame, as frames that fit (see
+   * parts.ts). `whole` with everything ever edited, and `mark`, which then covers
+   * every edit before them; otherwise only what the room lacks.
+   */
+  pieces(whole: boolean): { frames: Frame[]; mark?: { doc: SyncDoc; state: SyncStateJSON }; left: number } | null {
+    const { doc, state } = this.snapshot()
+    const S = this.state.S
+    const cut = (room: RoomView | null) => splitSnapshot(S, doc, state, room, PIECE_BYTES, OP_BYTES)
+    whole &&= this.state.complete
+    let got = cut(whole ? null : this.room)
+    if (whole && got.left.length) { whole = false; got = cut(this.room) } // the room is the only one to have it
+    // Added while an earlier window was open, and never sent: see retryUnsent.
+    for (const id of got.left) {
+      const born = state.births[id]
+      if (born?.[0] > 0 && this.room.lacks(`b ${id}`, born)) this.unsent.add(id)
+    }
+    const ops = got.reseed.map((id) => this.state.reseed(id)).filter((o) => o !== null)
+    if (ops.length) {
+      for (const o of ops) { this.log.push(o); this.unstored.add(`${o.a}:${o.s}`) }
+      this.logChanges++
+      this.send({ t: 'ops', a: this.actor, ops })
+    }
+    // Edits that wait here for another one are in no node, so no piece has them.
+    const wait = state.wait?.filter((o) => !this.room.has(o)) ?? []
+    if (wait.length) got.pieces.push({ doc: { docId: doc.docId, [S.parents]: [] } as unknown as SyncDoc,
+      state: { v: state.v, lamport: state.lamport, vv: {}, regs: {}, pos: {}, births: {}, tombs: {}, txt: {}, stash: {}, limbo: {}, wait } })
+    return {
+      frames: got.pieces.map((p) => ({ t: 'snap', a: this.actor, pv: SYNC_V, ...(whole ? { w: 1 } : {}), doc: p.doc, state: p.state }) as Frame),
+      left: got.left.length,
+      ...(whole ? { mark: { doc: { docId: doc.docId, [S.parents]: [] } as unknown as SyncDoc,
+        state: { v: state.v, lamport: state.lamport, vv: state.vv, regs: {}, pos: {}, births: {}, tombs: {}, txt: {}, stash: {}, limbo: {} } } } : {}),
+    }
+  }
+
   /** How many inline assets are still awaiting blob offload — over
    *  BLOB_INLINE_MAX and without a published `blobs` reference yet. While this is
    *  > 0 a joining collaborator may see those pictures blank until the reference
@@ -1768,7 +1940,7 @@ export class SyncSession {
     const assets = doc.assets ?? {}
     let n = 0
     for (const [k, v] of Object.entries(assets))
-      if (typeof v === 'string' && v.length > BLOB_INLINE_MAX && !doc.blobs?.[k]) n++
+      if (goesAsBlob(v) && !doc.blobs?.[k]) n++
     return n
   }
 
@@ -1856,9 +2028,9 @@ export class SyncSession {
 
   // --- plumbing -------------------------------------------------------------
 
-  private send(frame: Frame) {
+  private send(frame: Frame, to?: 'join' | 'need') {
     const stamped = { ...frame, pv: SYNC_V }
-    for (const tr of this.transports) tr.send(stamped)
+    for (const tr of this.transports) tr.send(stamped, to)
   }
 
   private broadcast(frame: Frame) {

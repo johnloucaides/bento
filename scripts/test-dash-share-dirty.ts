@@ -229,10 +229,10 @@ console.log('\nshare copies, from one poisoned collab (the allowlist bar)')
   const said: string[] = []
   sess.onNotice((n) => said.push(syncNoticeText(n)))
   sess.refused('too-large', null, { snapshot: true }); sess.refused('too-large', null, { snapshot: true })
-  ok(said.length === 1 && said[0].startsWith('This workbook is too large'), 'a workbook too large to send whole: said once, though it is refused each time')
+  ok(said.length === 1 && said[0].startsWith('Part of this workbook is too large'), 'a workbook with a part too large to send: said once, though it is refused each time')
   sess.refused('too-large', []); sess.refused('storage-failed', [])
   ok(said.length === 3 && said[1].startsWith('That change is too large') && said[2].includes('will be sent again'), 'one change too large, and one that is kept for later, in their own words')
-  ok(/sync\.onNotice\(\(n\) => toast\(syncNoticeText\(n\)\)\)/.test(readFileSync(new URL('../dash/src/main.ts', import.meta.url), 'utf8')), 'and the app shows them')
+  ok(/sync\.onNotice\(\(n\) => \{[\s\S]{0,200}toast\(syncNoticeText\(n\)/.test(readFileSync(new URL('../dash/src/main.ts', import.meta.url), 'utf8')), 'and the app shows them')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

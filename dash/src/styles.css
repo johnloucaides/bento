@@ -917,6 +917,15 @@ button.dx-pitem:hover { background: var(--hover); }
 /* `display: grid` beats the [hidden] attribute's own display:none, so an
    empty banner kept a visible strip of its background. Say it explicitly. */
 .dx-findings[hidden] { display: none; }
+.dx-arriving {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-bg);
+  padding: 8px 12px;
+  font-size: 13px;
+  white-space: pre-line;
+}
+.dx-arriving[hidden] { display: none; }
 .dx-findings b { font-weight: 650; }
 .dx-findings .dx-f { display: flex; gap: 8px; align-items: baseline; }
 .dx-findings .dx-dot { color: var(--accent); }

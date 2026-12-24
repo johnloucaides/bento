@@ -73,9 +73,10 @@ import {
 import { FUNCTIONS } from './formula.ts'
 import { t } from './i18n.ts'
 import { TYPE_LABEL } from './format.ts'
-import { readCell } from './store.ts'
+import { readCell, type Patch } from './store.ts'
 import type {
   CellOverride, Column, ColumnData, ColumnType, DashDoc, DataRule, DefinedName,
+  Sheet,
   TableSheet,
 } from './model.ts'
 import { columnRule, describeRule, refBox } from './datavalid.ts'
@@ -1272,6 +1273,19 @@ export function installNames(
   }
   doc.names = next
   return skipped
+}
+
+/**
+ * An import as patches, for every way in. The sheets used to be put into the document
+ * directly: the others in a live session never got them, and undo was emptied.
+ */
+export function importPatches(doc: DashDoc, sheets: Sheet[], names?: Record<string, DefinedName>): Patch[] {
+  const box = { names: doc.names } as DashDoc
+  installNames(box, names)
+  return [
+    ...sheets.map((sheet): Patch => ({ op: 'setSheet', id: sheet.id, sheet })),
+    ...(box.names && box.names !== doc.names ? [{ op: 'setDocProps', props: { names: box.names } } as Patch] : []),
+  ]
 }
 
 // --- formulas ------------------------------------------------------------------

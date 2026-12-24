@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
-// bento-sync for dash — the CRDT engine. Pure data, no DOM, no imports beyond
+// bento-sync for dash — the CRDT engine. Pure data, no DOM, no imports beyond sizes,
 // the model types and the store's own writer, so the same file runs in the
 // browser session layer and in the node convergence rig
 // (scripts/test-dash-sync.ts, node --experimental-strip-types).
@@ -155,6 +155,8 @@
 import { applyPatch, commentAfter, readCell, type Patch } from '../store.ts'
 import { APPEARANCE_FIELDS } from '../model.ts'
 import type { CanvasCell, CanvasSheet, CellOverride, Column, ColumnData, Comment, DashDoc, Sheet, TableSheet } from '../model.ts'
+import { OP_BYTES, utf8 } from '../../../kernel/src/sync/size.ts'
+import { countRuns, fromRuns, toRuns, withoutIds, type Runs } from './packed.ts'
 
 /**
  * Sync format version — stamped into SyncStateJSON (`v`) and every wire frame
@@ -244,7 +246,7 @@ export const isLocalOnlyDocKey = (k: string): boolean => {
 
 /** node-id separator. U+001F cannot appear in a sheet/column id: import mints
  *  them by slugging (import.ts) and the parser repairs anything else. */
-const NS = '\u001f'
+export const NS = '\u001f'
 
 export const shNode = (sheet: string): string => `s${NS}${sheet}`
 export const colNode = (sheet: string, col: string): string => `c${NS}${sheet}${NS}${col}`
@@ -281,8 +283,8 @@ const keyCol = (k: string): string => k.slice(2)
  * `g␟B7` the cell's content, `p␟B7` its presentation, `w␟C` a column width,
  * `h␟4` a row height. The separator is what keeps them out of the sheet's
  * property namespace: U+001F cannot occur in a key `setSheetProps` can write. */
-const cvKey = (a1: string): string => `g${NS}${a1}`
-const cvPKey = (a1: string): string => `p${NS}${a1}`
+export const cvKey = (a1: string): string => `g${NS}${a1}`
+export const cvPKey = (a1: string): string => `p${NS}${a1}`
 /** size key. `axis` is 'w' (column width, keyed by LETTER) or 'h' (row height,
  *  keyed by the 1-based number) — the two halves of an A1 address, exactly as
  *  `CanvasSheet.cols`/`rows` spell them. */
@@ -311,18 +313,18 @@ type ListKey = 'comments' | 'views'
 type Bag = Record<string, unknown>
 const listKeyOf = (node: string): ListKey | undefined =>
   node === DOC_NODE ? 'views' : node[0] === 's' ? 'comments' : undefined
-const partKey = (id: string): string => `k${NS}${id}`
-const isPartKey = (k: string): boolean => k[0] === 'k' && k[1] === NS
+export const partKey = (id: string): string => `k${NS}${id}`
+export const isPartKey = (k: string): boolean => k[0] === 'k' && k[1] === NS
 const partId = (k: string): string => k.slice(2)
 /** the comment a reply's part belongs to, '' for anything else */
 const threadOf = (id: string): string => { const i = id.indexOf(NS); return i < 0 ? '' : id.slice(0, i) }
-const viewNode = (id: string): string => `v${NS}${id}`
+export const viewNode = (id: string): string => `v${NS}${id}`
 
 const items = (v: unknown): Array<Bag & { id: string }> => (Array.isArray(v) ? v : [])
   .filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && x.id && !x.id.includes(NS))
 
 /** part id → what the list says it is */
-function listParts(list: unknown): Map<string, Bag> {
+export function listParts(list: unknown): Map<string, Bag> {
   const out = new Map<string, Bag>()
   for (const { replies, ...body } of items(list)) {
     if (out.has(body.id)) continue
@@ -444,12 +446,12 @@ const canvasOf = (doc: DashDoc, id: string): CanvasSheet | undefined => {
 }
 
 /** sheet id out of a sheet/column/row node id */
-const nodeSheet = (node: string): string => {
+export const nodeSheet = (node: string): string => {
   const i = node.indexOf(NS)
   const j = node.indexOf(NS, i + 1)
   return j < 0 ? node.slice(i + 1) : node.slice(i + 1, j)
 }
-const nodeTail = (node: string): string => node.slice(node.indexOf(NS, node.indexOf(NS) + 1) + 1)
+export const nodeTail = (node: string): string => node.slice(node.indexOf(NS, node.indexOf(NS) + 1) + 1)
 
 /* eslint-disable no-console */
 const dbg = (id: string, msg: string) => {
@@ -507,13 +509,13 @@ export type Rle = Array<[number, number]>
 
 const rleCount = (rle: Rle): number => rle.reduce((n, [, c]) => n + c, 0)
 
-const rleExpand = (rle: Rle): number[] => {
+export const rleExpand = (rle: Rle): number[] => {
   const out: number[] = []
   for (const [start, count] of rle) for (let i = 0; i < count; i++) out.push(start + i)
   return out
 }
 
-const rleCompress = (flat: number[]): Rle => {
+export const rleCompress = (flat: number[]): Rle => {
   const out: Rle = []
   for (const rid of flat) {
     const tail = out[out.length - 1]
@@ -684,8 +686,33 @@ export interface InsOp extends OpBase {
 }
 export interface DelOp extends OpBase { op: 'del'; n: string }
 export interface OrdOp extends OpBase { op: 'ord'; n: string; ord: string }
+/** In place of an op no relay takes, under its number: everyone applies one person's
+ *  ops in order, and would wait for that one. It does nothing, here and in every
+ *  version before it was known. */
+export interface NopOp extends OpBase { op: 'nop' }
 
-export type Op = SetOp | CellOp | OvrOp | CvCellOp | CvSizeOp | RinsOp | RdelOp | InsOp | DelOp | OrdOp
+export type Op = SetOp | CellOp | OvrOp | CvCellOp | CvSizeOp | RinsOp | RdelOp | InsOp | DelOp | OrdOp | NopOp
+
+/** One gesture over many cells, as ops of about this many bytes: each fits a frame,
+ *  and gets through a slow connection. They share one stamp. */
+const PART_BYTES = 350_000
+
+function inParts(o: Op): Op[] {
+  const n = o.op === 'cell' || o.op === 'rins' || o.op === 'rdel' ? o.rids.length
+    : o.op === 'ovr' || o.op === 'cvc' || o.op === 'cvz' ? o.keys.length : 1
+  const parts = n > 1 ? Math.min(n, Math.ceil(utf8(JSON.stringify(o)) / PART_BYTES)) : 1
+  if (parts < 2) return [o]
+  // every list in these ops has one entry for each row or key
+  const cut = (v: unknown, a: number, b: number): unknown => (Array.isArray(v) ? v.slice(a, b) : v)
+  const out = Array.from({ length: parts }, (_, i) => {
+    const a = Math.floor(n * i / parts), b = Math.floor(n * (i + 1) / parts)
+    const part = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, cut(v, a, b)])) as unknown as Op
+    if (o.op === 'rins' && o.vals) (part as RinsOp).vals = Object.fromEntries(Object.entries(o.vals).map(([c, v]) => [c, v.slice(a, b)]))
+    return part
+  })
+  // rows of very unequal length: again
+  return out.flatMap((p) => (n > parts && utf8(JSON.stringify(p)) > OP_BYTES ? inParts(p) : [p]))
+}
 
 // ---------------------------------------------------------------------------
 // serializable state
@@ -723,11 +750,18 @@ export interface SyncStateJSON {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
   /** see DashSync.untracked */
   untracked?: boolean
+  /** see DashSync.after; only in this copy's file */
+  after?: Record<string, string[]>
   /** Ops that arrived and are not in the document yet: they wait for another op.
    *  A snapshot takes the place of the room's log and a saved file that of the copy,
    *  so what waits has to travel in them, or it is gone. The session adds it. */
   wait?: Op[]
+  /** see DashSync.want; a dash older than it does not read this */
+  want?: Record<string, Want>
 }
+
+/** The rows (or spreadsheet cells) a sheet has as others sent it, for one birth of it. */
+interface Want { r: Reg; runs: Runs; /** those too large to send */ big?: Runs }
 
 export interface ApplyResult {
   changed: boolean
@@ -777,7 +811,7 @@ export class DashSync {
   /**
    * A local patch this engine cannot express as ops (a future patch op, or one
    * of the store's reserved `applySteps`/`refreshBinding`, or a sheet too big
-   * for one frame). The session ships a
+   * for one op). The session ships a
    * state snapshot instead of silently dropping the change — an edit the user
    * believes landed is the one failure mode worth extra machinery.
    */
@@ -789,6 +823,103 @@ export class DashSync {
    * the file, because it stays true after the next save.
    */
   untracked = false
+  /**
+   * What is still to come of a sheet that arrives in pieces: sheet id → rows, or
+   * cells of a spreadsheet. Whoever sends one may stop half way, and a part looks
+   * like the whole otherwise. Kept in the file, and passed on: it is true there too.
+   */
+  want: Record<string, Want> = {}
+
+  /** goes up when `want` changes */
+  wantChanges = 0
+  /** the same for sheets that were deleted meanwhile, for an undo */
+  private parted: Record<string, Want> = {}
+
+  /** how many rows (or cells) of this sheet have not arrived */
+  missing(sheet: string): number {
+    const w = this.want[sheet]
+    return w ? countRuns(w.runs) : 0
+  }
+
+  /** and how many cannot, because they are too large to send */
+  tooLarge(sheet: string): number {
+    const w = this.want[sheet]
+    return w?.big ? countRuns(w.big) : 0
+  }
+
+  /** Rows or cells of sheets on the list that a change named, by sheet. Only these can
+   *  leave it: the list may stand for 400,000 rows, and every edit comes by here. */
+  private named = new Map<string, Set<string>>()
+  private name(sheet: string, ids: Iterable<string | number>): void {
+    if (!this.want[sheet]) return
+    let to = this.named.get(sheet)
+    if (!to) this.named.set(sheet, (to = new Set()))
+    for (const id of ids) to.add(String(id))
+  }
+  private nameOp(op: Op): void {
+    if (op.op === 'rins' || op.op === 'rdel') this.name(op.sh, op.rids)
+    else if (op.op === 'cvc') this.name(op.sh, op.keys)
+  }
+
+  /** Take what has arrived or was deleted off the list. */
+  private settleWant(doc: DashDoc): void {
+    for (const [id, w] of Object.entries(this.want)) {
+      const sheet = doc.sheets.find((s) => s.id === id), n = shNode(id), born = this.births[n]
+      if (!sheet || (sheet.kind !== 'table' && sheet.kind !== 'canvas') || (born && regNewer(born, w.r))) {
+        if (!sheet) this.parted[id] = w
+        delete this.want[id]
+        this.wantChanges++
+        continue
+      }
+      const ids = [...this.named.get(id) ?? []]
+      if (!ids.length) continue
+      let off: string[]
+      if (sheet.kind === 'canvas') off = ids.filter((x) => sheet.cells?.[x] || this.reg(n, cvKey(x)) || this.reg(n, cvPKey(x)))
+      else {
+        const all = ids.length > 50 ? new Set(rleExpand(sheet.rids)) : null
+        off = ids.filter((x) => (all ? all.has(Number(x)) : rleHas(sheet.rids, Number(x))) || this.dead(rowNode(id, Number(x))))
+      }
+      const runs = withoutIds(w.runs, off), big = withoutIds(w.big ?? [], off)
+      if (countRuns(runs) === this.missing(id) && countRuns(big) === this.tooLarge(id)) continue
+      this.wantChanges++
+      if (runs.length || big.length) this.want[id] = { r: w.r, runs, ...(big.length ? { big } : {}) }
+      else delete this.want[id]
+    }
+    this.named.clear()
+  }
+
+  private mergeWant(doc: DashDoc, rdoc: DashDoc, rstate: SyncStateJSON): void {
+    const theirs: unknown = rstate.want
+    if (Object.keys(this.want).length) {
+      for (const s of rdoc.sheets) {
+        if (s.kind === 'table') { if (this.want[s.id]) this.name(s.id, rleExpand(s.rids)) }
+        else if (s.kind === 'canvas') this.name(s.id, Object.keys(s.cells ?? {}))
+      }
+      for (const n of Object.keys(rstate.tombs ?? {})) if (n[0] === 'r') this.name(nodeSheet(n), [nodeTail(n)])
+      for (const id of Object.keys(this.want)) this.name(id, Object.keys(rstate.regs?.[shNode(id)] ?? {}).filter(isCvKey).map(cvAddr))
+    }
+    if (theirs && typeof theirs === 'object') {
+      // in order, and each number once: `withoutIds` relies on it
+      const isRuns = (rs: unknown): rs is Runs => Array.isArray(rs) && rs.every((x) => Array.isArray(x) && x.length % 2 === 1 && typeof x[0] === 'string' &&
+        x.slice(1).every((n, i) => Number.isSafeInteger(n) && (n as number) >= 0 && (i < 2 || i % 2 === 1 || (n as number) >= x[i - 1] + x[i])))
+      for (const [id, w] of Object.entries(theirs as Record<string, Want>)) {
+        const ok = Array.isArray(w?.r) && typeof w.r[0] === 'number' && typeof w.r[1] === 'string' && isRuns(w.runs) && isRuns(w.big ?? [])
+        if (!ok || countRuns(w.runs) + countRuns(w.big ?? []) > 5_000_000) continue
+        const mine = this.want[id]
+        if (mine && regNewer(mine.r, w.r)) continue
+        const was = mine && !regNewer(w.r, mine.r) ? mine : undefined
+        const ids = fromRuns(w.runs), large = fromRuns(w.big ?? [])
+        // a row that has become too large, or small enough: the newer word counts
+        const runs = was ? toRuns([...fromRuns(withoutIds(was.runs, large)), ...ids]) : clone(w.runs)
+        const big = was?.big ? toRuns([...fromRuns(withoutIds(was.big, ids)), ...large]) : clone(w.big ?? [])
+        this.want[id] = { r: clone(w.r), runs, ...(big.length ? { big } : {}) }
+        this.wantChanges++
+        this.name(id, ids)
+        this.name(id, large)
+      }
+    }
+    this.settleWant(doc)
+  }
 
   /** base-62-safe form of the actor id, appended to every minted order key */
   private keySuffix: string
@@ -805,6 +936,10 @@ export class DashSync {
 
   /** what is missing, as text: it changes whenever a gap opens, grows, moves or closes */
   get gapKey(): string { return this.gappedActors.map((a) => `${a} ${this.vv[a] ?? 0} ${this.gap[a].length}`).join() }
+  /** nothing it has heard of is still waiting for something else */
+  get complete(): boolean {
+    return !this.gappedActors.length && !Object.keys(this.pending).length
+  }
 
   /** dead iff the latest delete out-stamps the latest insert */
   dead(node: string): boolean {
@@ -841,6 +976,7 @@ export class DashSync {
       base: this.base,
       stash: this.stash,
       ...(this.untracked ? { untracked: true } : {}),
+      ...(Object.keys(this.want).length ? { want: this.want } : {}),
     }
   }
 
@@ -860,6 +996,7 @@ export class DashSync {
    */
   toFile(): SyncStateJSON {
     const j = clone(this.toJSON())
+    if (Object.keys(this.after).length) j.after = clone(this.after)
     for (const [node, st] of Object.entries(j.stash)) {
       const sh = node === DOC_NODE ? '' : nodeSheet(node)
       const gone = this.dead(node) || (!!sh && this.dead(shNode(sh)))
@@ -891,7 +1028,9 @@ export class DashSync {
     s.base = j.base ?? {}
     s.stash = j.stash ?? {}
     s.untracked = j.untracked === true
+    s.after = j.after ?? {}
     s.restored = j.wait
+    s.want = j.want ?? {}
     return s
   }
 
@@ -1005,24 +1144,33 @@ export class DashSync {
    */
   local(doc: DashDoc, patches: Patch[]): Op[] {
     const ops: Op[] = []
-    this.sheetRun = { ids: doc.sheets.map((s) => s.id), unsent: new Set() }
+    this.sheetIds = doc.sheets.map((s) => s.id)
+    this.inPieces.clear()
     for (const p of patches) this.localOne(doc, p, ops)
+    for (const o of ops) this.nameOp(o)
     return ops
   }
 
-  /** the sheet list as this commit's patches leave it, and which of the sheets it
-   *  adds are too large for an op */
-  private sheetRun = { ids: [] as string[], unsent: new Set<string>() }
-  /** A frame holds at least one op and the relay takes 1.9 MB of it, encrypted and
-   *  in base64. Refused ops never come back, and everything this copy minted
-   *  after them would wait at the others for ever. */
+  /** the sheet list as this commit's patches leave it */
+  private sheetIds: string[] = []
+  /** and those of them that this commit adds and that go in pieces */
+  private inPieces = new Set<string>()
+  /** a sheet that fits no frame, so that nobody else has it (the session knows) */
+  unsent: (id: string) => boolean = () => false
+  /** a deleted sheet → the sheets of which the others must have one first */
+  after: Record<string, string[]> = {}
+  /** A larger sheet does not fit one frame. It gets its place and its stamp, and
+   *  travels in pieces of the snapshot (parts.ts): as rows of its own each would
+   *  cost a record for ever. */
   static SHEET_BYTES = 1_200_000
 
   private localOne(doc: DashDoc, p: Patch, ops: Op[]): void {
     const push = <T extends Op>(o: T): T => {
       // Never put this copy's own keys on the wire (LOCAL_ONLY_DOC_KEYS).
       if (o.op === 'set' && ((o as unknown as SetOp).n ?? DOC_NODE) === DOC_NODE && isLocalOnlyDocKey((o as unknown as SetOp).k)) return o
-      ops.push(o)
+      const parts = inParts(o)
+      ops.push(...parts.map((q, i) => (i ? { ...q, s: this.seq + i } : q)))
+      if (parts.length > 1) this.vv[this.actor] = this.seq += parts.length - 1
       return o
     }
     switch (p.op) {
@@ -1302,30 +1450,30 @@ export class DashSync {
         break
       }
       case 'setSheet': {
-        const at = this.sheetRun.ids.indexOf(p.id)
+        const at = this.sheetIds.indexOf(p.id)
         const now = doc.sheets.find((s) => s.id === p.id)
         if (!p.sheet) {
           if (at < 0) break
-          this.sheetRun.ids.splice(at, 1)
-          // The others would be left with no sheet at all.
-          if (this.sheetRun.unsent.size && this.sheetRun.ids.every((id) => this.sheetRun.unsent.has(id))) break
+          this.sheetIds.splice(at, 1)
+          if (this.sheetIds.length && this.sheetIds.every((id) => this.inPieces.has(id) || this.unsent(id))) {
+            // The others would have no sheet at all until the pieces are there, or for
+            // good. This goes behind them, as a record of the snapshot.
+            this.tombs[shNode(p.id)] = [++this.lamport, this.actor]
+            this.after[shNode(p.id)] = [...this.sheetIds]
+            delete this.rids[p.id]
+            break
+          }
           push(this.sheetDel(p.id))
           break
         }
         if (at < 0) {
-          const pos = p.at !== undefined && p.at >= 0 && p.at <= this.sheetRun.ids.length ? p.at : this.sheetRun.ids.length
-          this.sheetRun.ids.splice(pos, 0, p.id)
-          if (new TextEncoder().encode(JSON.stringify(p.sheet)).length > DashSync.SHEET_BYTES) {
-            // Not sent, but here again: an undo of its delete that left it dead in
-            // this copy's own state lost it at the next merge.
-            const seq = this.seq
-            this.sheetIns(doc, p.sheet, this.sheetRun.ids)
-            this.vv[this.actor] = this.seq = seq // no op has this number
-            this.sheetRun.unsent.add(p.id)
-            this.unsynced = this.untracked = true
-            break
-          }
-          push(this.sheetIns(doc, p.sheet, this.sheetRun.ids))
+          const pos = p.at !== undefined && p.at >= 0 && p.at <= this.sheetIds.length ? p.at : this.sheetIds.length
+          this.sheetIds.splice(pos, 0, p.id)
+          if (utf8(JSON.stringify(p.sheet)) > DashSync.SHEET_BYTES) {
+            this.placeSheet(p.sheet, this.sheetIds, [++this.lamport, this.actor])
+            this.inPieces.add(p.id)
+            this.unsynced = true
+          } else push(this.sheetIns(doc, p.sheet, this.sheetIds))
           break
         }
         // Replaced in place. A pivot's settings and the like are properties of
@@ -1344,8 +1492,6 @@ export class DashSync {
       }
       case 'reorderSheets': {
         const nodes = p.order.map(shNode)
-        // a sheet too large for an op got no key (setSheet, above)
-        for (const n of nodes) this.pos[n] ??= { p: DOC_NODE, o: '', r: [0, ''] }
         this.diffOrder(nodes, DOC_NODE, push)
         break
       }
@@ -1495,19 +1641,29 @@ export class DashSync {
   /** A whole new sheet. `ids` is the sheet list with it in its place, which
    *  while a commit is still being mapped is not yet the document's. */
   sheetIns(doc: DashDoc, sheet: Sheet, ids = doc.sheets.map((s) => s.id)): InsOp {
+    const base = this.stamp()
+    const ord = this.placeSheet(sheet, ids, [base.l, base.a])
+    return { ...base, op: 'ins', n: shNode(sheet.id), ord, node: clone(sheet) }
+  }
+
+  /** The records of a new sheet; returns its order key. */
+  private placeSheet(sheet: Sheet, ids: string[], r: Reg): string {
     const at = ids.indexOf(sheet.id)
     const ord = this.keyAround(DOC_NODE, ids.map(shNode), at < 0 ? ids.length : at)
     const n = shNode(sheet.id)
-    const o: InsOp = { ...this.stamp(), op: 'ins', n, ord, node: clone(sheet) }
-    this.births[n] = [o.l, o.a]
-    this.pos[n] = { p: DOC_NODE, o: ord, r: [o.l, o.a] }
+    this.births[n] = r
+    delete this.after[n]
+    const part = this.want[sheet.id] ?? this.parted[sheet.id]
+    if (part) { this.want[sheet.id] = { ...part, r: clone(r) }; this.wantChanges++ } // a part put back is still a part
+    delete this.parted[sheet.id]
+    this.pos[n] = { p: DOC_NODE, o: ord, r: clone(r) }
     delete this.stash[n]
     if (sheet.kind === 'table') {
       this.rids[sheet.id] = clone(sheet.rids)
       this.base[sheet.id] ??= clone(sheet.rids)
       this.seedColumnPos(sheet)
     }
-    return o
+    return ord
   }
 
   sheetDel(sheetId: string): DelOp {
@@ -1572,6 +1728,7 @@ export class DashSync {
     for (const op of ops) this.applyOne(doc, op, res)
     this.reconcileParked(doc)
     if (res.structure) this.rematerialize(doc)
+    this.settleWant(doc)
     this.snapRids(doc)
     return res
   }
@@ -1628,6 +1785,7 @@ export class DashSync {
     // Delivered (the sequence advanced, so no gap and no `need` storm) but
     // without effect. Gap-buffered and parked ops replay through here too.
     if (isUnsafeOp(op)) return
+    this.nameOp(op)
     switch (op.op) {
       case 'set': this.applySet(doc, op, res); break
       case 'cell': this.applyCell(doc, op, res); break
@@ -1725,6 +1883,7 @@ export class DashSync {
     for (const node of Object.keys(this.pending)) this.drainPending(doc, node, res)
     this.reconcileParked(doc)
     if (res.structure) this.rematerialize(doc)
+    this.settleWant(doc)
     this.snapRids(doc)
     return res
   }
@@ -2838,11 +2997,12 @@ export class DashSync {
     // there to begin with. Union them symmetrically so both sides derive the
     // same keys — the alternative is two forks that each think the other's
     // rows belong somewhere else.
+    const rebased = new Set<string>()
     for (const [id, b] of Object.entries(rstate.base ?? {})) {
       const mine = this.base[id]
       if (!mine) { this.base[id] = clone(b); continue }
       const merged = mergeOrder(rleExpand(mine), rleExpand(b), () => undefined)
-      if (merged.length !== rleCount(mine)) this.base[id] = rleCompress(merged)
+      if (merged.length !== rleCount(mine)) { this.base[id] = rleCompress(merged); rebased.add(id) }
     }
     for (const [id, rp] of Object.entries(rstate.pos ?? {})) {
       const cur = this.pos[id]
@@ -2876,7 +3036,7 @@ export class DashSync {
       const rsheet = rById.get(s.id)
       const rt = rsheet && rsheet.kind === 'table' ? rsheet : undefined
       this.mergeColumns(doc, s, rt, res)
-      this.mergeRows(doc, s, rt, res)
+      this.mergeRows(doc, s, rt, res, rebased.has(s.id))
     }
 
     // --- whole-node assignments the remote saw and we did not
@@ -2901,12 +3061,12 @@ export class DashSync {
           const b = this.births[node]
           if (b && !regNewer(rr, b)) continue // superseded by a whole-node assignment
         }
-        if (node[0] === 'r') { this.mergeCellReg(doc, rdoc, rstate, node, key, rr); continue }
+        if (node[0] === 'r') { this.mergeCellReg(doc, rdoc, rstate, node, key, rr); res.changed = true; continue }
         // A spreadsheet cell/size lives in the sheet's own sparse maps, not in
         // a property of the sheet object — the generic write below would put
         // `"g␟B7": …` at the top level of the sheet and every reader of the
         // file would have to explain it.
-        if (node[0] === 's' && isCvKey(key)) { this.mergeCvReg(doc, rdoc, node, key); continue }
+        if (node[0] === 's' && isCvKey(key)) { this.mergeCvReg(doc, rdoc, node, key); res.changed = true; continue }
         const list = listKeyOf(node)
         if (list && isPartKey(key)) {
           this.mergePart(doc, rdoc, rstate, node, list, partId(key), rr)
@@ -2947,6 +3107,7 @@ export class DashSync {
     this.takeWaiting(doc, rstate.wait, had, res)
     this.reconcileParked(doc)
     if (res.structure) this.rematerialize(doc)
+    this.mergeWant(doc, rdoc, rstate)
     this.snapRids(doc)
     return res
   }
@@ -3034,12 +3195,10 @@ export class DashSync {
    * Reconcile two row sequences.
    *
    * Rows only one side knows about are adopted with their values; rows dead
-   * under merged liveness leave. The ORDER is a symmetric interleave (see
-   * mergeOrder) rather than a winner-takes-all — which is the honest limit of
-   * merging two sequences from state alone, since neither side kept the op log
-   * that produced the other's order.
+   * under merged liveness leave. The order follows from the keys, as it does for
+   * an insert that arrives as an op.
    */
-  private mergeRows(doc: DashDoc, sheet: TableSheet, rsheet: TableSheet | undefined, res: ApplyResult): void {
+  private mergeRows(doc: DashDoc, sheet: TableSheet, rsheet: TableSheet | undefined, res: ApplyResult, rebased: boolean): void {
     const mine = rleExpand(sheet.rids)
     const dropped = mine.filter((rid) => this.dead(rowNode(sheet.id, rid)))
     if (dropped.length) {
@@ -3051,22 +3210,35 @@ export class DashSync {
     if (!rsheet) return
     const live = rleExpand(sheet.rids)
     const theirs = rleExpand(rsheet.rids).filter((rid) => !this.dead(rowNode(sheet.id, rid)))
-    const order = mergeOrder(live, theirs, (rid) => this.births[rowNode(sheet.id, rid)])
-    // adopt rows only they have, in the merged order, one splice each
-    for (let i = 0; i < order.length; i++) {
-      const rid = order[i]
-      if (rleHas(sheet.rids, rid)) continue
-      const at = rleIndex(rsheet.rids, rid)
+    // A row's place follows from its key, whatever else has arrived: a snapshot in
+    // pieces brings some rows before the ones around them.
+    const key = (rid: number): string => this.rowKey(sheet.id, rid)
+    const before = (x: [string, number], y: [string, number]): number => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1])
+    const have = new Set(live)
+    let order: number[] = []
+    if (rebased) order = [...live, ...theirs.filter((rid) => !have.has(rid))].map((rid): [string, number] => [key(rid), rid]).sort(before).map((x) => x[1])
+    else {
+      const come = theirs.filter((rid) => !have.has(rid)).map((rid): [string, number] => [key(rid), rid]).sort(before)
+      let from = 0
+      for (const x of come) {
+        let lo = from, hi = live.length
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (before([key(live[mid]), live[mid]], x) < 0) lo = mid + 1; else hi = mid }
+        for (; from < lo; from++) order.push(live[from])
+        order.push(x[1])
+      }
+      order = order.concat(live.slice(from))
+    }
+    // adopt rows only they have, in the merged order: one patch, since each costs a
+    // walk over the whole sheet
+    const fresh = order.map((rid, at) => ({ rid, at })).filter((x) => !have.has(x.rid))
+    if (fresh.length) {
+      const from = new Map(rleExpand(rsheet.rids).map((rid, i) => [rid, i]))
       const vals: Record<string, unknown[]> = {}
-      for (const col of Object.keys(sheet.data)) {
-        const rd = rsheet.data[col]
-        vals[col] = [rd ? readCell(rd, at) : null]
-      }
-      applyPatch(doc, { op: 'insertRows', sheet: sheet.id, rids: [rid], at: [Math.min(i, rleCount(sheet.rids))], values: vals })
-      for (const [k, ov] of Object.entries(rsheet.cells ?? {})) {
-        if (Number(k.slice(k.indexOf(':') + 1)) !== rid) continue
-        applyPatch(doc, { op: 'setOverrides', sheet: sheet.id, keys: [k], v: [clone(ov)], dropEmpty: true })
-      }
+      for (const col of Object.keys(sheet.data)) vals[col] = fresh.map(({ rid }) => readCell(rsheet.data[col], from.get(rid)!))
+      applyPatch(doc, { op: 'insertRows', sheet: sheet.id, rids: fresh.map((x) => x.rid), at: fresh.map((x) => x.at), values: vals })
+      const got = new Set(fresh.map((x) => x.rid))
+      const keys = Object.keys(rsheet.cells ?? {}).filter((k) => got.has(Number(k.slice(k.indexOf(':') + 1))))
+      if (keys.length) applyPatch(doc, { op: 'setOverrides', sheet: sheet.id, keys, v: keys.map((k) => clone(rsheet.cells![k])), dropEmpty: true })
       res.changed = res.structure = true
     }
     // then settle the order itself
@@ -3133,7 +3305,7 @@ function writeKey(target: Record<string, unknown>, k: string, v: unknown): void 
 
 /** doc-level keys support dotted per-entry registers for the map fields, so two
  *  people adding different measures (or assets) both keep theirs. */
-function writeDocKey(doc: DashDoc, k: string, v: unknown): void {
+export function writeDocKey(doc: DashDoc, k: string, v: unknown): void {
   const dot = k.indexOf('.')
   const field = dot > 0 ? k.slice(0, dot) : ''
   if (DOC_MAPS.has(field)) {
@@ -3146,7 +3318,7 @@ function writeDocKey(doc: DashDoc, k: string, v: unknown): void {
   writeKey(doc as unknown as Record<string, unknown>, k, v === undefined ? undefined : clone(v))
 }
 
-function readDocKey(doc: DashDoc, k: string): unknown {
+export function readDocKey(doc: DashDoc, k: string): unknown {
   const dot = k.indexOf('.')
   const field = dot > 0 ? k.slice(0, dot) : ''
   if (DOC_MAPS.has(field)) {

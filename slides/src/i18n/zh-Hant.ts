@@ -4,6 +4,8 @@
 import type { Catalog } from '../i18n'
 
 export const zhHant: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此變更太大，無法即時共用。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同步伺服器無法接收這張圖片：圖片太大，或空間已用完。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文件開啟時沒有共用金鑰，因此先前分發的副本無法與它會合。請先儲存，再傳送一份新副本給每個人。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文件也在另一個視窗中開啟，請先關閉那個視窗。在那裡儲存會還原這次變更。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "這是僅供檢視的副本。要跟隨即時工作階段，請設定其擁有者使用的伺服器。",
@@ -103,8 +105,6 @@ export const zhHant: Catalog = {
   "Got it": "知道了",
   "What’s new →": "更新內容 →",
   "Read the release notes for v{v} (opens in a new tab)": "查看 v{v} 的發行說明（在新分頁中開啟）",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "此圖片太大，無法即時共用（上限約 1 MB）。它已儲存在你的副本中，但協作者不會看到它，也不會看到你在本次工作階段中之後的變更。請重新開啟文稿以繼續共用。",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "此變更太大，無法即時共用（上限約 1 MB）。它已儲存在你的副本中，但協作者不會看到它，也不會看到你在本次工作階段中之後的變更。請重新開啟文稿以繼續共用。",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
   "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "即時工作階段無法儲存你的最新變更，因此尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
   "Too many changes at once — live sync is catching up.": "變更太多 — 即時同步正在追趕。",

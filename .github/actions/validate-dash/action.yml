@@ -230,6 +230,13 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-dash-snapshot-collab.ts
 
+    - name: bento/dash large content in a live session
+      # Imported sheets, large pastes and workbooks, a lost connection and a full
+      # room, against the real relay: everything reaches the others, or its author
+      # is told. Also that a snapshot in pieces says what the whole one says.
+      shell: bento-step {0}
+      run: node scripts/test-dash-sync-large.ts
+
     - name: bento/dash save race (kernel SaveQueue)
       # The unsaved dot goes out only for the revision that was written; a
       # dropped file's handle swap waits for the write in flight; an in-place

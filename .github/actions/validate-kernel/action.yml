@@ -341,15 +341,10 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-zip-bomb.ts
 
-    - name: relay protocol — one wire format, two clients
-      # dash's online.ts is a PORT of the transport slides uses (now moving
-      # into kernel/). The two files are separate text that nobody diffs, and
-      # ONE DEPLOYED WORKER verifies both: it pins the room id to a key and
-      # walks an owner→invite→member signature chain. If one client's idea of
-      # `inv.${pub}.${role}.${exp}` drifts, the symptom is not a red test — it
-      # is one app's users silently unable to join the other's rooms, on a
-      # relay that cannot be rolled back independently of the shells already
-      # in people's files. This diffs only what goes on the wire.
+    - name: relay protocol — one client
+      # A deployed relay verifies exact strings. dash had a port of the transport
+      # that spells them, and it missed the fixes the original got. This keeps the
+      # kernel's the only one, and its signature texts the relay's.
       shell: bento-step {0}
       run: node scripts/test-relay-protocol.ts
 
@@ -400,6 +395,14 @@ runs:
         slides/node_modules/.bin/esbuild scripts/test-sync-vouch.ts --bundle --platform=node --format=esm \
           --outfile="$RUNNER_TEMP/test-sync-vouch.mjs"
         node "$RUNNER_TEMP/test-sync-vouch.mjs"
+
+    - name: large content in a live session
+      # Long texts, large documents, pictures and full rooms, against the real
+      # relay: what is changed reaches the others or its author is told, and in
+      # both cases what is changed afterwards arrives. Also with an older engine
+      # in the same room.
+      shell: bento-step {0}
+      run: node scripts/test-sync-large.ts
 
     - name: session broadcast surface rig
       # startShow/endShow, the verb channel, and the audience's reception.

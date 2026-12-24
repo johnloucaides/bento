@@ -8,6 +8,10 @@
 import type { Catalog } from '../i18n.ts'
 
 export const de: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Diese Änderung ist zu groß, um live geteilt zu werden. Sie ist in dieser Kopie gespeichert, aber die anderen sehen sie nicht. Spätere Änderungen erreichen sie weiterhin.",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Der Sync-Server kann dieses Bild nicht annehmen: Es ist zu groß, oder es ist kein Platz mehr. Es ist in dieser Kopie gespeichert, aber die anderen sehen es nicht. Spätere Änderungen erreichen sie weiterhin.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Diese Live-Sitzung ist voll, daher hat Ihre letzte Änderung die Mitarbeitenden noch nicht erreicht. Sie bleibt in Ihrer Kopie und wird erneut gesendet, sobald die Sitzung wieder verbunden ist.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Die Live-Sitzung konnte Ihre letzte Änderung nicht speichern, daher hat sie die Mitarbeitenden noch nicht erreicht. Sie bleibt in Ihrer Kopie und wird erneut gesendet, sobald die Sitzung wieder verbunden ist.",
   "(edited)": "(bearbeitet)",
   "1 reply": "1 Antwort",
   "1 reply · last reply {time}": "1 Antwort · letzte Antwort {time}",
@@ -146,12 +150,10 @@ export const de: Catalog = {
   "Talk JSON copied": "JSON der Unterhaltung kopiert",
   "Talk replaced": "Unterhaltung ersetzt",
   "Talk with other copies of this file in real time, end-to-end encrypted": "In Echtzeit mit anderen Kopien dieser Datei sprechen, Ende-zu-Ende-verschlüsselt",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "Diese Änderung ist zu groß für die Live-Freigabe (max. etwa 1 MB). Sie ist in Ihrer Kopie gespeichert, aber Mitarbeitende sehen sie nicht.",
   "That is not a bento/talk document.": "Das ist kein bento/talk-Dokument.",
   "The browser did not allow copying.": "Der Browser hat das Kopieren nicht erlaubt.",
   "The bytes of this file are not in this copy.": "Der Inhalt dieser Datei ist in dieser Kopie nicht enthalten.",
   "The conversation so far, with no way back in": "Das bisherige Gespräch, ohne Weg zurück hinein",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "Die Live-Sitzung konnte diese Änderung nicht speichern. Sie ist in Ihrer Kopie gespeichert, aber Mitarbeitende sehen sie nicht.",
   "The live session refused a change. It’s saved in your copy.": "Die Live-Sitzung hat eine Änderung abgelehnt. Sie ist in Ihrer Kopie gespeichert.",
   "The next save writes this talk unencrypted: anyone who has the file can read it.": "Beim nächsten Speichern wird diese Unterhaltung unverschlüsselt geschrieben: Jeder, der die Datei hat, kann sie lesen.",
   "The passwords do not match.": "Die Passwörter stimmen nicht überein.",
@@ -170,7 +172,6 @@ export const de: Catalog = {
   "This is a reading copy: the conversation as it was saved. Nothing you do here changes it.": "Dies ist eine Lesekopie: das Gespräch, wie es gespeichert wurde. Nichts, was Sie hier tun, ändert es.",
   "This is a view-only copy. It follows the talk live but cannot write to it.": "Dies ist eine Nur-Ansicht-Kopie. Sie folgt der Unterhaltung live, kann aber nicht darin schreiben.",
   "This is the latest version.": "Dies ist die neueste Version.",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "Diese Live-Sitzung hat keinen Platz mehr. Ihre Änderung ist in Ihrer Kopie gespeichert, aber Mitarbeitende sehen sie nicht.",
   "This talk is live. Every copy of this file that is open joins it, end-to-end encrypted: the relay passes sealed messages it cannot read.": "Diese Unterhaltung ist live. Jede geöffnete Kopie dieser Datei nimmt daran teil, Ende-zu-Ende-verschlüsselt: Das Relay leitet versiegelte Nachrichten weiter, die es nicht lesen kann.",
   "This talk is locked": "Diese Unterhaltung ist gesperrt",
   "This talk is password-protected. Every save and every copy is written encrypted.": "Diese Unterhaltung ist passwortgeschützt. Jede Speicherung und jede Kopie wird verschlüsselt geschrieben.",

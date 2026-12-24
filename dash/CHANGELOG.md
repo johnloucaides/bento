@@ -25,7 +25,10 @@ milestones.
 - **Changes saved while you were not live reach the others later.** dash did not
   keep the edit history in the file. If two people changed their copies, saved,
   closed them and then went live together, each saw "Live" and neither got the
-  other's cells; the same after Stop sharing. Every save now keeps the history.
+  other's cells; the same after Stop sharing. A save now keeps the history,
+  in a short form when it is long. If it is too large even so, dash says so when
+  you save and when the file is opened again: edits you then make while not live
+  can be replaced by the others' versions.
   Values in rows, columns and sheets you deleted are left out of it.
   A workbook saved by an earlier version has none for its older changes, so the
   server dialog asks you to send everyone a new copy.
@@ -48,8 +51,7 @@ milestones.
   says that it follows the live session.
 - **A sheet you add or delete reaches everyone.** In a live session a new sheet
   reached only the people connected at that moment, and a deleted one nobody.
-  Someone who opens their copy later now gets both. A sheet of more than about
-  1 MB still reaches only the people connected.
+  Someone who opens their copy later now gets both.
 - **"Start from scratch…" reaches everyone in a live session, and so does its
   undo.** The others kept the old sheet, with blank columns mixed in, and after
   an undo the copies stayed different.
@@ -115,6 +117,23 @@ milestones.
   closed the file.
 - **A reconnect sends only what the sync server lacks.** It used to send the
   whole session's changes again each time, which could fill the room.
+- **Imported sheets reach the others.** A CSV or Excel file imported or dropped
+  into a live workbook stayed in your copy only, and nothing said so. It is now
+  shared like any other sheet, whatever its size, and you can undo it; importing
+  also no longer empties undo.
+- **Large changes no longer stop the ones after them.** A big paste, a big sheet
+  or a big workbook that was changed offline was refused by the sync server, and
+  everything you did afterwards stayed with you as well. They now go out in
+  parts. A single cell that is too large even so stays in your copy, dash tells
+  you, and your later changes still arrive.
+- **A sheet that is still arriving says so.** A large import takes a while to
+  reach the others. Until all of it is there, a line above the grid names the
+  sheet and how many rows are missing, also in a copy saved then. Your Share
+  button shows "Sending…", and closing the window asks first. People on an older
+  version of dash do not see that line.
+- **Changes made while the connection is gone arrive afterwards,** all of them
+  and each once. A long offline stretch could lose the oldest ones, and a new
+  person joining made everyone send everything again.
 
 ## [0.3.1] — 2026-12-20
 

@@ -959,7 +959,7 @@ export class Editor {
     // The relay refuses things the user can act on — too large, room full. For
     // the permanent codes their change stays in this copy and reaches nobody,
     // which they must be told rather than left to discover.
-    session.onNotice((n) => this.notice(syncNoticeText(n)))
+    session.onNotice((n) => this.notice(syncNoticeText(n), 12_000)) // three sentences to read
     this.collab.tryJoin()
     // a document REPLACED under us (Replace-from-JSON, a restored version) may
     // be a different document with different credentials
@@ -977,7 +977,7 @@ export class Editor {
    * window, above everything (a dialog included), announced politely, as
    * slides' toast is. The status line keeps the ambient first level.
    */
-  notice(msg: string): void {
+  notice(msg: string, ms = 3600): void {
     if (!msg) return
     let n = document.querySelector<HTMLElement>('.sp-notice')
     if (!n) {
@@ -989,7 +989,7 @@ export class Editor {
     n.textContent = msg
     n.classList.add('sp-on')
     clearTimeout((n as any)._t)
-    ;(n as any)._t = setTimeout(() => n?.classList.remove('sp-on'), 3600)
+    ;(n as any)._t = setTimeout(() => n?.classList.remove('sp-on'), ms)
   }
 
   /** The transient save status. `ms` is how long it stays up: a sentence the

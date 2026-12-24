@@ -11,6 +11,10 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "この変更は大きすぎてライブ共有できません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同期サーバーはこの画像を受け取れません。大きすぎるか、空き容量がありません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "この文書は開いたときに共有用の鍵を持っていなかったため、以前に渡したコピーはこの文書と合流できません。保存してから、全員に新しいコピーを送ってください。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "この文書を別のウィンドウでも開いている場合は、先にそのウィンドウを閉じてください。そちらで保存すると、この変更が元に戻ります。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "これは閲覧専用のコピーです。ライブセッションに追従するには、所有者が使っているサーバーを設定してください。",
@@ -540,11 +544,9 @@ export const ja: Catalog = {
   "Text": "テキスト",
   "Text and background color": "文字色と背景色",
   "Text formatting": "文字の書式",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "この変更はライブ共有には大きすぎます（上限は約 1 MB）。自分のコピーには保存されますが、共同編集者には表示されません。",
   "That file could not be read": "そのファイルは読み取れませんでした",
   "That file could not be read as an image": "そのファイルは画像として読み込めませんでした",
   "That file is not a bento/spaces document": "そのファイルは bento/spaces ドキュメントではありません",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "この画像はライブ共有には大きすぎます（上限は約 1 MB）。自分のコピーには保存されますが、共同編集者には表示されません。",
   "That is not a bento/spaces document": "これは bento/spaces の文書ではありません",
   "That is {n} files — importing them all may take a moment. Continue?": "{n} 個のファイルがあります。すべて読み込むには少し時間がかかります。続けますか？",
   "That needs to be an http or https address": "http または https のアドレスを入力してください",
@@ -560,7 +562,6 @@ export const ja: Catalog = {
   "The document block is not valid JSON — {detail}.": "ドキュメントブロックが正しい JSON ではありません — {detail}。",
   "The document, the editor and the search are all in this one file. Opening it needs nothing else — no server, no account, no install.": "文書もエディタも検索も、すべてこの 1 つのファイルに入っています。開くのに他は何も要りません。サーバーもアカウントもインストールも不要です。",
   "The images in these notes come to {size} so far, and they all travel inside the file. Keep embedding them?": "これらのノートの画像はすでに {size} あり、すべてファイルの中を一緒に運ばれます。埋め込みを続けますか？",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "ライブセッションがこの変更を保存できませんでした。自分のコピーには保存されますが、共同編集者には表示されません。",
   "The next save writes this space as plain, readable JSON — anybody who opens the file can read every page.": "次の保存で、このスペースはそのまま読める JSON として書き出されます。ファイルを開いた人は誰でも全ページを読めます。",
   "The page becomes a new file of its own: a whole space, with a new document id and none of this one’s sharing keys.": "そのページが独立した新しいファイルになります。ひとつの完全なスペースで、新しいドキュメント ID を持ち、このスペースの共有キーは一切引き継ぎません。",
   "The pages without the editing tools": "編集ツールのないページ表示",
@@ -591,7 +592,6 @@ export const ja: Catalog = {
   "This is a view-only copy — it follows the live session but can’t change this space.": "これは閲覧専用コピーです — ライブセッションに追従しますが、この Space は変更できません。",
   "This is not a bento/spaces document — {detail}.": "これは bento/spaces のドキュメントではありません — {detail}。",
   "This list": "この一覧",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "このライブセッションの容量がいっぱいです。変更は自分のコピーに保存されますが、共同編集者には表示されません。",
   "This page only": "このページだけ",
   "This space has no live session to follow": "この Space には追従できるライブセッションがありません",
   "This space has no pages.": "このスペースにはページがありません。",

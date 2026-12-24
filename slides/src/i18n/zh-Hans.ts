@@ -4,6 +4,8 @@
 import type { Catalog } from '../i18n'
 
 export const zhHans: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此更改太大，无法实时共享。它已保存在此副本中，但其他人看不到。之后的更改仍会送达他们。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同步服务器无法接收这张图片：图片太大，或空间已用完。它已保存在此副本中，但其他人看不到。之后的更改仍会送达他们。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文档打开时没有共享密钥，因此之前分发的副本无法与它会合。请先保存，再给每个人发送一份新副本。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文档还在另一个窗口中打开，请先关闭那个窗口。在那里保存会撤销这次更改。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "这是仅供查看的副本。要跟随实时会话，请设置其所有者使用的服务器。",
@@ -103,8 +105,6 @@ export const zhHans: Catalog = {
   "Got it": "知道了",
   "What’s new →": "更新内容 →",
   "Read the release notes for v{v} (opens in a new tab)": "查看 v{v} 的发行说明（在新标签页中打开）",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "该图片过大，无法实时共享（上限约 1 MB）。它已保存在你的副本中，但协作者不会看到它，也不会看到你在本次会话中之后的更改。请重新打开文稿以继续共享。",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "该更改过大，无法实时共享（上限约 1 MB）。它已保存在你的副本中，但协作者不会看到它，也不会看到你在本次会话中之后的更改。请重新打开文稿以继续共享。",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此实时会话空间已满，你的最新更改尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
   "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "实时会话无法保存你的最新更改，因此尚未送达协作者。它保留在你的副本中，会话重新连接时将再次发送。",
   "Too many changes at once — live sync is catching up.": "更改过多 — 实时同步正在追赶。",

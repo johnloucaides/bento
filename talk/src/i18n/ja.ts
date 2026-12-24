@@ -8,6 +8,10 @@
 import type { Catalog } from '../i18n.ts'
 
 export const ja: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "この変更は大きすぎてライブ共有できません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同期サーバーはこの画像を受け取れません。大きすぎるか、空き容量がありません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
   "(edited)": "（編集済み）",
   "1 reply": "返信 1 件",
   "1 reply · last reply {time}": "返信 1 件 · 最後の返信 {time}",
@@ -146,12 +150,10 @@ export const ja: Catalog = {
   "Talk JSON copied": "トークの JSON をコピーしました",
   "Talk replaced": "トークを置き換えました",
   "Talk with other copies of this file in real time, end-to-end encrypted": "このファイルのほかのコピーとリアルタイムで会話します（エンドツーエンド暗号化）",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "この変更はライブ共有には大きすぎます（上限は約 1 MB）。自分のコピーには保存されますが、共同編集者には表示されません。",
   "That is not a bento/talk document.": "これは bento/talk のドキュメントではありません。",
   "The browser did not allow copying.": "ブラウザーがコピーを許可しませんでした。",
   "The bytes of this file are not in this copy.": "このファイルの中身は、このコピーに含まれていません。",
   "The conversation so far, with no way back in": "これまでの会話のみ。あとから参加し直すことはできません",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "ライブセッションがこの変更を保存できませんでした。自分のコピーには保存されますが、共同編集者には表示されません。",
   "The live session refused a change. It’s saved in your copy.": "ライブセッションが変更を拒否しました。自分のコピーには保存されています。",
   "The next save writes this talk unencrypted: anyone who has the file can read it.": "次に保存すると、このトークは暗号化されずに書き込まれます。ファイルを持つ人は誰でも読めます。",
   "The passwords do not match.": "パスワードが一致しません。",
@@ -170,7 +172,6 @@ export const ja: Catalog = {
   "This is a reading copy: the conversation as it was saved. Nothing you do here changes it.": "これは読むためのコピーです。保存時点の会話がそのまま入っています。ここで何をしても内容は変わりません。",
   "This is a view-only copy. It follows the talk live but cannot write to it.": "これは閲覧専用コピーです。トークをライブで追いますが、書き込みはできません。",
   "This is the latest version.": "最新バージョンです。",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "このライブセッションの容量がいっぱいです。変更は自分のコピーに保存されますが、共同編集者には表示されません。",
   "This talk is live. Every copy of this file that is open joins it, end-to-end encrypted: the relay passes sealed messages it cannot read.": "このトークはライブです。開いているこのファイルのコピーはすべて、エンドツーエンド暗号化で参加します。リレーは、自身では読めない封印されたメッセージを中継するだけです。",
   "This talk is locked": "このトークはロックされています",
   "This talk is password-protected. Every save and every copy is written encrypted.": "このトークはパスワードで保護されています。保存もコピーもすべて暗号化して書き込まれます。",
