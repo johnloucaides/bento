@@ -12,8 +12,8 @@ downloaded copy can update itself (docs/jlbento-releases.md). It has no version 
 [bento.page](https://bento.page) and no entry in the release registry
 (`scripts/apps.mjs`). A file you build from this source is an unsigned local
 build. The site itself serves the current `main`. Pagination, styles,
-citations and math are all still moving. The format is not free to: see the
-last section.
+citations and math are all still moving, and the document format may still
+change. The app says so in its About window.
 
 It is developed in the open because the apps share one tree and one kernel, not
 because it is finished. Missing and rough behaviour is expected. For a finished
@@ -32,5 +32,6 @@ npm run build:single   # a local build; not a release
 
 `type/` is this app's ownership zone. Read `AGENTS.md`, `docs/PLATFORM.md` and
 `docs/PARALLEL-WORK.md` first; `kernel/` is a separate, serialized zone. The
-format is additive and permanent since 0.1.1, the first signed release: later
-versions must open every earlier file.
+format is meant to be additive. Until type leaves preview it may still change,
+but people keep files in it since 0.1.1, the first signed release: a change that
+stops an earlier file from opening needs a migration.
