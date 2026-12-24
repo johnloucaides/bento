@@ -74,7 +74,7 @@ services:
         name: Access-Control-Allow-Origin
         value: "*"
 
-  # A preview: no signed release yet (type/README.md).
+  # A preview (type/README.md).
   - type: web
     runtime: static
     name: jlbento-type

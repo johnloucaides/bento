@@ -14,6 +14,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-24
+
 - **You choose the sync server.** A new space no longer uses a server on its
   own: it connects to nothing until you enter the address of a server that you,
   or someone you trust, runs. Share now always shows which server is in use,
@@ -38,7 +40,9 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   address again. It does not switch on its own.
 - **Pictures come back after a live session has expired.** A copy that holds a
   picture the server no longer has now sends it again when it is opened.
-
+- **Large changes reach the others in a live session,** in parts when one
+  message can't carry them. What is too large even so stays in your copy,
+  spaces tells you, and your later changes still arrive.
 - **Typing while somebody else is in the space loses nothing.** Each change from
   another person drew the page again and took the caret away, so the rest of
   what you were typing went nowhere: in text, code, titles, table cells and
@@ -51,15 +55,6 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **Bold and other marked words no longer appear twice** when two people click
   out of the same paragraph at the same moment.
 - A table's plain-text copy, for apps without tables, arrives with its cells.
-
-- **A file too large to open is never replaced by the sample.** A file whose
-  document is over about 536 MB cannot be read by the browser. It used to open
-  as the built-in sample with no message, and saving then offered the sample
-  under the real file's name. Now it says the file is too large, opens nothing,
-  and offers an untouched copy.
-- **A save that could not be opened again is refused.** A document that has
-  grown past that size is not written: the file on disk stays as it was, and a
-  message says what to do.
 - **Big tables, pastes, undo and Replace no longer lose what you wrote.** Four
   ways this app could drop words with nothing said, all fixed; the file format
   is unchanged.

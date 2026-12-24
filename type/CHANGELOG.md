@@ -16,10 +16,15 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
-bento/type has not been released yet. Work before the first release is
-summarised in that release's entry rather than tracked here — add a block
-below once a change is user-visible in a shipped file.
+## [0.1.1] — 2026-12-24
 
+The first signed release, still a preview. A copy downloaded from the preview
+site before it (0.1.0) can now update itself.
+
+- **You choose the sync server.** A new document connects to nothing until you
+  enter the address of a server that you, or someone you trust, runs.
+- **Large changes reach the others in a live session,** in parts when one
+  message can't carry them.
 - **A file too large to open is never replaced by the sample.** A file whose
   document is over about 536 MB cannot be read by the browser. It used to open
   as the built-in sample with no message, and saving then offered the sample
