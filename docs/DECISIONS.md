@@ -9258,9 +9258,8 @@ Letters do not hang: moving every line's last letter out by its bearing is
 margin kerning, a separate feature with a different risk profile.
 
 **Print runs the same pass, in the print document.** `buildPrintDocument` stays
-a pure string function; `printDocument` applies the pass to the first page's
-flow and clones the result into the others, which are copies of the same flow at
-the same width. `printHtml()` — the scripted surface — therefore returns
+a pure string function; `printDocument` applies the pass to the one flow in the
+print frame, and the blocks of each page are copied from it. `printHtml()` — the scripted surface — therefore returns
 un-hung markup, by design.
 ## 2026-09-26 — Spaces adopts the kernel dialog and panel; spaces keeps panel persistence
 

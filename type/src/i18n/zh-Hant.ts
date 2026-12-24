@@ -525,4 +525,10 @@ export const zhHant: Catalog = {
   "This file could not be opened": "無法開啟此檔案",
   "Nothing has been changed. Close this tab rather than saving over it.": "未做任何變更。請關閉此分頁，不要覆寫儲存。",
   "Save an untouched copy…": "儲存原封不動的副本…",
+  "This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.": "這部分在開啟審閱後被編輯過，因此保持原樣。請再次選擇「校閱修訂…」以查看其目前內容。",
+  "{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.": "有 {n} 處在開啟審閱後被編輯過，因此保持原樣。請再次選擇「校閱修訂…」以查看其目前內容。",
+  "All changes resolved": "所有變更均已處理",
+  "{done} of {total} resolved": "已處理 {done}/{total}",
+  "This document could not be printed: {reason}": "無法列印此文件：{reason}",
+  "It is too large for this browser to lay out in pages.": "文件太大，此瀏覽器無法將其排成頁面。",
 }

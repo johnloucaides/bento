@@ -10,9 +10,11 @@
 //   · the printed page count is the one the editor computed — if print
 //     re-paginates, "page 14 paragraph 3" stops meaning anything, which is the
 //     entire reason a document like this is exchanged as PDF at all;
-//   · every page shows a WINDOW onto one shared flow, offset by that page's
-//     start. Slicing content per page would re-lay-out each fragment, and
-//     re-layout is exactly how printed pagination drifts from the screen;
+//   · the flow is in it ONCE, and every page is an empty WINDOW that says where
+//     in the flow it starts. The browser copies whole blocks into the windows
+//     (print.ts fillPages; test-type-print-pages-browser.mjs checks that they
+//     land where they were in the flow). With the flow in every page, 400 pages
+//     were 441 MB of HTML and ended the tab;
 //   · a footnote appears on the page its reference lands on, numbered in
 //     document order;
 //   · the page box is sized from the DOCUMENT's geometry, so a document set to
@@ -60,14 +62,14 @@ H('the printed pagination is the computed one');
   const pages = html.match(/class="t-page"/g)?.length ?? 0;
   ok(pages === metrics.pages.length, `one page box per computed page (${pages} of ${metrics.pages.length})`);
 
-  // each page offsets the SAME flow rather than slicing it
-  const offsets = [...html.matchAll(/class="t-body" style="margin-top:(-?\d+)px"/g)].map(m => +m[1]);
-  ok(offsets.length === metrics.pages.length, 'every page carries the flow');
-  ok(offsets.join() === metrics.pages.map(p => -p.start).join(),
-     `each page is offset by its own start (${offsets.join(', ')})`);
+  // each page says where in the ONE flow its window starts
+  ok(html.split('Governed by the laws of Sweden.').length === 2, 'the document is in there once, not once for each page');
+  const offsets = [...html.matchAll(/class="t-flow" data-start="([\d.]+)"/g)].map(m => +m[1]);
+  ok(offsets.join() === metrics.pages.map(p => p.start).join(),
+     `each page has a window at its own start (${offsets.join(', ')})`);
 
   // the window is the page's real extent, so it cannot cut a line in half
-  const heights = [...html.matchAll(/class="t-flow" style="height:([\d.]+)px/g)].map(m => +m[1]);
+  const heights = [...html.matchAll(/class="t-flow" data-start="[\d.]+" style="height:([\d.]+)px/g)].map(m => +m[1]);
   ok(heights[0] === 700 && heights[1] === 700,
      `interior pages are clipped at their break, not a nominal height (${heights[0]}, ${heights[1]})`);
   const contentH = LETTER.height - LETTER.marginTop - LETTER.marginBottom;

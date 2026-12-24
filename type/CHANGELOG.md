@@ -16,6 +16,20 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **Accept and Reject in "Review changes…" leave later work alone.** Pressing
+  either one put back the text from when the review was opened, and everything
+  typed since was lost. Each decision now touches only its own change. If that
+  part has been edited since, it stays as it is and type says so. ⌘Z takes back
+  a Reject.
+- **Undo no longer fills the memory.** Each step kept its own copy of the
+  document, so a document with many photos could crash after a few dozen edits.
+  Steps now share what did not change, and the oldest go once the history takes
+  too much memory. The newest step can always be undone.
+- **Long documents and photo reports print.** Every page carried a copy of the
+  whole document: about 400 pages ended the tab, and photos stopped printing
+  with no message. A page now holds only what is on it. If a document cannot be
+  printed, type tells you why.
+
 ## [0.1.1] — 2026-12-24
 
 The first signed release, still a preview. A copy downloaded from the preview
