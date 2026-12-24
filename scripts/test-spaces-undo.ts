@@ -422,5 +422,24 @@ const MB = 1024 * 1024
   ok(back >= 1 && back <= 3, `8 saves of a 13 MB deck keep ${back} steps, not all 8 copies`)
 }
 
+// ---- what the live session writes for itself is not a step ------------------
+console.log('\nthe session writes where a picture was uploaded')
+{
+  const s = new Store(load([page('a', 'A0')]))
+  s.goToPage('a')
+  s.commit(() => { s.doc.pages[0].blocks[0].html = 'A1' })
+  // as the session does it: a store without `record` gets a commit
+  const write = (fn: () => void) => (s.record ? s.record(fn) : s.commit(fn))
+  const upload = () => { if (!s.doc.blobs?.big) write(() => { (s.doc.blobs ??= {}).big = { key: 'k', mime: 'image/png', size: 9 } }) }
+  s.dirty = false
+  upload()
+  ok(s.dirty && !!s.doc.blobs?.big, 'it is in the document, and has to be saved')
+  s.undo(); upload()
+  ok(textOf(s, 'a') === 'A0' && !!s.doc.blobs?.big, 'undo takes back the last edit, not that')
+  ok(!s.canUndo && s.canRedo, '…and redo is still there after the session looks again')
+  s.redo()
+  ok(textOf(s, 'a') === 'A1' && !!s.doc.blobs?.big, '…and works')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

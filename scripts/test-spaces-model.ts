@@ -1843,7 +1843,8 @@ function fsTable(f: string): string {
   ok(wireCode.length > 0, 'editor.ts has a dedicated code-block host')
   ok(!/innerHTML/.test(wireCode) && /host\.textContent/.test(wireCode),
     'the code host is read as textContent — colour spans never reach the model')
-  ok(/escText\(text\)/.test(wireCode), 'and stored through escText')
+  ok(/b\.html = this\.typed\(host, b\.html\)/.test(wireCode) && /const html = hostHtml\(host\)/.test(ed)
+    && /isCode\(host\) \? escText\(host\.textContent \?\? ''\)/.test(read('livecaret.ts')), 'and stored through escText')
 
   // A code block is TEXT: Enter must insert a newline rather than split the
   // block, because the model is now read from textContent and a `<br>` or a

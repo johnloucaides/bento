@@ -87,6 +87,13 @@ jobs:
         # together at blur, and Replace all rewrote entities. Typed, dragged
         # and pasted in the packaged shell; judged by the file a save writes.
         run: node scripts/test-spaces-content-browser.mjs
+      - name: Two people in one space lose no letters, and undo gets past a picture, in Chromium
+        # Another person's change drew the page again and took the caret with
+        # it, so the rest of a word was typed nowhere; and the session wrote an
+        # uploaded picture's address as a step to undo, again after every undo.
+        # Two profiles of the packaged document over the real relay code: text,
+        # bold, code, titles, cells, footnotes, an input method, random typing.
+        run: node scripts/test-spaces-together-browser.mjs
       - name: id.bento.page passkey association files never publish a placeholder
         # scripts/well-known.mjs fills /.well-known/apple-app-site-association
         # and assetlinks.json from site-src/id-host/well-known/ for the rp,

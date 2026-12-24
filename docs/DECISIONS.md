@@ -18740,3 +18740,25 @@ and its mutant rig.
   from the first such edit until the box closes undo and redo are its own. Mixing them with the browser's steps lost
   text. Capping the lines of a pasted box instead was rejected: it costs the author text. Still the browser's, and
   slow: a heading or list over part of such a box, or a heading over a list of hundreds of items.
+
+## 2026-12-24 — bento/spaces: a remote change is drawn around the caret, and what the session writes is no undo step
+
+Repainting the page is still how a change from somebody else is shown. `changeEvents` is now `'remote'`, not
+`'page'`: `'page'` says that another page is in view, and everything bound to it (the side panel, presence) may
+start over, which a page that somebody is typing in must not.
+
+- **The element goes back, not only the caret** (`spaces/src/livecaret.ts`). The menu, the ghost text and the typing
+  run hold on to the element being typed in, so the old one is put into the new page with the new words in it. Painting
+  only the blocks that changed was rejected: numbering, footnotes, backlinks and rollups depend on other blocks.
+- **The caret follows its character**, found by comparing the text before and after. The merge's own positions
+  would be exact, but they count html and are not there for titles, cells and footnotes. In repeated letters the
+  caret can land by the wrong one of two equal letters; the words are still all there.
+- **An input method is waited for.** Touching its element cancels the word. Until it ends nothing is drawn, and
+  each input is merged into what the document says by then.
+- **Leaving a paragraph tidies only marks that were untidied there.** Two people doing it at once each rewrote the
+  same `<b>`, and a text merge keeps both insertions.
+- **`HostStore.record`** (optional) is for what the session writes for itself, today a blob's address. As a step to
+  undo, undo removed it and the next pass wrote it again, for ever. Undo in spaces keeps `blobs` for the same
+  reason it keeps `assets`. Slides and type have no `record` yet and still get a `commit`.
+- **Still last writer wins:** a table is one value, so two people typing in the same table at the same moment can
+  still lose a cell.
