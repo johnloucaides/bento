@@ -248,11 +248,17 @@ try {
     const never = 'https://pictures.test/never.png'
     const p = await open({ format: 'bento/type', version: 1, docId: 'print-never', title: 'Never', body: [{ id: 'a', kind: 'para', text: 'Before.' }, { id: 'i', kind: 'image', text: '', image: { src: never, alt: 'A missing picture' } },
       { id: 'j', kind: 'image', text: '', image: { src: svg(300, 100, 'teal') } }, { id: 'z', kind: 'para', text: 'After.' }] }, { never })
+    await p.evaluate(() => { window.__frames = 0; new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.nodeName === 'IFRAME') window.__frames++ }).observe(document.body, { childList: true }) })
+    setTimeout(() => void p.keyboard.press('ControlOrMeta+p').catch(() => {}), 2000)
     const from = Date.now(), html = await print(p, 16000), took = Date.now() - from
     ok(open.asked?.length > 0, 'a picture whose server never answers')
     ok(!!html && /Before\./.test(html) && /After\./.test(html) && html.includes('A missing picture') && html.includes('teal'), `the rest is printed (${html ? `after ${(took / 1000).toFixed(1)} s` : 'no dialog'})`)
+    ok(await p.evaluate(() => window.__frames) === 1, 'print pressed again during the wait does not make a second dialog')
     await p.waitForTimeout(1500)
     ok(await p.evaluate(() => document.querySelectorAll('iframe').length) === 0, 'and no frame is left behind')
+    await p.keyboard.press('ControlOrMeta+p')
+    await p.waitForTimeout(300)
+    ok(await p.evaluate(() => window.__frames) === 2, 'and afterwards it prints again')
     await p.context().close()
   }
 

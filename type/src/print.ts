@@ -394,20 +394,28 @@ function trimContents(block: HTMLElement, rows: Array<{ top: number; bottom: num
 const PATIENCE = 10_000;
 
 /**
- * Resolves when every picture has loaded or failed to, or at the time `by`.
- * One that has not come by then is given up, so that neither its copies nor
- * the print dialog go on waiting for it: its description is printed.
+ * Resolves when every picture has loaded or failed to. One from elsewhere that
+ * has not come at the time `by` is given up, so that neither its copies nor
+ * the print dialog go on waiting for it: its description is printed. One that is
+ * in the document always comes, however slow the machine.
  */
 async function pictures(d: Document, by: number): Promise<void> {
   let timer = 0;
+  const ended = (all: HTMLImageElement[]) => Promise.all(all.map(im => im.complete ? null
+    : new Promise(done => { im.addEventListener('load', done); im.addEventListener('error', done); })));
+  const all = Array.from(d.images), remote = all.filter(im => !/^(data|blob):/i.test(im.src));
+  const own = ended(all.filter(im => !remote.includes(im)));
   await Promise.race([
-    Promise.all(Array.from(d.images, im => im.complete ? null
-      : new Promise(done => { im.addEventListener('load', done); im.addEventListener('error', done); }))),
+    ended(remote),
     new Promise(done => { timer = window.setTimeout(done, Math.max(500, by - Date.now())); }),
   ]);
   clearTimeout(timer);
-  for (const im of Array.from(d.images)) if (!im.complete) im.removeAttribute('src');
+  for (const im of remote) if (!im.complete) im.removeAttribute('src');
+  await own;
 }
+
+/** A dialog is on its way: asked for again, there would be two. */
+let preparing = false;
 
 /**
  * Open the print dialog on the paginated document.
@@ -426,8 +434,9 @@ async function pictures(d: Document, by: number): Promise<void> {
  */
 export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions, failed: ((e: unknown) => void) | null,
                               sizeOf?: (blockId: string) => { w: number; h: number } | null): string {
+  if (preparing && !sizeOf) return '';
   const frame = document.createElement('iframe');
-  const fail = (e: unknown) => { frame.remove(); if (!failed) throw e; console.error(e); failed(e); };
+  const fail = (e: unknown) => { if (!sizeOf) preparing = false; frame.remove(); if (!failed) throw e; console.error(e); failed(e); };
   try {
     const html = buildPrintDocument(doc, metrics, opts);
     frame.setAttribute('data-bento-transient', '');
@@ -461,6 +470,7 @@ export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions
       const place = fillPages(d);
       await pictures(d, by);
       place();
+      preparing = false;
       win.focus();
       win.print();
       // leave it a moment: removing the frame during print cancels the job in
@@ -468,6 +478,7 @@ export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions
       setTimeout(() => frame.remove(), 1000);
     };
     // not on the frame's load event: one picture that never comes would hold it back for ever
+    preparing = true;
     setTimeout(() => void go().catch(fail), 60);
   } catch (e) { fail(e); }
   return '';
