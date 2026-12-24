@@ -34,7 +34,7 @@
 import './redlineview.css';
 import { registerPanel, type FeatureContext } from './features.ts';
 import { describe, type Change, type ChangeSet } from './redline.ts';
-import { accept, isDone, openSession, reject, stateOf, type Session } from './redlinelive.ts';
+import { accept, isDone, now, oneBlock, openSession, reject, stateOf, type Session } from './redlinelive.ts';
 import { uid } from './model.ts';
 import { t } from './i18n.ts';
 
@@ -135,18 +135,18 @@ export function showComparison(ctx: FeatureContext, o: {
  */
 function decide(ctx: FeatureContext, s: Session, changes: Change[], yes: boolean): void {
   const doc = () => ctx.store.doc;
-  const todo = changes.filter(c => !isDone(s, c, doc()));
+  const was = now(s, doc()), todo = changes.filter(c => !isDone(s, c, doc(), was));
   let left = todo.length;
   if (yes) left = accept(s, todo, doc());
-  else if (todo.some(c => stateOf(s, c, doc()) === 'open')) {
+  else if (todo.some(c => stateOf(s, c, doc(), was) === 'open')) {
     // Words and formatting in one paragraph are a step of that paragraph, as
     // typing is: undoing it leaves alone what others wrote elsewhere since.
-    const ids = new Set(todo.map(c => c.kind === 'text' || c.kind === 'format' ? c.blockId : null)), [id] = ids;
-    ctx.store.commit(d => { left = reject(s, todo, d); }, { scope: ids.size === 1 && id !== null ? { block: id } : 'doc' });
+    const id = oneBlock(s, todo);
+    ctx.store.commit(d => { left = reject(s, todo, d); }, { scope: id === null ? 'doc' : { block: id } });
     ctx.refresh();
   }
   repaint?.();
-  const total = s.set.changes.length, done = s.set.changes.filter(c => isDone(s, c, doc())).length;
+  const is = now(s, doc()), total = s.set.changes.length, done = s.set.changes.filter(c => isDone(s, c, doc(), is)).length;
   ctx.toast(left === 1 ? t('This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.')
     : left ? t('{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.', { n: left })
     : done === total ? t('All changes resolved') : t('{done} of {total} resolved', { done, total }));
@@ -200,8 +200,9 @@ function paint(host: HTMLElement, ctx: FeatureContext): void {
   }
   host.appendChild(bar);
 
+  const at = now(s, ctx.store.doc);
   for (const c of currentSet.changes) {
-    const done = isDone(s, c, ctx.store.doc), box = card(c, done);
+    const done = isDone(s, c, ctx.store.doc, at), box = card(c, done);
     const btns = el('div', 'btns');
     for (const [text, val] of [['Accept', true], ['Reject', false]] as const) {
       const b = el('button') as HTMLButtonElement;

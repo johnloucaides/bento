@@ -13,22 +13,26 @@
 //   accept  leaves the document alone: the change is already in it;
 //   reject  puts back what `base` had there, in `live`, once the place the
 //           change was seen at has been found again.
-// What a change is now is always READ from the document (`stateOf`), never
-// remembered, so undo, redo and other people's edits need no bookkeeping:
+// What a change is now is READ from the document (`stateOf`), so undo, redo and
+// other people's edits need no bookkeeping:
 //   open     still there as it was seen; it can be rejected
 //   back     the document already says what `base` said
 //   changed  neither: something in it was edited since. Rejecting it would lose
 //            that edit, so it is refused and the document is left as it is.
+// The rule for the panel: a change that nobody decided is shown as decided only
+// when the document really says there what `base` said.
+//
+// A cell of a table goes with its row or its column (redlinetable.ts).
 //
 // DOM-free; scripts/test-type-redline-live.ts drives it.
 
 import type { Mark } from './inline.ts';
-import type { Block, TypeDoc } from './model.ts';
-import { uid } from './model.ts';
+import { isList, uid, type Block, type TypeDoc } from './model.ts';
 import { normalize } from './mark-ranges.ts';
 import { ATOM_KEYS } from './blocksplice.ts';
 import { commentsOnEdit } from './comments.ts';
-import { diffTokens, redline, tokenize, type Change, type ChangeSet } from './redline.ts';
+import { redline, tokenize, type Change, type ChangeSet } from './redline.ts';
+import { Tables, contents, gridOf, setHead, tableOf, tablesHold } from './redlinetable.ts';
 import { share } from './undosnap.ts';
 
 export interface Session {
@@ -39,8 +43,16 @@ export interface Session {
   notes: Record<string, string>;
   set: ChangeSet;
   accepted: Set<string>;
-  /** what each rejection left in its block, for `isDone` */
-  rejected: Map<string, string | undefined>;
+  /** for `isDone`: what each rejection left in its block, and whether it was undone */
+  rejected: Map<string, { text?: string; undone: boolean }>;
+  /** tables whose header row was turned on or off: what it was in the snapshot, and when the review started */
+  heads: Array<{ table: string; was: boolean; seen: boolean }>;
+  cells?: Map<string, Block>;
+  order?: Map<string, number>;
+  /** the empty cells that rejecting put in a table */
+  made: Set<string>;
+  /** for each paragraph, how its words now line up with those seen and with the snapshot's */
+  lined: Map<string, { text: string; seen?: Kept; base?: Kept }>;
 }
 
 export type State = 'open' | 'back' | 'changed';
@@ -52,22 +64,40 @@ const CHANGED: Reading = { state: 'changed' };
 
 export function openSession(doc: TypeDoc, base: Block[], author: string): Session {
   const seen = share(doc.body), from = share(base);
+  const heads: Session['heads'] = [];
+  for (const table of new Set(seen.map(tableOf))) {
+    const a = table && gridOf(from, table), b = table && gridOf(seen, table);
+    if (a && b && a.head !== b.head) heads.push({ table, was: a.head, seen: b.head });
+  }
   return { docId: doc.docId, base: from, seen, notes: { ...doc.footnotes },
            set: redline({ docId: doc.docId, body: from }, { docId: doc.docId, body: seen }, { author }),
-           accepted: new Set(), rejected: new Map() };
+           accepted: new Set(), rejected: new Map(), heads, made: new Set(), lined: new Map() };
 }
 
-export const stateOf = (s: Session, c: Change, doc: TypeDoc): State => read(s, c, doc).state;
+/** The document as it is at one moment, looked up once for all the changes. */
+export interface Now { doc: TypeDoc; byId: Map<string, Block>; tables: Tables }
+export const now = (s: Session, doc: TypeDoc): Now => ({ doc, byId: new Map(doc.body.map(b => [b.id, b])), tables: new Tables(s.base, doc.body, s.made) });
+
+export const stateOf = (s: Session, c: Change, doc: TypeDoc, at = now(s, doc)): State => read(s, c, at).state;
 
 /**
- * Has this change been decided? A rejection counts for as long as the document
- * agrees: undoing it opens the change again, and redoing it closes it.
+ * Has this change been decided? A rejection counts until it is undone: that
+ * opens the change again, and redoing it closes it. The panel asks after every
+ * change to the document, so an undo is seen before anything is typed after it.
  */
-export function isDone(s: Session, c: Change, doc: TypeDoc): boolean {
+export function isDone(s: Session, c: Change, doc: TypeDoc, at = now(s, doc)): boolean {
   if (s.accepted.has(c.id)) return true;
-  const now = stateOf(s, c, doc);
-  if (now === 'back' || !s.rejected.has(c.id)) return now === 'back';
-  return now === 'changed' || (c.kind === 'text' && s.rejected.get(c.id) === find(doc.body, c.blockId)?.text);
+  const state = stateOf(s, c, doc, at), r = s.rejected.get(c.id);
+  if (!r) return state === 'back';
+  const left = state === 'back' || (c.kind === 'text' && r.text === at.byId.get(c.blockId)?.text);
+  if (left || state === 'open') r.undone = !left;
+  return !r.undone;
+}
+
+/** The one paragraph that rejecting these changes stays inside; null when it may reach further. */
+export function oneBlock(s: Session, changes: readonly Change[]): string | null {
+  const ids = new Set(changes.map(c => (c.kind === 'text' || c.kind === 'format' ? c.blockId : null)));
+  return ids.size === 1 && !s.heads.length ? [...ids][0] : null;
 }
 
 /**
@@ -75,8 +105,9 @@ export function isDone(s: Session, c: Change, doc: TypeDoc): boolean {
  * accepted, because what the person read on the card is no longer what is there.
  */
 export function accept(s: Session, changes: readonly Change[], doc: TypeDoc): number {
+  const at = now(s, doc);
   let left = 0;
-  for (const c of changes) if (stateOf(s, c, doc) === 'changed') left++; else s.accepted.add(c.id);
+  for (const c of changes) if (stateOf(s, c, doc, at) === 'changed') left++; else s.accepted.add(c.id);
   return left;
 }
 
@@ -88,27 +119,67 @@ export function accept(s: Session, changes: readonly Change[], doc: TypeDoc): nu
  */
 const ORDER: Record<Change['kind'], number> = { text: 0, format: 0, 'block-ins': 1, reorder: 2, 'block-del': 3 };
 export function reject(s: Session, changes: readonly Change[], d: TypeDoc): number {
-  let left = 0;
+  let left = 0, at = now(s, d);
   for (const c of [...changes].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])) {
-    const r = read(s, c, d);
-    if (r.reject) { r.reject(d); s.rejected.set(c.id, c.kind === 'text' ? find(d.body, c.blockId)?.text : undefined); }
-    else if (r.state === 'changed') left++;
+    const r = read(s, c, at);
+    if (r.state === 'changed') { left++; continue; }
+    if (r.reject) {
+      r.reject(d);
+      if (c.kind === 'reorder' || (c.kind !== 'text' && c.kind !== 'format' && tableOf(c.block))) at = now(s, d);
+      else {                                             // one block: no need to look everything up again
+        const b = find(d.body, c.blockId);
+        if (b) at.byId.set(b.id, b); else at.byId.delete(c.blockId);
+        at.tables = new Tables(s.base, d.body, s.made);
+      }
+    }
+    // `back` too: a cell that went with the row that an earlier one took out
+    s.rejected.set(c.id, { undone: false, text: c.kind === 'text' ? at.byId.get(c.blockId)?.text : undefined });
   }
+  heads(s, changes, d, at);
   // a document is never without a paragraph to type in
   if (!d.body.length) d.body.push({ id: uid(), kind: 'para', text: '' });
   return left;
 }
 
+/** The review does not list a header row turned on or off, so it goes back with the last change in its table, or in the document. */
+function heads(s: Session, changes: readonly Change[], d: TypeDoc, at: Now): void {
+  for (const { table, was, seen } of s.heads) {
+    if (gridOf(d.body, table)?.head !== seen) continue;
+    const mine = (c: Change) => (c.kind === 'reorder' ? c.to.some(id => tableOf(at.byId.get(id)) === table)
+      : tableOf(at.byId.get(c.blockId) ?? find(s.seen, c.blockId) ?? find(s.base, c.blockId)) === table);
+    const back = (c: Change) => !s.accepted.has(c.id) && isDone(s, c, d, at);
+    if (s.set.changes.every(c => !mine(c) || back(c)) && (changes.some(mine) || s.set.changes.every(c => s.accepted.has(c.id) || back(c)))) setHead(d.body, table, was);
+  }
+}
+
 const find = (body: readonly Block[], id: string): Block | undefined => body.find(b => b.id === id);
 
-function read(s: Session, c: Change, doc: TypeDoc): Reading {
+function read(s: Session, c: Change, at: Now): Reading {
+  const { doc } = at;
   if (c.kind === 'reorder') return readOrder(c, doc);
-  const live = find(doc.body, c.blockId);
+  const live = at.byId.get(c.blockId);
   if (c.kind === 'block-del') {
-    return live ? BACK : { state: 'open', reject: d => putBack(s.base, c.block, d) };
+    if (live) return BACK;
+    const table = tableOf(c.block);
+    if (!table) return { state: 'open', reject: d => { d.body.splice(placeFor(s, c.block, at), 0, share(c.block)); } };
+    const edit = at.tables.putIn(table, c.blockId, () => placeFor(s, s.base.find(b => tableOf(b) === table)!, at));
+    return edit ? { state: 'open', reject: d => { edit(d.body); } } : CHANGED;
   }
   if (c.kind === 'block-ins') {
     if (!live) return BACK;
+    const table = tableOf(live);
+    if (table && table === tableOf(c.block)) {
+      const edit = at.tables.takeOut(table, c.blockId, b => {
+        const seen = seenCell(s, b.id);
+        return seen ? contents(seen) === contents(b) && !noteEdited(s, b.notes, doc) : null;
+      });
+      return edit ? { state: 'open', reject: d => {
+        const was = [...d.body];
+        edit(d.body);
+        const here = new Set(d.body.map(b => b.id));
+        for (const b of was) if (!here.has(b.id)) commentsOnEdit(d, b.id, b.text, '');
+      } } : CHANGED;
+    }
     if (share(live, c.block) !== c.block || noteEdited(s, c.block.notes, doc)) return CHANGED;
     return { state: 'open', reject: d => {
       commentsOnEdit(d, live.id, live.text, '');         // a thread on it is detached, as for any deleted block
@@ -117,8 +188,10 @@ function read(s: Session, c: Change, doc: TypeDoc): Reading {
   }
   const base = find(s.base, c.blockId), seen = find(s.seen, c.blockId);
   if (!live || !base || !seen) return CHANGED;
-  return c.kind === 'text' ? readText(s, c, base, seen, live, doc) : readFormat(c, seen, live);
+  return c.kind === 'text' ? readText(s, c, base, seen, live, doc) : readFormat(s, c, seen, live);
 }
+
+const seenCell = (s: Session, id: string): Block | undefined => (s.cells ??= new Map(s.seen.filter(tableOf).map(b => [b.id, b]))).get(id);
 
 /** Has a footnote's own text been edited since? Taking its marker out would lose that. */
 const noteEdited = (s: Session, notes: Block['notes'], doc: TypeDoc): boolean =>
@@ -131,13 +204,27 @@ const put = (d: TypeDoc, live: Block, next: Block) => {
 
 // ───────────────────────────────────────────────────────── blocks
 
-/** Put a deleted block back, after the nearest block before it in the snapshot that is still here. */
-function putBack(base: Block[], block: Block, d: TypeDoc): void {
-  const k = base.findIndex(b => b.id === block.id);
-  const at = new Map(d.body.map((b, i) => [b.id, i]));
+/**
+ * Where a deleted block goes back: after the nearest block before it in the
+ * snapshot that is still here, and after what has been added to the table or
+ * the list that one is in, which it would cut in two.
+ */
+function placeFor(s: Session, block: Block, at: Now): number {
+  const body = at.doc.body, was = (s.order ??= new Map(s.base.map((b, i) => [b.id, i]))), k = was.get(block.id)!;
   let to = 0;
-  for (let i = k - 1; i >= 0; i--) if (at.has(base[i].id)) { to = at.get(base[i].id)! + 1; break; }
-  d.body.splice(to, 0, share(block));
+  for (let i = k - 1; i >= 0 && !to; i--) {
+    const near = at.byId.get(s.base[i].id), table = tableOf(s.base[i]);
+    // (a table is here as long as it has cells, even if none of them is the snapshot's)
+    if (near) to = body.indexOf(near) + 1;
+    else if (table && at.tables.has(table)) to = body.findIndex(b => tableOf(b) === table) + 1;
+  }
+  for (; to > 0 && to < body.length; to++) {
+    const a = body[to - 1], b = body[to];
+    if (tableOf(a) && tableOf(a) === tableOf(b)) continue;
+    if (isList(a.kind) && isList(b.kind) && !isList(block.kind) && !(was.get(b.id)! > k)) continue;
+    break;
+  }
+  return to;
 }
 
 function readOrder(c: Extract<Change, { kind: 'reorder' }>, doc: TypeDoc): Reading {
@@ -146,33 +233,122 @@ function readOrder(c: Extract<Change, { kind: 'reorder' }>, doc: TypeDoc): Readi
   const from = c.from.filter(id => here.has(id)), to = c.to.filter(id => here.has(id));
   if (now === from.join()) return BACK;
   if (now !== to.join()) return CHANGED;                 // moved again since
-  return { state: 'open', reject: d => {
-    // a block that is not part of this stays behind the one it follows
-    const head: Block[] = [], runs = new Map<string, Block[]>();
-    let run = head;
-    for (const b of d.body) {
-      if (ours.has(b.id)) runs.set(b.id, run = [b]); else run.push(b);
-    }
-    d.body = [...head, ...from.flatMap(id => runs.get(id)!)];
-  } };
+  // a block that is not part of this stays behind the one it follows; a row
+  // added at the top of a table, in front of the rest of it
+  const head: Block[] = [], runs = new Map<string, Block[]>();
+  let run = head, top: Block[] = [];
+  for (const b of doc.body) {
+    const table = tableOf(b);
+    if (top.length && table !== tableOf(top[0])) { run.push(...top); top = []; }
+    if (ours.has(b.id)) { runs.set(b.id, run = [...top, b]); top = []; }
+    else if (table && table !== tableOf(run.at(-1))) top.push(b);
+    else run.push(b);
+  }
+  run.push(...top);
+  const next = [...head, ...from.flatMap(id => runs.get(id)!)];
+  return tablesHold(doc.body, next) ? { state: 'open', reject: d => { d.body = next; } } : CHANGED;
 }
 
 // ───────────────────────────────────────────────────────── places in edited text
 
 /** The stretches of `from` that are unchanged in `to`: [start, end, start in `to`]. */
-function kept(from: string, to: string): Array<[number, number, number]> {
-  if (from === to) return [[0, from.length, 0]];
-  const out: Array<[number, number, number]> = [];
-  let a = 0, b = 0;
-  for (const { op, tokens } of diffTokens(tokenize(from), tokenize(to))) {
-    const n = tokens.reduce((s, x) => s + x.length, 0);
-    if (op === 'eq') out.push([a, a + n, b]);
-    if (op !== 'ins') a += n;
-    if (op !== 'del') b += n;
+type Kept = Array<[number, number, number]>;
+
+/** Words to compare with each other, in pairs: past the first a stretch is cut at words that stand in it once, past the second it is taken as rewritten. */
+const MANY_PAIRS = 2e5, MOST_PAIRS = 9e6;
+
+/** Pair the words a[i0, i1) with b[j0, j1), in order. The words around the two stretches are pairs already. */
+function lineUp(a: ReadonlyArray<{ w: string }>, b: ReadonlyArray<{ w: string }>, i0: number, i1: number, j0: number, j1: number, pairs: Array<[number, number]>): void {
+  while (i0 < i1 && j0 < j1 && a[i0].w === b[j0].w) pairs.push([i0++, j0++]);
+  let e = 0;
+  while (i0 < i1 - e && j0 < j1 - e && a[i1 - 1 - e].w === b[j1 - 1 - e].w) e++;
+  const n = i1 - e - i0, m = j1 - e - j0;
+  const cuts = n * m > MANY_PAIRS ? landmarks(a, b, i0, i0 + n, j0, j0 + m) : [];
+  if (cuts.length) {
+    let i = i0, j = j0;
+    for (const [x, y] of [...cuts, [i0 + n, j0 + m]]) {
+      if (x < i || y < j) continue;                      // paired already
+      lineUp(a, b, i, x, j, y, pairs);
+      if (x < i0 + n) pairs.push([x, y]);
+      i = x + 1; j = y + 1;
+    }
+  } else if (n && m && n * m <= MOST_PAIRS) {
+    // best[i,j]: what the rest is worth; next[i,j]: when the two words before are a pair
+    const w = m + 1, K = n + m + 2, best = new Int32Array((n + 1) * w), next = new Int32Array((n + 1) * w);
+    next[n * w + m] = 1;
+    const pair = (i: number, j: number) => (a[i0 + i].w === b[j0 + j].w ? K + next[(i + 1) * w + j + 1] : -1);
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+      const p = pair(i, j), v = Math.max(best[(i + 1) * w + j], best[i * w + j + 1], p);
+      best[i * w + j] = v;
+      next[i * w + j] = p < 0 ? v : Math.max(v, p + 1);
+    }
+    let i = 0, j = 0, joined = true;
+    while (i < n && j < m) {
+      const p = pair(i, j);
+      if (p >= 0 && (joined ? p + 1 === next[i * w + j] : p === best[i * w + j])) { pairs.push([i0 + i++, j0 + j++]); joined = true; continue; }
+      if (best[(i + 1) * w + j] === best[i * w + j]) i++; else j++;
+      joined = false;
+    }
   }
+  for (let k = e; k > 0; k--) pairs.push([i1 - k, j1 - k]);
+}
+
+/** The words that stand once in each stretch, as pairs: the longest row of them that is in the same order in both. */
+function landmarks(a: ReadonlyArray<{ w: string }>, b: ReadonlyArray<{ w: string }>, i0: number, i1: number, j0: number, j1: number): Array<[number, number]> {
+  const once = (x: typeof a, from: number, to: number) => {
+    const at = new Map<string, number>();
+    for (let i = from; i < to; i++) at.set(x[i].w, at.has(x[i].w) ? -1 : i);
+    return at;
+  };
+  const other = once(b, j0, j1), row: Array<{ i: number; j: number; back: number }> = [], ends: number[] = [];
+  for (const [w, i] of once(a, i0, i1)) {
+    const j = other.get(w) ?? -1;
+    if (i < 0 || j < 0) continue;
+    let lo = 0, hi = ends.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (row[ends[mid]].j < j) lo = mid + 1; else hi = mid; }
+    row.push({ i, j, back: lo ? ends[lo - 1] : -1 });
+    ends[lo] = row.length - 1;
+  }
+  const out: Array<[number, number]> = [];
+  for (let k = ends.at(-1) ?? -1; k >= 0; k = row[k].back) out.push([row[k].i, row[k].j]);
+  return out.reverse();
+}
+
+/**
+ * Lined up by WORDS: a space is only the same space beside a word that is the
+ * same, or a word put back would land beside another space of the same line.
+ * Of two ways to keep as many words, the one that keeps more of them together.
+ */
+function kept(from: string, to: string): Kept {
+  if (from === to) return [[0, from.length, 0]];
+  const words = (s: string) => Array.from(s.matchAll(/\S+/g), m => ({ w: m[0], at: m.index!, end: m.index! + m[0].length }));
+  const a = words(from), b = words(to), pairs: Array<[number, number]> = [];
+  lineUp(a, b, 0, a.length, 0, b.length, pairs);
+
+  const out: Kept = [], before = (x: typeof a, t: string, i: number) => t.slice(i ? x[i - 1].end : 0, x[i]?.at ?? t.length);
+  pairs.forEach(([i, j], k) => {
+    const last = pairs[k - 1], p = before(a, from, i), q = before(b, to, j);
+    if (last && last[0] === i - 1 && last[1] === j - 1 && p === q) out.at(-1)![1] = a[i].end;
+    else {
+      let c = 0;
+      while (c < p.length && c < q.length && p.at(-1 - c) === q.at(-1 - c)) c++;
+      out.push([a[i].at - c, a[i].end, b[j].at - c]);
+    }
+    const y = before(a, from, i + 1), z = before(b, to, j + 1), then = pairs[k + 1];
+    if (then && then[0] === i + 1 && then[1] === j + 1 && y === z) return;
+    let c = 0;
+    while (c < y.length && y[c] === z[c]) c++;
+    out.at(-1)![1] += c;
+  });
   return out;
 }
-type Kept = ReturnType<typeof kept>;
+
+/** `kept` for a paragraph as it is now, made again only when its text has changed. */
+function lined(s: Session, was: 'seen' | 'base', b: Block, live: Block): Kept {
+  let l = s.lined.get(live.id);
+  if (l?.text !== live.text) s.lined.set(live.id, l = { text: live.text });
+  return l![was] ??= kept(b.text, live.text);
+}
 
 /**
  * Where `words`, which were at `from`, are now, if they are still in one piece.
@@ -218,18 +394,24 @@ function readText(s: Session, c: Extract<Change, { kind: 'text' }>, base: Block,
   for (const o of s.set.changes) if (o.kind === 'text' && o.blockId === c.blockId && o.at < c.at) at += o.added.length - o.removed.length;
   const end = at + c.added.length, baseEnd = c.at + c.removed.length;
 
-  const inSeen = kept(seen.text, live.text);
+  const inSeen = lined(s, 'seen', seen, live);
   let now = c.added ? whereIs(inSeen, at, c.added, live.text) : null;
-  const was = c.removed ? whereIs(kept(base.text, live.text), c.at, c.removed, live.text) : null;
-  // Words that were deleted are back if they are where they were taken from: the
-  // same word may stand beside the place. Words that were replaced and their
-  // replacement can both be found when one holds the other; the longer is there.
-  if (was && (c.added ? !now || (was[0] <= now[0] && now[1] <= was[1]) : refilled(inSeen, at, c.removed, was, seen.text, live.text))) return BACK;
+  if (live.text !== seen.text) {
+    const inBase = () => lined(s, 'base', base, live);
+    // (lined up with the snapshot only when that can matter: it is the slow one)
+    const was = c.removed && live.text.includes(c.removed.trim()) && (!now || c.removed.includes(c.added.trim()))
+      ? whereIs(inBase(), c.at, c.removed, live.text) : null;
+    // Words that were replaced and their replacement can both be found when one holds the other; the longer is there.
+    if (was && now && was[0] <= now[0] && now[1] <= was[1]) return BACK;
+    // Otherwise what was removed is back when it is where it was taken from (the
+    // same words may stand elsewhere) and nothing of what was added is left.
+    if (was && !now && !remains(inSeen, at, end, seen.text, was)
+      && (inGap(inSeen, at, end, c.removed, was, live.text) || (!c.added && doubled(inSeen, at, c.removed, seen.text, live.text)))) return BACK;
+    if (!c.removed && !now && !remains(inSeen, at, end, seen.text) && meet(inBase(), c.at, base.text, live.text)) return BACK;
+  }
   if (!c.added) {
     const p = pointAt(inSeen, at) ?? (seen.text ? null : 0);
     if (p !== null) now = [p, p];
-  } else if (!now && !c.removed && meet(kept(base.text, live.text), c.at, base.text, live.text)) {
-    return BACK;                                         // an insertion, taken out again
   }
   if (!now) return CHANGED;
   const [from, to] = now;
@@ -240,12 +422,25 @@ function readText(s: Session, c: Extract<Change, { kind: 'text' }>, base: Block,
   return { state: 'open', reject: d => put(d, live, restore(base, c.at, baseEnd, seen, live, from, to, d)) };
 }
 
-/** Are these deleted words, found at `was`, in the gap that has opened at the place `at`, or more often beside it than they were? */
-function refilled(k: Kept, at: number, words: string, was: [number, number], seen: string, live: string): boolean {
-  const l = k.filter(([a]) => a < at).at(-1), r = k.find(([, e]) => e > at);
-  const from = l ? l[2] + Math.min(l[1], at) - l[0] : 0, to = r ? r[2] + Math.max(r[0], at) - r[0] : live.length;
-  const core = words.trim() || words, a = was[0] + words.indexOf(core), p = pointAt(k, at);
-  return (from <= a && a + core.length <= to) || (p !== null && !!words.trim() && repeats(live, p, core) > repeats(seen, at, core));
+/** Is a word of [at, end) still there, other than in the stretch `but`? */
+const remains = (k: Kept, at: number, end: number, seen: string, but: [number, number] = [0, 0]): boolean => k.some(([a, e, b]) => {
+  for (const m of seen.slice(Math.max(a, at), Math.max(a, at, Math.min(e, end))).matchAll(/\S+/g)) {
+    const x = b + Math.max(a, at) - a + m.index!;
+    if (x < but[0] || x >= but[1]) return true;
+  }
+  return false;
+});
+/** Are these words, found at `was`, in the gap that has opened where [at, end) was? */
+function inGap(k: Kept, at: number, end: number, words: string, was: [number, number], live: string): boolean {
+  const l = k.filter(([a]) => a < at).at(-1), r = k.find(([, e]) => e > end);
+  const from = l ? l[2] + Math.min(l[1], at) - l[0] : 0, to = r ? r[2] + Math.max(r[0], end) - r[0] : live.length;
+  const core = words.trim() || words, a = was[0] + words.indexOf(core);
+  return from <= a && a + core.length <= to;
+}
+/** Or do they stand beside the place more often than they did? */
+function doubled(k: Kept, at: number, words: string, seen: string, live: string): boolean {
+  const p = pointAt(k, at), core = words.trim();
+  return p !== null && !!core && repeats(live, p, core) > repeats(seen, at, core);
 }
 /** How many times in a row `words` stand on either side of the place `at`. */
 function repeats(text: string, at: number, words: string): number {
@@ -319,7 +514,7 @@ function less(from: number, to: number, cuts: readonly Mark[]): Array<[number, n
 }
 
 /** What a formatting change did, range by range, looked up in the block as it is now. */
-function readFormat(c: Extract<Change, { kind: 'format' }>, seen: Block, live: Block): Reading {
+function readFormat(s: Session, c: Extract<Change, { kind: 'format' }>, seen: Block, live: Block): Reading {
   const was = JSON.stringify(c.before), now = JSON.stringify(live.marks ?? []);
   if (live.text === seen.text) {
     if (now === was) return BACK;
@@ -329,7 +524,7 @@ function readFormat(c: Extract<Change, { kind: 'format' }>, seen: Block, live: B
       put(d, live, next);
     } };
   }
-  const k = kept(seen.text, live.text);
+  const k = lined(s, 'seen', seen, live);
   const ranges: Array<{ m: Mark; on: boolean; from: number; to: number }> = [];
   const states = new Set<State>();
   const look = (list: readonly Mark[], other: readonly Mark[], on: boolean) => {

@@ -74,6 +74,37 @@ try {
     await p.done()
   })
 
+  await part('undone, then edited', async () => {
+    const p = await reviewed()
+    await button(p, 'Reject'); await press(p, `${MOD}+z`)
+    await type(p, 0, 26, 'full ')
+    eq((await cards(p)).map((c) => c[1]), [false, false], 'a Reject that was undone is to be decided again, also when its words are edited then')
+    await p.done()
+  })
+
+  await part('table', async () => {
+    const cell = (id, head) => ({ id, kind: 'cell', text: id, cell: { table: 't', cols: 2, ...(head ? { head: true } : {}) } })
+    const rows = (p) => p.evaluate(() => [...document.querySelectorAll('#paper tr')].map((r) => [...r.cells].map((c) => c.textContent)))
+    const was = [['a1', 'b1'], ['a2', 'b2'], ['a3', 'b3']], cells = [cell('a1', true), cell('b1', true), cell('a2'), cell('b2'), cell('a3'), cell('b3')]
+    const p = await open({ body: [P('a', 'Fees'), ...cells, P('z', 'end')] })
+    const before = await body(p)
+    const add = async (what) => { await p.evaluate(() => window.__mk.select(1, 1)); await p.waitForFunction((t) => { const b = [...document.querySelectorAll('button')].find((b) => b.textContent === t && b.offsetParent); b?.click(); return !!b }, what); await p.waitForTimeout(50) }
+    await press1(p, 'snap')
+    await add('Add column'); await add('Add row')
+    await press1(p, 'review')
+    eq((await rows(p)).map((r) => r.length), [3, 3, 3, 3], 'a column and a row added')
+    const added = await body(p)
+    await button(p, 'Reject')
+    ok(new Set((await rows(p)).map((r) => r.length)).size === 1, 'rejecting one cell leaves full rows')
+    await press(p, `${MOD}+z`)
+    eq(await body(p), added, 'and is undone in one step')
+    await button(p, 'Reject all')
+    eq([await rows(p), await body(p)], [was, before], "Reject all gives the snapshot's table")
+    ok(/All changes resolved/.test(await said(p)), `and says so: "${await said(p)}"`)
+    eq((await save(p)).body.filter((b) => b.cell).map((b) => [b.text, b.cell.cols]), cells.map((b) => [b.text, 2]), 'in the saved file')
+    await p.done()
+  })
+
   await part('together', async () => {
     const a = await reviewed(), b = await tab(a)
     const settle = async (from, to) => {

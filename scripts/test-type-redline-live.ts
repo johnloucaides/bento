@@ -14,7 +14,13 @@
 //   2. a change edited since is refused, and the document is not touched;
 //   3. with nothing written since, rejecting all still gives the snapshot;
 //   4. at random: no later word is ever lost, a rejected change reads as back,
-//      and the document before the rejection reads as open again (undo).
+//      and the document before the rejection reads as open again (undo);
+//   5. a table keeps full rows and columns, whatever is decided and in whatever
+//      order, and nothing is put back in the middle of one;
+//   6. a change that nobody decided is never shown as decided unless what the
+//      snapshot had there is there.
+// The random parts for 5 and 6 are checked against a model of their own: rows
+// and columns with names, and words that each occur once.
 import { register } from 'node:module';
 register('./lib/ts-resolve-hooks.mjs', import.meta.url);
 const { openSession, reject, accept, isDone, stateOf } = await import('../type/src/redlinelive.ts');
@@ -170,6 +176,112 @@ H('formatting, markers, formulas and comments');
   ok(!!c2 && c2.orphan === true && c2.messages.length === 1, 'one on a paragraph that is taken out is detached, not lost', c2);
 }
 
+const C = (id: string, cols: number, head = false): Block => ({ id, kind: 'cell', text: id, cell: { table: 't', cols, ...(head ? { head: true } : {}) } });
+/** a table of these rows ('a1 b1/a2 b2'), its first one a header */
+const T = (rows: string): Block[] => rows.split('/').flatMap((r, i, all) => r.split(' ').map(id => C(id, all[0].split(' ').length, i === 0)));
+/** the table as it is drawn: rows, or what is wrong with it */
+const drawn = (body: Block[], table = 't'): string => {
+  const cells = body.filter(b => b.cell?.table === table), at = body.indexOf(cells[0]), cols = cells[0]?.cell!.cols;
+  if (!cells.length) return '';
+  if (cells.some((c, i) => body[at + i] !== c)) return 'IN PIECES ' + body.map(b => b.text).join(' ');
+  if (cells.some(c => c.cell!.cols !== cols) || cells.length % cols) return 'NOT FULL ' + cells.map(c => `${c.text}:${c.cell!.cols}`).join(' ');
+  return Array.from({ length: cells.length / cols }, (_, r) => cells.slice(r * cols, (r + 1) * cols).map(c => (c.text || '-') + (c.cell!.head ? '*' : '')).join(' ')).join('/');
+};
+const setTable = (d: TypeDoc, rows: string) => {
+  const at = d.body.findIndex(b => b.cell), was = new Map(d.body.map(b => [b.id, b]));
+  const n = d.body.filter(b => b.cell).length;
+  d.body.splice(at, n, ...T(rows).map(c => ({ ...(was.get(c.id) ?? c), cell: c.cell })));
+};
+
+H('tables');
+{
+  const base = [P('p', 'P'), ...T('a1 b1/a2 b2/a3 b3'), P('q', 'Q'), P('z', 'Z')];
+  const all = (what: string, edit: (d: TypeDoc) => void, b = base) => {
+    const r = review(b, edit);
+    ok(r.no(...r.s.set.changes) === 0 && JSON.stringify(r.d.body) === JSON.stringify(b), `reject all after ${what} gives the snapshot's table`, drawn(r.d.body));
+  };
+  all('Add column', d => setTable(d, 'a1 b1 n1/a2 b2 n2/a3 b3 n3'));
+  all('Add row', d => setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'));
+  all('both', d => setTable(d, 'a1 b1 n1/a2 b2 n2/a3 b3 n3/m1 m2 m3'));
+  all('a column taken out', d => setTable(d, 'b1/b2/b3'));
+  all('a row and a column taken out, another of each put in', d => setTable(d, 'n1 b1/n3 b3/m1 m2'));
+  all('its first row taken out', d => setTable(d, 'a2 b2/a3 b3'));
+  all('the header row turned off, with a row added', d => { setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'); for (const c of d.body) if (c.cell) delete c.cell.head; });
+  all('the header row turned off, with words elsewhere', d => { type(d, 'q', 1, ' more'); type(d, 'a1', 2, ' more'); for (const c of d.body) if (c.cell) delete c.cell.head; });
+  all('the table deleted', d => { d.body.splice(1, 6); });
+  all('the table deleted with what is around it', d => { d.body.splice(0, 7, P('n', 'N')); });
+  all('a table put in', d => { d.body.splice(1, 0, ...T('x1 y1/x2 y2').map(c => ({ ...c, cell: { ...c.cell!, table: 'u' } }))); });
+  all('the table moved, with a column added', d => { setTable(d, 'a1 b1 n1/a2 b2 n2/a3 b3 n3'); d.body.push(d.body.shift()!); });
+  all('its rows put in another order, with a column added', d => setTable(d, 'a1 b1 n1/a3 b3 n3/a2 b2 n2'));
+
+  let r = review(base, d => setTable(d, 'a1 b1 n1/a2 b2 n2/a3 b3 n3'));
+  r.no(r.of('block-ins', 'n2'));
+  ok(drawn(r.d.body) === 'a1* b1*/a2 b2/a3 b3' && r.s.set.changes.every(c => isDone(r.s, c, r.d)), 'rejecting one cell of a new column takes out the column, and its other cells are decided with it', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1 b1/n1 n2/a2 b2/a3 b3'), d => setTable(d, 'a1 b1 L1/n1 n2 L2/a2 b2 L3/a3 b3 L4'));
+  for (const c of r.d.body) if (c.id === 'L2') c.text = '';
+  r.no(r.of('block-ins', 'n1'));
+  ok(drawn(r.d.body) === 'a1* b1* L1*/a2 b2 L3/a3 b3 L4', 'a new row goes out of a table that has got a column since', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1 b1/a3 b3'), d => setTable(d, 'a1 L1 b1/a3 L3 b3/L4 L5 L6'));
+  r.no(r.of('block-del', 'b2'));
+  ok(drawn(r.d.body) === 'a1* L1* b1*/a2 - b2/a3 L3 b3/L4 L5 L6', 'a deleted row goes back into one that has got a column and a row since, with an empty cell', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1/a3'), d => setTable(d, 'a1/L1/a3'));
+  r.no(r.of('block-del', 'b2'));
+  ok(drawn(r.d.body) === 'a1* b1*/a2 b2/L1 -/a3 b3', 'a cell whose row and column have both gone brings both back', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1 b1 n1/a2 b2 n2/a3 b3 n3'), d => type(d, 'n2', 2, ' LATER'));
+  const was = JSON.stringify(r.d);
+  ok(r.no(...r.s.set.changes) === 3 && JSON.stringify(r.d) === was, 'a new column with something written in it since is refused whole', drawn(r.d.body));
+
+  // what is put back beside a table or a list
+  r = review(base, d => { d.body.splice(7, 1); setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'); });
+  r.no(r.of('block-del', 'q'));
+  ok(texts(r.d).join(' ') === 'P a1 b1 a2 b2 a3 b3 n1 n2 Q Z', 'a paragraph goes back behind the row that the table has got, not into the table', texts(r.d));
+  const li = (id: string): Block => ({ id, kind: 'ol', text: id });
+  r = review([li('l1'), li('l2'), P('q', 'Q'), P('z', 'Z')], d => { d.body.splice(2, 1, li('n1'), li('n2')); });
+  r.no(r.of('block-del', 'q'));
+  ok(texts(r.d).join(' ') === 'l1 l2 n1 n2 Q Z', 'and behind the items that a list has got', texts(r.d));
+  r = review([li('l1'), P('q', 'Q'), li('l2')], d => { d.body.splice(1, 1); });
+  r.no(r.of('block-del', 'q'));
+  ok(texts(r.d).join(' ') === 'l1 Q l2', 'but between two lists that it stood between', texts(r.d));
+}
+
+H('undecided is not decided');
+{
+  let r = review([P('a', 'The rent is due monthly.')], d => type(d, 'a', 4, 'full rent payable ', 5), d => type(d, 'a', 'payable', 'now '));
+  ok(r.state(r.of('text')) === 'changed' && !isDone(r.s, r.of('text'), r.d), 'a word typed inside an addition does not decide it', r.of('text'));
+  r = review([P('a', 'one two three')], d => type(d, 'a', 4, 'big fat '));
+  const c = r.of('text'), before = copy(r.d);
+  r.no(c);
+  const after = copy(r.d);
+  ok(isDone(r.s, c, after) && !isDone(r.s, c, before), 'rejected, then undone: to be decided again');
+  type(before, 'a', 8, 'very ');
+  ok(!isDone(r.s, c, before), 'and still so when its words are edited after the undo', texts(before));
+  ok(isDone(r.s, c, after), 'redone, it is decided');
+  type(after, 'a', 4, 'new ');
+  ok(isDone(r.s, c, after), 'and stays decided when something is typed there after that');
+  for (const [a, b, l, want] of [
+    ['Alpha beta one two three four gamma delta epsilon zeta', 'Alpha beta gamma delta epsilon zeta', 'Alpha new beta other epsilon more zeta', 'Alpha new beta one two three four other epsilon more zeta'],
+    ['a b one two c d', 'a b c d', 'a x b y d', 'a x b one two y d'],
+  ]) {
+    r = review([P('a', a)], d => { at(d, 'a').text = b; }, d => { at(d, 'a').text = l; });
+    r.no(r.of('text'));
+    ok(at(r.d, 'a').text === want, 'deleted words go back behind the word they followed', at(r.d, 'a').text);
+  }
+}
+
+H('a long document');
+{
+  // what the panel asks after every key; it lined up every paragraph again: 10 s here
+  let n = 0;
+  const base = Array.from({ length: 20 }, (_, i) => P(`p${i}`, Array.from({ length: 2000 }, () => `w${(n = (n * 7919 + 13) % 4001) % 500}`).join(' ')));
+  const spread = (t: string, w: string) => { const x = t.split(' '); for (const at of [30, 700, 1400, 1900]) x.splice(at, 0, w + at); return x.join(' '); };
+  const r = review(base, d => { for (const b of d.body) b.text = spread(b.text, 'NEW'); }, d => { for (const b of d.body) b.text = spread(b.text, 'LATER'); });
+  const ask = () => r.s.set.changes.filter(c => isDone(r.s, c, r.d)).length;
+  ask();
+  type(r.d, 'p3', 0, 'x ');
+  const t = performance.now(), done = ask(), ms = performance.now() - t;
+  ok(done === 0 && ms < 1500, `a key in 40,000 words under review takes no time (${ms < 1500 ? 'under 1.5 s' : `${Math.round(ms)} ms`})`);
+}
+
 H('at random');
 {
   let seed = 7; const rnd = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
@@ -224,6 +336,138 @@ H('at random');
   ok(touched === 0 && undecided === 0, `a refused decision changes nothing (${stuck} refused, ${touched} changed something)`);
   ok(notOpen === 0 && notBack === 0, `a rejected change is done, and open again in the document before it (${open} rejected, ${notBack} not done, ${notOpen} not open)`);
   ok(open > stuck, `most decisions still apply (${open} did, ${stuck} did not)`);
+}
+
+H('tables at random');
+{
+  let seed = 11; const rnd = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const runs = +(process.env.RUNS || 1500);
+  let name = 0, broken = 0, notSame = 0, wrong = 0, lied = 0, n = 0, refused = 0;
+  /** the model: names of rows and columns in order; a cell is `row|column`, and remembers what was typed in it */
+  interface M { rows: string[]; cols: string[]; typed: Set<string>; none: Set<string> }
+  const cp = (m: M): M => ({ rows: [...m.rows], cols: [...m.cols], typed: new Set(m.typed), none: new Set(m.none) });
+  const change = (m: M, later: boolean) => {
+    const k = rnd(later ? 6 : 5), list = k % 2 ? m.cols : m.rows;
+    if (k < 2) list.splice(rnd(list.length + 1), 0, `${k ? 'c' : 'r'}${name++}`);
+    else if (k < 4) { if (list.length > 1) list.splice(rnd(list.length), 1); }
+    else if (k === 5) m.typed.add(`${m.rows[rnd(m.rows.length)]}|${m.cols[rnd(m.cols.length)]}`);
+  };
+  const cellsOf = (m: M, head: boolean): Block[] => m.rows.flatMap((r, i) => m.cols.map((c): Block =>
+    ({ id: `${r}|${c}`, kind: 'cell', text: `${r}|${c}${m.typed.has(`${r}|${c}`) ? ' TYPED' : ''}`, cell: { table: 't', cols: m.cols.length, ...(head && i === 0 ? { head: true } : {}) } })));
+  const doc = (m: M, head: boolean, seen: number) => [P('before', 'before'), ...cellsOf(m, head), ...(seen % 2 ? [] : [P('after', 'after')]), P('end', 'end')];
+  /** the names of the rows and columns, read off the cells; null when they do not make one full table */
+  const read = (body: Block[]): { rows: string[]; cols: string[] } | null => {
+    const cells = body.filter(b => b.cell), cols = cells[0]?.cell!.cols ?? 1, at = body.indexOf(cells[0]);
+    if (cells.some((c, i) => body[at + i] !== c || c.cell!.cols !== cols || !!c.cell!.head !== (!!cells[0].cell!.head && i < cols)) || cells.length % cols) return null;
+    const grid = Array.from({ length: cells.length / cols }, (_, r) => cells.slice(r * cols, (r + 1) * cols).map(c => (c.text ? c.id.split('|') : null)));
+    const same = (l: Array<string | undefined>) => { const s = new Set(l.filter(x => x !== undefined)); return s.size <= 1 ? [...s][0] ?? '?' : null; };
+    const rows = grid.map(l => same(l.map(c => c?.[0]))), cs = Array.from({ length: cells.length ? cols : 0 }, (_, c) => same(grid.map(l => l[c]?.[1])));
+    return rows.includes(null) || cs.includes(null) ? null : { rows: rows as string[], cols: cs as string[] };
+  };
+  for (let run = 0; run < runs; run++) {
+    const m0: M = { rows: Array.from({ length: 1 + rnd(4) }, () => `r${name++}`), cols: Array.from({ length: 1 + rnd(3) }, () => `c${name++}`), typed: new Set(), none: new Set() };
+    const m1 = cp(m0), h0 = !!rnd(2), h1 = rnd(5) ? h0 : !h0, gone = rnd(4);
+    for (let i = 1 + rnd(4); i--;) change(m1, false);
+    const base = doc(m0, h0, 0), d = docOf(doc(m1, h1, gone)), s = openSession(d, copy(base), 'me');
+    if (!s.set.changes.length) continue;
+    // nothing since, all of them, and one by one in any order
+    for (const one of [false, true]) {
+      const x = copy(d), list = [...s.set.changes].sort(() => rnd(3) - 1), t = openSession(d, copy(base), 'me');
+      if (one) for (const c of list) reject(t, [c], x); else reject(t, list, x);
+      if (JSON.stringify(x.body) !== JSON.stringify(base)) { notSame++; if (process.env.DEBUG) console.log('NOT SAME', one, texts(docOf(base)), texts(d), texts(x)); }
+    }
+    // and with later work, one by one, beside the model
+    const m = cp(m1);
+    for (let i = rnd(4); i--;) change(m, true);
+    // typed in, and deleted after that: gone
+    for (const k of m.typed) { const [a, b] = k.split('|'); if (!m.rows.includes(a) || !m.cols.includes(b)) m.typed.delete(k); }
+    d.body.splice(1, m1.rows.length * m1.cols.length, ...cellsOf(m, h1));
+    const [R0, C0, R1, C1] = [m0.rows, m0.cols, m1.rows, m1.cols].map(l => new Set(l));
+    for (const c of [...s.set.changes].sort(() => rnd(3) - 1)) {
+      if (!('blockId' in c) || !c.blockId.includes('|')) continue;
+      // no cell of the snapshot left in the table: nothing says which row is which
+      if (m.rows.length && !d.body.some(b => b.cell && base.some(x => x.id === b.id))) break;
+      n++;
+      const [row, col] = c.blockId.split('|'), here = m.rows.includes(row) && m.cols.includes(col) && !m.none.has(c.blockId);
+      // a row (column) can go when it has nothing of the snapshot's and nothing was written in it since
+      const free = (r: string[], k: string[]) => r.every(a => k.every(b => !(R0.has(a) && C0.has(b)) && !m.typed.has(`${a}|${b}`) && (m.none.has(`${a}|${b}`) || (R1.has(a) && C1.has(b)))));
+      const done = isDone(s, c, d);
+      let no = false;
+      if (c.kind === 'block-ins' && here) {
+        if (free([row], m.cols)) m.rows.splice(m.rows.indexOf(row), 1);
+        else if (free(m.rows, [col])) m.cols.splice(m.cols.indexOf(col), 1);
+        else no = true;
+        if (done) lied++;
+        if (!m.rows.length || !m.cols.length) { m.rows = []; m.cols = []; }
+      } else if (c.kind === 'block-del' && !here) {
+        if (done) lied++;
+        if (!m.rows.length) { m.rows = [row]; m.cols = [...m0.cols]; }
+        else if (m.rows.includes(row) && m.cols.includes(col)) no = true;
+        else {
+          const add = (list: string[], from: string[], x: string) => { let to = 0; for (const y of from.slice(0, from.indexOf(x))) if (list.includes(y)) to = list.indexOf(y) + 1; list.splice(to, 0, x); };
+          const r2 = !m.rows.includes(row), c2 = !m.cols.includes(col);
+          if (r2) { for (const k of m.cols) if (!C0.has(k)) m.none.add(`${row}|${k}`); add(m.rows, m0.rows, row); }
+          if (c2) { for (const a of m.rows) if (!R0.has(a)) m.none.add(`${a}|${col}`); add(m.cols, m0.cols, col); }
+        }
+      } else if (!done) lied++;
+      const left = reject(s, [c], d), got = read(d.body);
+      if (no) refused++;
+      if (left !== (no ? 1 : 0)) wrong++;
+      const say = (x: { rows: string[]; cols: string[] }) => `${x.rows.join()} x ${x.cols.join()}`;
+      if (!got) { broken++; break; }
+      const hidden = (list: string[], g: string[]) => list.map((x, i) => (g[i] === '?' ? '?' : x));
+      if (say(got) !== say({ rows: hidden(m.rows, got.rows), cols: hidden(m.cols, got.cols) })) { wrong++; if (process.env.DEBUG) console.log('WRONG', c.kind, c.blockId, say(got), '|', say(m)); break; }
+      if ([...m.typed].some(k => { const [a, b] = k.split('|'); return m.rows.includes(a) && m.cols.includes(b) && !m.none.has(k) && !d.body.some(x => x.id === k && x.text.endsWith('TYPED')); })) { wrong++; break; }
+    }
+  }
+  ok(notSame === 0, `rejecting everything, at once or cell by cell, gives the snapshot's table (${runs} tables, ${notSame} wrong)`);
+  ok(broken === 0, `the table is full after every decision (${n} decisions, ${broken} left it broken)`);
+  ok(wrong === 0 && refused > 0, `and has the rows and columns that the model has, with what was typed since (${refused} refused, ${wrong} differ)`);
+  ok(lied === 0, `a cell is shown as decided only when it is as in the snapshot (${lied} were not)`);
+}
+
+H('words at random, each of them once');
+{
+  let seed = 5; const rnd = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const runs = +(process.env.RUNS || 1500) * 2;
+  let id = 0, n = 0, open = 0, misplaced = 0, lied = 0, undone = 0;
+  const word = () => `w${id++}`;
+  const edit = (t: string[]) => { const k = rnd(3), i = rnd(t.length + 1); if (k > 0 && t.length > 4) t.splice(Math.min(i, t.length - 1), 1 + rnd(4)); if (k < 2) t.splice(Math.min(i, t.length), 0, ...Array.from({ length: 1 + rnd(3) }, word)); };
+  for (let run = 0; run < runs; run++) {
+    const base = Array.from({ length: 6 + rnd(30) }, word), seen = [...base];
+    for (let i = 1 + rnd(3); i--;) edit(seen);
+    const live = [...seen];
+    for (let i = rnd(4); i--;) edit(live);
+    const mk = (t: string[]) => docOf([P('a', t.join(' '))]), s = openSession(mk(seen), mk(base).body, 'me');
+    const split = (t: string) => t.split(' ').filter(Boolean);
+    for (const c of s.set.changes) {
+      if (c.kind !== 'text') continue;
+      n++;
+      const removed = split(c.removed), added = split(c.added), d = mk(live);
+      // the snapshot's words there: all of them, and none that were added
+      const asWas = removed.every(w => live.includes(w)) && !added.some(w => !removed.includes(w) && live.includes(w));
+      if (isDone(s, c, d) && !asWas) { lied++; if (process.env.DEBUG) console.log('LIED', c, base.join(' '), '|', seen.join(' '), '|', live.join(' ')); }
+      if (stateOf(s, c, d) !== 'open') continue;
+      open++;
+      const undo = copy(d);
+      reject(s, [c], d);
+      // it may be anywhere between what is left of the words before it and of those after it
+      const from = added.length ? seen.indexOf(added[0]) : seen.indexOf(base[base.indexOf(removed[0]) - 1]) + 1;
+      const rest = live.filter(w => !added.includes(w)), bef = new Set(seen.slice(0, from)), aft = new Set(seen.slice(from + added.length));
+      let lo = 0, hi = rest.length;
+      rest.forEach((w, i) => { if (bef.has(w)) lo = i + 1; });
+      for (let i = rest.length; i--;) if (aft.has(rest[i])) hi = i;
+      const got = split(at(d, 'a').text).join(' ');
+      if (!Array.from({ length: hi - lo + 1 }, (_, i) => [...rest.slice(0, lo + i), ...removed, ...rest.slice(lo + i)].join(' ')).includes(got)) { misplaced++; if (process.env.DEBUG) console.log('MISPLACED', c, seen.join(' '), '|', live.join(' '), '|', got); }
+      // undone, and its words edited after that
+      const was = isDone(s, c, undo);
+      if (added.length > 1) { type(undo, 'a', added[1], 'x '); }
+      if (was || isDone(s, c, undo)) undone++;
+    }
+  }
+  ok(misplaced === 0, `what goes back stands between the words it stood between (${open} rejected, ${misplaced} misplaced)`);
+  ok(lied === 0, `an undecided change reads as decided only when the snapshot's words are there and the new ones are not (${n} asked, ${lied} wrong)`);
+  ok(undone === 0, `an undone rejection is to be decided again, also when its words are edited then (${undone} were not)`);
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);
