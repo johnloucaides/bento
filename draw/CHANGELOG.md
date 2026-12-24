@@ -28,6 +28,9 @@ will say so here.
 - **A save that could not be opened again is refused.** A document that has
   grown past that size is not written: the file on disk stays as it was, and a
   message says what to do.
+- **Large drawings can be saved with a password.** One of 40 MB froze the window
+  for more than 4 seconds, and one of 200 MB closed it. The window now keeps
+  working during the save, which needs far less memory.
 
 ## [0.1.0] - unreleased
 

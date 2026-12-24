@@ -57,7 +57,7 @@
 // rows together, and that is a wrong number that looks like a right one.
 
 import {
-  dependencies, evaluate, isErr, recalc, rowLocal, spillError, syntaxProblem, vecShape, FormulaError,
+  dependencies, evaluate, isErr, readsWhole, recalc, rowLocal, spillError, syntaxProblem, vecShape, FormulaError,
   type Cell, type Shaped, type SyntaxProblem, type Vec,
 } from './formula.ts'
 import {
@@ -896,9 +896,13 @@ const SPILL_PASSES = 6
 //
 // The first goes through a HUB node, one per column, so a hundred formulas
 // naming a column of a thousand formulas are 1,100 edges and not 100,000. A
-// hub is never evaluated, it only orders. A formula that names its own column
-// is therefore an ordinary cycle and says #CYCLE!, exactly as `=SUM(A1:A5)`
-// typed into A3 always has.
+// hub is never evaluated, it only orders.
+//
+// A TOTAL TYPED INTO THE COLUMN IT TOTALS (`=SUM(Amount)` under Amount, or
+// `=SUMIF(Region,"x",Amount)`) means the rest of the column: it reads the column
+// with every such total left empty, itself included. It waits for a second kind
+// of hub, of the other formulas there. Used row by row (`=Amount*2`) the column
+// is an ordinary cycle and says #CYCLE!, as `=SUM(A1:A5)` in A3 always has.
 //
 // A formula column that looks down its columns (`Amount/SUM(Amount)`) cannot be
 // read one row at a time, so `=C4` waits for the hubs of the columns it reads.
@@ -1064,6 +1068,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     if (g) graphs.set(i, g)
   })
   const hub = (at: number, col: number): string => `${at}${NODE_SEP}column ${col}`
+  const restHub = (at: number, col: number): string => `${at}${NODE_SEP}rest of ${col}`
 
   /**
    * Is there something at this position that a spill must not write over?
@@ -1167,7 +1172,9 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     const feeds = new Map<string, Set<string>>()
     /** formula → the columns it NAMES that hold cell formulas, as it spelled them */
     const named = new Map<string, Array<[string, number]>>()
-    const hubs = new Map<string, { at: number; col: number }>()
+    /** the formulas that total the column they are in */
+    const totals = new Set<string>()
+    const hubs = new Map<string, { at: number; col: number; rest?: true }>()
     for (const [k, f] of formulas) {
       const n = new Set<string>()
       const waitFor = (owner: string): void => {
@@ -1221,7 +1228,11 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
           for (const name of dependencies(expr)) {
             const i = columnNamed(g.names, name)
             if (i === undefined || !g.live.includes(name.toLowerCase())) continue
-            waitForColumn(f.at, i)
+            if (i === f.col && !g.formulas.has(i) && readsWhole(expr, name)) {
+              totals.add(k)
+              hubs.set(restHub(f.at, i), { at: f.at, col: i, rest: true })
+              waitFor(restHub(f.at, i))
+            } else waitForColumn(f.at, i)
             if (!named.has(k)) named.set(k, [])
             named.get(k)!.push([name, i])
           }
@@ -1231,7 +1242,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     }
     // A Map's iterator also visits what is added on the way, so the hubs of the
     // columns a hub reads are made here too.
-    for (const [h, { at, col }] of hubs) {
+    for (const [h, { at, col, rest }] of hubs) {
       const g = graphs.get(at)!
       const n = new Set<string>()
       const waitFor = (owner: string): void => {
@@ -1241,7 +1252,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
       }
       for (const row of g.touched.get(col) ?? []) {
         const ck = node(at, row, col)
-        if (formulas.has(ck)) waitFor(ck)
+        if (formulas.has(ck) && !(rest && totals.has(ck))) waitFor(ck)
       }
       const c = g.formulas.get(col)
       if (c?.fed) {
@@ -1330,6 +1341,12 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
       if (!columnMemo.has(h)) columnMemo.set(h, patched(at, col, unpatched(at, col)))
       return columnMemo.get(h)!
     }
+    /** …and with the totals of it left empty, which is what those totals read. */
+    const rest = (at: number, col: number): Vec => {
+      const h = restHub(at, col)
+      if (!columnMemo.has(h)) columnMemo.set(h, patched(at, col, unpatched(at, col), true))
+      return columnMemo.get(h)!
+    }
     /** …before the cell formulas typed into this very column, which may still
      *  be waiting: `=E2` typed into E1 needs what E's own formula says on row 2. */
     const unpatchedMemo = new Map<string, Vec>()
@@ -1352,7 +1369,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
       unpatchedMemo.set(h, v)
       return v
     }
-    const patched = (at: number, col: number, from: Vec): Vec => {
+    const patched = (at: number, col: number, from: Vec, rest = false): Vec => {
       const g = graphs.get(at)
       const touched = g?.touched.get(col)
       if (!touched) return from
@@ -1361,7 +1378,8 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
       for (const [row, x] of g!.fixed.get(col) ?? []) v[row] = x
       for (const row of touched) {
         const k = node(at, row, col)
-        if (formulas.has(k)) v[row] = values.has(k) ? values.get(k)! : ERR_CYCLE()
+        if (rest && totals.has(k)) v[row] = null
+        else if (formulas.has(k)) v[row] = values.has(k) ? values.get(k)! : ERR_CYCLE()
       }
       return v
     }
@@ -1430,7 +1448,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
         const own = named.get(k)
         if (own) {
           cols = new Map(cols ?? [])
-          for (const [name, col] of own) cols.set(name, column(f.at, col))
+          for (const [name, col] of own) cols.set(name, totals.has(k) && col === f.col ? rest(f.at, col) : column(f.at, col))
         }
         const res = evalCellArray(f.src, readerOf(f.at), { now, cols, scope: scopeOf(f.at) })
         values.set(k, res.value)
@@ -1683,7 +1701,17 @@ export function hasCellValues(sheet: TableSheet): boolean {
 export function shownColumns(
   doc: Parameters<typeof recalcSheetCells>[0], sheet: TableSheet,
 ): Map<string, Vec> {
-  return (hasCellValues(sheet) ? recalcSheetCells(doc, sheet.id).columns?.() : undefined)
+  return shownReader(doc)(sheet)
+}
+
+/** `shownColumns` for whoever reads several sheets of one document as it stands:
+ *  the cell formulas are one graph, evaluated once for all of them. */
+export function shownReader(
+  doc: Parameters<typeof recalcSheetCells>[0],
+): (sheet: TableSheet) => Map<string, Vec> {
+  let all: Map<string, CellRecalc> | undefined
+  return (sheet) => (hasCellValues(sheet)
+    ? (all ??= recalcWorkbook(workbookSources(doc), doc.modified)).get(sheet.id)?.columns?.() : undefined)
     ?? (sheet.columns.some((c) => c.formula) ? recalc(sheet, doc.modified).values : new Map())
 }
 

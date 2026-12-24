@@ -324,14 +324,25 @@ export function dependencies(src: string): string[] {
  * what keeps `=C4` from depending on every row of a formula column C.
  */
 export function rowLocal(src: string): boolean {
+  return onlyLookedDown(src, null)
+}
+
+/** Is the column `name` read only by what looks down it: `SUM(Qty)`, not `Qty*2`? */
+export function readsWhole(src: string, name: string): boolean {
+  return onlyLookedDown(src, name)
+}
+
+/** With no name: nothing looks down a column. With one: that column is met nowhere else. */
+function onlyLookedDown(src: string, name: string | null): boolean {
   const walk = (n: Node): boolean => {
+    if (name !== null && n.k === 'ref') return n.name !== name
     if (n.k === 'bin') return walk(n.l) && walk(n.r)
     if (n.k === 'neg') return walk(n.e)
     if (n.k !== 'call') return true
     const f = n.name
-    if (SHAPED[f] || AGG[f] || RAW[f] || CONDITIONAL.has(f) || MULTI.has(f) || LOOKUPS.has(f)) return false
+    if (SHAPED[f] || AGG[f] || RAW[f] || CONDITIONAL.has(f) || MULTI.has(f) || LOOKUPS.has(f)) return name !== null
     // the third argument of these two is a list of holidays, read whole
-    if (WORKDAYS.includes(f) && n.args.length > 2) return false
+    if (WORKDAYS.includes(f) && n.args.length > 2) return name !== null && n.args.slice(0, 2).every(walk)
     return n.args.every(walk)
   }
   return walk(parse(src))

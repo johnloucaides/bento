@@ -32,6 +32,12 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   with no message. A page now holds only what is on it. If a document cannot be
   printed, type tells you why. A picture that does not load within ten seconds
   no longer keeps the rest from printing.
+- **Large documents can be saved with a password.** One with 40 MB of pictures froze the
+  window for more than 4 seconds, and one of 200 MB closed it. The window now
+  keeps working during the save, which needs far less memory. The files are the
+  same as before, and older versions open them.
+- **What you type while the file is being saved is marked as not saved yet.** It was
+  shown as saved, and closing the window gave no warning.
 
 ## [0.1.1] — 2026-12-24
 

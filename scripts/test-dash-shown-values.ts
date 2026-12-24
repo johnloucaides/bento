@@ -88,8 +88,25 @@ console.log('\nthe map')
 
 console.log('\na formula that depends on itself')
 {
-  eq(one([['Amount', [1, 2, 3]]], { 'amount:2': { f: '=SUM(Amount)' } }, 'amount'), [1, '#CYCLE!', 3],
-    'a total of its own column is circular, as =SUM(A1:A3) in A2 is')
+  const by: Col = ['Region', ['x', 'y', 'x', '', '']], own = (cells: Record<string, unknown>, col = 'amount', more: Col[] = []): unknown[] =>
+    one([by, ['Amount', [1, 20, 2, 99, null]], ...more], cells, col)
+  eq(own({ 'amount:4': { f: '=SUM(Amount)' } }), [1, 20, 2, 23, null], 'a total typed into its own column adds up the rest of it, not the old number')
+  eq(own({ 'amount:4': { f: '=SUMIF(Region,"x",Amount)' }, 'amount:5': { f: '=SUM(Amount)' } }), [1, 20, 2, 3, 23],
+    'nor another total typed there')
+  eq(own({ 'amount:4': { f: '=XLOOKUP("y",Region,Amount)*2' } }), [1, 20, 2, 40, null], 'a lookup in its own column works the same')
+  eq(own({ 'amount:1': { f: '=B2*2' }, 'amount:4': { f: '=SUM(Amount)' } }), [40, 20, 2, 62, null], 'the other formulas in the column count')
+  eq(own({ 'amount:4': { f: '=SUM(Amount)' } }, 'share', [['Share', [], 'Amount/MAX(Amount)']]), [1 / 23, 20 / 23, 2 / 23, 1, 0],
+    'and a formula column over it is not circular')
+  eq(own({ 'amount:4': { f: '=Amount*2' } }), [1, 20, 2, '#CYCLE!', null], 'used row by row, its own column is circular')
+  eq(own({ 'amount:4': { f: '=SUM(Amount)+Amount' } }), [1, 20, 2, '#CYCLE!', null], 'also beside a total')
+  eq(own({ 'amount:4': { f: '=SUM(Amount)' }, 'amount:1': { f: '=B4/2' } }), ['#CYCLE!', 20, 2, '#CYCLE!', null], 'a total and a cell that reads it are')
+  eq(own({ 'amount:4': { f: '=SUM(B1:B4)' } }), [1, 20, 2, '#CYCLE!', null], 'and so is a range that holds its own cell')
+  {
+    const read = Reflect.get(cellformula, 'shownReader') as ((d: DashDoc) => (s: TableSheet) => Map<string, Vec>) | undefined
+    const ts = ['P', 'Q', 'R'].map((n) => table(n, [['A', [1, 2]]], { 'a:1': { f: '=B9+5' } }))
+    const get = read?.(book(...ts))
+    ok(!!get && ts.every((t) => JSON.stringify(get(t).get('a')) === '[5,2]'), 'several sheets can be read from one evaluation')
+  }
   eq(one([['Amount', [1, 2]], ['Double', [], 'Amount*2']], { 'amount:1': { f: '=SUM(Double)' } }, 'amount'), ['#CYCLE!', 2],
     'and so is the total of a column computed from it')
   eq(one([['Amount', [1, 2]], ['Double', [], 'Amount*2']], { 'amount:1': { f: '=B1' } }, 'amount'), ['#CYCLE!', 2],

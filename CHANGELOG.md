@@ -12,6 +12,10 @@ pre-1.0.
 ## [Unreleased]
 
 - **⌘S while presenting no longer opens the speaker window.** Only S on its own does.
+- **Large decks can be saved with a password.** One with 40 MB of pictures froze the
+  window for more than 4 seconds, and one of 200 MB closed it. The window now
+  keeps working during the save, which needs far less memory. The files are the
+  same as before, and older versions open them.
 
 ## [1.3.4] — 2026-12-24
 

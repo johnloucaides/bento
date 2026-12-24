@@ -18947,8 +18947,28 @@ start over, which a page that somebody is typing in must not.
   other than what it stores: formula columns, and columns with a formula or a corrected value in a cell. A column that is
   not in it shows its stored data. Totals, filters, sorts, charts, pivots, tiles, Find, print, steps, SQL and the exports
   take that map. Do not read `recalc(sheet)` for a readout: it knows nothing of cells.
-- **A total of its own column is circular.** `=SUM(Amount)` typed into Amount is `#CYCLE!`, like `=SUM(A1:A5)` in A3. It
-  used to add up the old numbers. Naming a formula column counts as reading every row of what that column reads.
+- **A total typed into its own column reads the rest of it.** `=SUM(Amount)` in Amount leaves out itself and the other
+  formulas that total that column (SUMIF, a lookup: whatever looks down it). dash has no `B:B`, so the name is how people
+  write a total, and files have them. Used row by row (`=Amount*2`), or through a range that holds the cell, it is
+  `#CYCLE!`. Naming a formula column counts as reading every row of what that column reads.
+- **Every sheet is read from one evaluation** (`shownReader`), dropped before anybody hears of a change: Find searches the
+  moment it does.
 - **A pivot filter that leaves values out is several `notEquals` filters on one column.** A new op would be tidier, but
   every released version drops an op it does not know, and would show a pivot without the filter and say nothing. They
   all read `notEquals`; they show one "Custom" field per value.
+
+## 2026-12-24 — A sealed save is made in pieces; the envelope is unchanged
+
+- **What it cost.** The document existed as JSON, as bytes, as a string grown byte by byte, as base64 and as the JSON
+  around that. 100 MB took 4.6 GB and froze the page for 13 s; 200 MB ended the tab.
+- **Now** the document is read once, before the first pause, encoded into one exact buffer, encrypted, and turned into
+  base64 while it is written. The page gets a turn every 40 ms. What `crypto.subtle` does is still one piece, on its own
+  thread: the plain bytes and the encrypted ones exist together for that moment.
+- **No new cipher or envelope.** AES-GCM over the whole is what every released version opens, and a stream of
+  separately encrypted pieces would be a file none of them can.
+- A password set, changed or removed while the text is being made: it is made again under the one that counts now. Once
+  writing has begun, the write is given up as before, and the file on disk stays.
+- Every path that needs one string (hosts, the workspace's password export) joins the pieces at the end.
+- **Saves keep their order in the kernel.** The pauses let a small save overtake a large one asked for earlier, and the
+  older file landed last. Each save is numbered when it is asked for, and one that comes after a later one to the same
+  file does not write. Draw, mail and type have no `SaveQueue`; a queue in each would have left the next app exposed.

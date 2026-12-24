@@ -19,7 +19,11 @@ milestones.
   whole column still used the number that was there before: the totals row, pivots,
   dashboard tiles, charts, filters, sorting, queries, joins, formula columns, print
   and the Excel file. They now use what the cell shows, and follow when the
-  formula’s inputs change. A formula that totals its own column shows `#CYCLE!`.
+  formula’s inputs change. A total typed into the column it totals, such
+  as `=SUM(Amount)` under Amount, adds up the rest of the column. That row is
+  still a row of your data, as in Excel: the totals row, pivots and charts count
+  it too, so leave it out with a filter, or use the totals row instead. A formula that
+  uses its own column row by row, such as `=Amount*2`, shows `#CYCLE!`.
 - **Unticking one value in a pivot filter leaves out only that value.** The list
   shows the first 300 values of a column, and unticking one also dropped every
   value past them. The field now says "All but 1". Earlier versions of dash read
@@ -28,6 +32,10 @@ milestones.
   add the field again.
 - **A value you ticked by searching stays in the filter** when you open the menu
   again and tick another.
+- **Large workbooks can be saved with a password.** One of 40 MB froze the
+  window for more than 4 seconds, and one of 200 MB closed it. The window now
+  keeps working during the save, which needs far less memory. The files are the
+  same as before, and older versions open them.
 
 ## [0.3.2] — 2026-12-24
 
