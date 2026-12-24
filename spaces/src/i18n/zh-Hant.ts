@@ -1072,4 +1072,5 @@ export const zh_Hant: Catalog = {
   "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此檔案太大，這個瀏覽器無法開啟：其中的文件約 {n} MB，上限約為 536 MB。所有內容仍在檔案中。",
   "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文件已變得太大，無法儲存：超過約 536 MB 的檔案將無法再次開啟。未寫入任何內容，磁碟上的檔案維持原樣。請刪除或縮小圖片等較大的內容，然後重新儲存。",
   "Not saved": "未儲存",
+  "Not included: the latest changes in {title}. Save inside that page, then save again.": "未包含：{title} 中的最新變更。請先在該頁面內儲存，然後再次儲存。",
 }

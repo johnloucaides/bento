@@ -1072,4 +1072,5 @@ export const it: Catalog = {
   "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Questo file è troppo grande per essere aperto in questo browser: il documento occupa circa {n} MB e il limite è di circa 536 MB. Tutto è ancora nel file.",
   "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Questo documento è diventato troppo grande per essere salvato: un file oltre circa 536 MB non potrebbe più essere riaperto. Non è stato scritto nulla, quindi il file su disco è rimasto com’era. Rimuovi o riduci immagini o altri contenuti di grandi dimensioni, poi salva di nuovo.",
   "Not saved": "Non salvato",
+  "Not included: the latest changes in {title}. Save inside that page, then save again.": "Non incluse: le ultime modifiche in {title}. Salva all’interno di quella pagina, poi salva di nuovo.",
 }

@@ -42,8 +42,14 @@
     && window.webkit.messageHandlers.bentoFile
   const droid = window.__bentoTrayNative
 
+  // A host may say `blobs: true` on that object (the jlbento workspace does).
+  // Then messages are objects, not JSON, and a whole file crosses as the Blob
+  // it was written as: as JSON text, one 140 MB deck was copied so many times
+  // per save that the tab ran out of memory. The native hosts never set it.
+  const blobs = !!droid && droid.blobs === true
+
   const send = wk ? (m) => wk.postMessage(m)
-    : droid ? (m) => droid.postMessage(JSON.stringify(m))
+    : droid ? (m) => droid.postMessage(blobs ? m : JSON.stringify(m))
       : null
 
   if (!send) return // plain browser: leave the real API (or its absence) alone
@@ -67,7 +73,8 @@
       // A malformed reply must not take the listener down with it, or every
       // later save on this page hangs waiting for a callback that can no
       // longer arrive.
-      try { r = JSON.parse(e.data) } catch (_) { return }
+      try { r = blobs ? e.data : JSON.parse(e.data) } catch (_) { return }
+      if (!r) return
       // the closure, not the global: page script can rewrite the global
       reply(r.id, r.ok, r.value)
     }
@@ -161,10 +168,11 @@
   // different size (another program wrote it). A same-size change by another
   // program is not seen — the host transport carries no modification time.
   const stamps = {}
+  const sizeOf = (d) => d instanceof Blob ? d.size : d.length
   const stampFor = (name, text) => {
     const s = stamps[name]
-    if (s && s.size === text.length) return s.at
-    stamps[name] = { at: Date.now(), size: text.length }
+    if (s && s.size === sizeOf(text)) return s.at
+    stamps[name] = { at: Date.now(), size: sizeOf(text) }
     return stamps[name].at
   }
   function makeHandle(name) {
@@ -185,7 +193,14 @@
         // keepExistingData means "start from what is on disk", which requires
         // reading it back — the spec default is an empty file.
         let buf = (o && o.keepExistingData) ? (await call('read', { name })) || '' : ''
+        if (buf instanceof Blob) buf = await buf.text()
         let pos = buf.length
+        // `blobs` only: the whole file, while one Blob is all that was written.
+        // Any other write, seek or truncate turns it back into text first.
+        let whole = null
+        const flatten = async () => {
+          if (whole) { const b = whole; whole = null; buf = await b.text(); pos = buf.length }
+        }
         const asText = async (d) => {
           if (d == null) return ''
           if (typeof d === 'string') return d
@@ -212,6 +227,8 @@
             // polyfill truncated the user's file to zero bytes.
             const params = data && typeof data === 'object' && !(data instanceof Blob) &&
               (data.type === 'write' || data.type === 'seek' || data.type === 'truncate')
+            if (blobs && !whole && !buf && !pos && data instanceof Blob) { whole = data; return }
+            await flatten()
             if (params) {
               if (data.type === 'seek') { pos = data.position || 0; return }
               if (data.type === 'truncate') { buf = buf.slice(0, data.size || 0); if (pos > buf.length) pos = buf.length; return }
@@ -221,12 +238,12 @@
             }
             put(await asText(data))
           },
-          async seek(p) { pos = p || 0 },
-          async truncate(size) { buf = buf.slice(0, size || 0); if (pos > buf.length) pos = buf.length },
-          async abort() { buf = ''; pos = 0 },
+          async seek(p) { await flatten(); pos = p || 0 },
+          async truncate(size) { await flatten(); buf = buf.slice(0, size || 0); if (pos > buf.length) pos = buf.length },
+          async abort() { whole = null; buf = ''; pos = 0 },
           async close() {
-            await call('write', { name, text: buf })
-            stamps[name] = { at: Date.now(), size: buf.length }
+            await call('write', whole ? { name, blob: whole } : { name, text: buf })
+            stamps[name] = { at: Date.now(), size: sizeOf(whole || buf) }
           },
         }
       },

@@ -85,6 +85,9 @@ const RIGS = [
   { name: 'save-browser', file: 'scripts/test-spaces-save-browser.mjs' },
   // the jlbento workspace (spaces + slides, dash, draw): needs build:workspace
   { name: 'workspace-browser', file: 'scripts/test-spaces-workspace-browser.mjs' },
+  { name: 'workspace-save-browser', file: 'scripts/test-spaces-workspace-save-browser.mjs' },
+  // live-session keys cut out of a page's document without parsing it
+  { name: 'workspace-cut', file: 'scripts/test-spaces-workspace-cut.ts' },
   // every chrome field styled, light and dark — the built shell in Chromium
   { name: 'fields-browser', file: 'scripts/test-spaces-fields-browser.mjs' },
   { name: 'encrypted-browser', file: 'scripts/test-spaces-encrypted-browser.mjs' },

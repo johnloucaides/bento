@@ -188,7 +188,7 @@ export class Editor {
    * page in view.
    */
   private appLayer!: HTMLElement
-  private apps = new Map<string, { format: string; shell?: string; wrap: HTMLElement; synced(): string | null; dispose(): void }>()
+  private apps = new Map<string, { format: string; shell?: string; wrap: HTMLElement; synced(): string | null; unsaved(): boolean; handOver(ms: number): Promise<boolean>; dispose(): void }>()
   private sidebar!: HTMLElement
   private statusEl!: HTMLElement
   private overlay: HTMLElement | null = null
@@ -767,9 +767,45 @@ export class Editor {
   }
 
   /** Undo/redo must LOOK unavailable when they are, or they read as broken. */
+  /** Is there work here that is not in the file? An open app's counts: it is
+   *  in this window even before the app saves it into the workspace. */
+  unsaved(): boolean {
+    if (this.store.dirty) return true
+    return !this.store.readOnly && this.unsavedApps().length > 0
+  }
+
+  /** The titles of the pages whose app holds work this workspace does not. */
+  unsavedApps(): string[] {
+    return [...this.apps].filter(([, a]) => a.unsaved()).map(([id]) => this.appTitle(id))
+  }
+  private appTitle(id: string): string { return this.store.index.page.get(id)?.title || t('Untitled') }
+
+  /**
+   * Have the open apps (or just page `only`'s) save into the workspace, before
+   * it is written anywhere. Returns the titles of the pages whose app still
+   * holds work after `ms`, which the caller must say: that work is not in what
+   * it is about to write.
+   */
+  async collectApps(ms = 20_000, only?: string): Promise<string[]> {
+    if (this.store.readOnly) return []
+    const left = await Promise.all([...this.apps].filter(([id]) => only === undefined || id === only)
+      .map(async ([id, a]) => await a.handOver(ms) ? null : this.appTitle(id)))
+    return left.filter((x): x is string => x !== null)
+  }
+
+  /** collectApps, saying which are left. For the copies and exports. */
+  async gatherApps(only?: string): Promise<void> {
+    if (!this.apps.size) return
+    const left = await this.collectApps(undefined, only)
+    if (left.length) this.notice(this.appsLeft(left), 8000)
+  }
+  appsLeft(left: string[]): string {
+    return t('Not included: the latest changes in {title}. Save inside that page, then save again.', { title: left.join(', ') })
+  }
+
   /** The dot on Save, and the only place the file's state is visible. */
   syncDirty(): void {
-    this.dirtyDot?.classList.toggle('sp-on', this.store.dirty)
+    this.dirtyDot?.classList.toggle('sp-on', this.unsaved())
   }
 
   private syncHistoryButtons(): void {
@@ -6114,9 +6150,11 @@ export class Editor {
 
       const acts = el('div', 'sp-actions')
       acts.append(
-        plainBtn(t('Export'), () => {
-          const out = extractSpace(s.doc, pick.value, { subtree: kids.checked, docId: uid('doc') })
+        plainBtn(t('Export'), async () => {
+          const from = pick.value, subtree = kids.checked
           close()
+          if (this.apps.size) await this.gatherApps()
+          const out = extractSpace(s.doc, from, { subtree, docId: uid('doc') })
           void this.onExportSpace?.(out.doc).then((ok) => {
             if (ok) this.notice(t('Exported {n} page(s) as a new space', { n: out.stats.pages }))
           })
@@ -6829,6 +6867,7 @@ export class Editor {
   private async saveReadingCopy(): Promise<void> {
     // Committed first for the same reason the share copies commit: a half-typed
     // block that only exists in the DOM is not in the copy.
+    if (this.apps.size) await this.gatherApps()
     this.store.endRun()
     const out = readingCopy(this.store.doc)
     const ok = await this.onShareCopy?.(out, 'reading')
@@ -6860,7 +6899,7 @@ export class Editor {
       runCheck,
       onUpdateInPlace: (rel) => this.onUpdateInPlace?.(rel) ?? Promise.resolve(null),
       // both self-update writes carry this space's CRDT state, as ⌘S does
-      onBeforeWrite: () => shareModule.stampSync(this.store, this.session),
+      onBeforeWrite: async () => { await this.gatherApps(); shareModule.stampSync(this.store, this.session) },
       previewDesign: (pv) => this.previewDesign(pv),
       openDesignPanel: () => openDesignPanel(this.store, (pv) => this.previewDesign(pv)),
     })
@@ -7013,7 +7052,8 @@ export class Editor {
       const save = el('button', 'sp-btn', t('Save as standalone file'))
       save.type = 'button'
       save.title = t('Download this document as its own .bento.html file')
-      save.addEventListener('click', () => {
+      save.addEventListener('click', async () => {
+        await this.gatherApps(page.id)
         const p = this.store.index.page.get(page.id)
         if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title), this.keptFor(p.app))
       })
@@ -7026,6 +7066,7 @@ export class Editor {
           langs: () => this.store.index.page.get(id)?.app?.langs ?? [],
           // the app's own "Save a copy…": protected like the header's export
           saveCopy: (name, block, langs) => this.exportProtected(app.format, block, langs, name, kept),
+          unsaved: () => this.syncDirty(),
           // A commit, not a touch: each save from an app is one undo step and
           // tells every 'doc' listener (recovery checkpoints, live sync).
           // Read-only refuses, and the app is told its save did not happen.
@@ -7077,7 +7118,7 @@ export class Editor {
           ? t('This page holds a document this workspace cannot open ({format}).', { format: app.format })
           : t('This page holds a {format} document. Open this file in jlbento workspace to edit it.', { format: app.format })))
       }
-      open = { format: app.format, shell: app.shell, wrap, synced: () => mounted ? mounted.synced() : null, dispose: () => mounted?.dispose() }
+      open = { format: app.format, shell: app.shell, wrap, synced: () => mounted ? mounted.synced() : null, unsaved: () => mounted?.unsaved() ?? false, handOver: (ms) => mounted ? mounted.handOver(ms) : Promise.resolve(true), dispose: () => mounted?.dispose() }
       this.apps.set(page.id, open)
       this.appLayer.append(wrap)
     }

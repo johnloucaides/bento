@@ -76,7 +76,7 @@ export interface AboutHooks {
    * stampSync), so the updated file rejoins as a fork exactly as a ⌘S-saved
    * one does. "Update this file" is stamped inside the save queue instead.
    */
-  onBeforeWrite?: () => void
+  onBeforeWrite?: () => void | Promise<void>
   /** paint a design on the page without writing it (the picker's hover) */
   previewDesign?: (pv: DesignPreview | undefined) => void
   /** the non-modal customise panel, opened over the page */
@@ -412,7 +412,7 @@ export function openAbout(hooks: AboutHooks): void {
         try {
           // the update writes a NEW file and leaves this one untouched, so a
           // bad update is undone by deleting the download
-          onBeforeWrite?.()
+          await onBeforeWrite?.()
           await applyUpdate(rel, store.doc)
           get.textContent = t('Downloaded ✓')
           box.append(note(t('This window keeps running v{v} until you open the downloaded file.', { v: APP_VERSION })))

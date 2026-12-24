@@ -91,6 +91,7 @@ export const ENTRIES = [
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-workspace-browser.mjs', tier: 'full', why: 'builds the workspace shell (about 30 s) and boots slides, dash and draw inside it in Chromium' },
+  { rig: 'test-spaces-workspace-save-browser.mjs', tier: 'full', why: 'about 25 s here: eight windows on the workspace shell, each with an edit in an app, a save read back and a close' },
   { rig: 'test-spaces-content-browser.mjs', tier: 'full', why: 'about 25 s here: a 1,000-row table edited, dragged and drawn whole, sixteen pastes and replace, each in its own window with a save read back. The rules are in test-spaces-model.ts and test-spaces-undo.ts' },
   { rig: 'test-spaces-together-browser.mjs', tier: 'full', why: 'about 50 s here: two profiles of the packaged space over the real relay code, with a change from the other person after each key. The text rules are in test-spaces-caret.ts, the undo rule in test-spaces-undo.ts' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },

@@ -14,6 +14,15 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **Closing with unsaved work asks first.** It used to close without a word. In
+  a space with a password, which keeps no recovery copy, that work was gone.
+- **jlbento workspace: Save includes what is still inside the open apps.** The
+  workspace said "Saved" while a deck, workbook or drawing on screen held edits
+  that were not in the file. It now has the open apps save first, and names any
+  that did not. The unsaved dot, copies and exports count that work too.
+- **jlbento workspace: very large decks no longer crash the tab.** One edit and
+  save of a 141 MB deck ran out of memory; 200 MB now works as well.
+
 ## [0.1.3] — 2026-12-24
 
 - **You choose the sync server.** A new space no longer uses a server on its

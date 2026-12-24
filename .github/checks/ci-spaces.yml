@@ -145,6 +145,11 @@ jobs:
         # its own app, asked about before it first runs in a browser.
         # The rig builds the workspace and runs the splice gate on it first.
         run: node scripts/test-spaces-workspace-browser.mjs
+      - name: Saving and closing the workspace with work inside its apps
+        # An edit made in an app is in the file after one Save of the workspace,
+        # an app that will not save is named, closing asks first (password or
+        # not), and whole documents cross as Blobs. On the shell built above.
+        run: node scripts/test-spaces-workspace-save-browser.mjs --no-build
       - name: A document synced through a server on this computer, in Chromium
         # Here because it needs the slides and dash shells. The built server
         # file, its page's "use this server" copy, and two windows opened as

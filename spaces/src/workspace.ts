@@ -18,7 +18,7 @@
 // save path an app has — ⌘S, silent autosave write-back — writes through it
 // with no change to any app, and documents saved by any past version behave
 // the same. The transport is bridge.js's Android one (`__bentoTrayNative`,
-// JSON strings both ways), here relayed by postMessage with a per-frame token.
+// with objects and Blobs instead of JSON), relayed by postMessage with a per-frame token.
 // Only three ops are answered: begin, read, write.
 //
 // WHAT IS STORED. Only the document block (`#bento-doc`'s body, exactly as
@@ -94,11 +94,59 @@ export function blankBlock(format: AppFormat, title: string): string {
  * (readBentoFile has already turned those away).
  */
 export function withoutCapabilities(block: string): string {
-  let doc: Record<string, unknown>
-  try { doc = JSON.parse(block) } catch { return block }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !CAP_FIELDS.some((k) => k in doc)) return block
-  for (const k of CAP_FIELDS) delete doc[k]
-  return JSON.stringify(doc).replace(/</g, '\\u003c')
+  const cut = cutMembers(block, CAP_FIELDS)
+  return cut.includes('<') ? cut.replace(/</g, '\\u003c') : cut
+}
+
+/**
+ * `json` (an object) without its top-level members named in `keys`; anything
+ * else comes back as it is. Cut out of the text, never parsed and written
+ * again: a deck here can be 140 MB, and those two extra copies on every save
+ * its app makes were part of what ran the tab out of memory.
+ */
+export function cutMembers(json: string, keys: readonly string[]): string {
+  /** just past the string that opens at `i` */
+  const stringEnd = (i: number): number => {
+    for (;;) {
+      i = json.indexOf('"', i + 1)
+      if (i < 0) return -1
+      let b = i
+      while (json.charCodeAt(b - 1) === 92) b--
+      if ((i - b) % 2 === 0) return i + 1
+    }
+  }
+  const out: string[] = []
+  let depth = 0, from = 0
+  let member = -1          // where the current top-level member starts
+  let named: string | null = null
+  let kept = false, dropped = false
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i)
+    if (c === 34) {
+      const end = stringEnd(i)
+      if (end < 0) return json
+      if (depth === 1 && member < 0) {
+        member = i
+        try { named = JSON.parse(json.slice(i, end)) as string } catch { return json }
+      }
+      i = end - 1
+    } else if (c === 123 || c === 91) {
+      if (depth === 0 && (c === 91 || i !== json.length - json.trimStart().length)) return json
+      depth++
+      if (depth === 1) { out.push(json.slice(0, i + 1)); from = i + 1 }
+    } else if (c === 125 || c === 93 || (c === 44 && depth === 1)) {
+      if (depth === 1 && member >= 0) {
+        // the member runs from `from` to here; its comma is written with the next
+        if (keys.includes(named!)) dropped = true
+        else { out.push(kept ? ',' : '', json.slice(from, i)); kept = true }
+        from = i + 1
+        member = -1
+      }
+      if (c === 44) continue
+      if (--depth === 0) { out.push(json.slice(i)); break }
+    }
+  }
+  return dropped && depth === 0 ? out.join('') : json
 }
 
 const BLOCK_RE = /(<script type="application\/bento\+json" id="bento-doc">)([\s\S]*?)(<\/script>)/
@@ -269,6 +317,20 @@ export interface FrameHooks {
   /** The app's own "Save a copy…": write `block` out as a file named `name`,
    *  protected like the workspace. Resolves false when nothing was written. */
   saveCopy(name: string, block: string, langs: string[]): Promise<boolean>
+  /** Whether the app holds work the workspace does not have has changed. */
+  unsaved(): void
+}
+
+/** An app running in its frame. */
+export interface MountedApp {
+  frame: HTMLIFrameElement
+  /** The stored document it last agreed with. */
+  synced(): string
+  /** It holds work it has not saved into the workspace. */
+  unsaved(): boolean
+  /** Have it save now. False when, after at most `ms`, it still holds work. */
+  handOver(ms: number): Promise<boolean>
+  dispose(): void
 }
 
 /** The sandbox an app runs in: its own scripts, downloads, dialogs, print. */
@@ -276,11 +338,37 @@ const SANDBOX = 'allow-scripts allow-downloads allow-modals allow-popups allow-f
 
 const esc = (js: string) => js.replace(/<\/(script)/gi, '<\\/$1')
 
+/**
+ * HOW THE WORKSPACE ASKS AN APP FOR ITS UNSAVED WORK. No app publishes "am I
+ * unsaved", but every one of them already answers it: its leave-page guard
+ * cancels `beforeunload` while it holds work that is not in its file. So the
+ * shim raises that event itself and reads the answer, and saves by pressing
+ * the app's own ⌘S. Both work in every version of every app.
+ *
+ * `watch` also asks once in a while, so the workspace's unsaved dot is true.
+ * Only for the bundled apps: a kept app's guard may do more than answer
+ * (bento/type closes the field being typed in), so it is asked only when the
+ * workspace is saving. Up to `ms` per save; an app that does not take ⌘S (it
+ * is presenting, say) is answered for at once.
+ */
+function asker(watch: boolean): string {
+  return `var held=function(){var e=new Event('beforeunload',{cancelable:true});dispatchEvent(e);return e.defaultPrevented};` +
+    `var last=null;var tell=function(d,n){last=d;parent.postMessage({bentoWs:t,held:d,n:n},'*')};` +
+    `tell(false);` +
+    (watch ? `setInterval(function(){var d=held();if(d!==last)tell(d)},700);` : '') +
+    `var hand=function(n,ms){if(!held())return tell(false,n);` +
+    `var k=new KeyboardEvent('keydown',{key:'s',code:'KeyS',ctrlKey:true,bubbles:true,cancelable:true});` +
+    `(document.activeElement||document.body).dispatchEvent(k);if(!k.defaultPrevented)return tell(true,n);` +
+    `var end=Date.now()+ms;var wait=function(){var d=held();if(d&&Date.now()<end)return setTimeout(wait,${watch ? 60 : 250});tell(d,n)};setTimeout(wait,0)};`
+}
+
 /** The scripts that make bridge.js speak to this window, before the app boots. */
-function shim(token: string): string {
-  const transport = `(function(){var t=${JSON.stringify(token)};var o={onmessage:null,` +
+function shim(token: string, watch: boolean): string {
+  const transport = `(function(){var t=${JSON.stringify(token)};var o={blobs:true,onmessage:null,` +
     `postMessage:function(s){parent.postMessage({bentoWs:t,m:s},'*')}};` +
-    `addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.bentoWs===t&&o.onmessage)o.onmessage({data:e.data.r})});` +
+    asker(watch) +
+    `addEventListener('message',function(e){if(e.source!==parent||!e.data||e.data.bentoWs!==t)return;` +
+    `if(e.data.hand)hand(e.data.hand,e.data.ms);else if(o.onmessage)o.onmessage({data:e.data.r})});` +
     `window.__bentoTrayNative=o})()`
   // data-bento-transient: an app's own "Save a copy" leaves them out
   // (kernel save.ts), so the copy saves like any file once it is on its own
@@ -291,7 +379,7 @@ function shim(token: string): string {
  * Run `format`'s app in a sandboxed frame on the page's document.
  * Returns the frame and a function that stops listening.
  */
-export function mountApp(format: string, fileName: string, hooks: FrameHooks, kept?: string): { frame: HTMLIFrameElement; synced(): string; dispose(): void } | null {
+export function mountApp(format: string, fileName: string, hooks: FrameHooks, kept?: string): MountedApp | null {
   // the stored document this frame last agreed with: what it was opened on,
   // then each save it made. When the page's block is anything else, the
   // workspace changed it underneath (a restored version, an undo) and this
@@ -299,6 +387,17 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
   let synced = hooks.block()
   const file = fileFor(format, synced, hooks.langs(), kept)
   if (file === null) return null
+  // The page as a file, for the app's reads. It reads before and after every
+  // write only to see whether the file moved, so one Blob answers them all
+  // until the document changes.
+  let served: { block: string; langs: string; blob: Blob } | null = null
+  const asFile = (): Blob => {
+    const block = hooks.block(), langs = hooks.langs(), key = langs.join('\n')
+    if (!served || served.block !== block || served.langs !== key) {
+      served = { block, langs: key, blob: new Blob([fileFor(format, block, langs, kept) ?? ''], { type: 'text/html' }) }
+    }
+    return served.blob
+  }
   const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
   const frame = document.createElement('iframe')
   frame.className = 'sp-appframe'
@@ -306,34 +405,49 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
   frame.setAttribute('title', fileName)
   // Before the shell's first byte, so bridge.js is in place when the app
   // reads its capabilities at boot.
-  frame.srcdoc = file.replace(/<head>/i, (h) => h + shim(token))
+  frame.srcdoc = file.replace(/<head>/i, (h) => h + shim(token, isAppFormat(format)))
 
   // The first begin is the open document (bridge.js asks for it at launch);
   // every later one is a "save a copy", which becomes a download.
   let vended = false
   const exports = new Map<string, string>()
   let n = 0
-  const onMessage = (e: MessageEvent) => {
-    const d = e.data as { bentoWs?: unknown; m?: unknown } | null
-    if (e.source !== frame.contentWindow || !d || d.bentoWs !== token || typeof d.m !== 'string') return
-    let m: { id?: unknown; op?: unknown; name?: unknown; text?: unknown; suggestedName?: unknown }
-    try { m = JSON.parse(d.m) } catch { return }
-    const reply = (ok: boolean, value: unknown) =>
-      frame.contentWindow?.postMessage({ bentoWs: token, r: JSON.stringify({ id: m.id, ok, value }) }, '*')
+  let up = false // the frame's scripts are running: before that it holds nothing
+  let held = false, asked = 0
+  const asking = new Map<number, (clean: boolean) => void>()
+  const setHeld = (v: boolean) => { if (held !== v) { held = v; hooks.unsaved() } }
+  const onMessage = async (e: MessageEvent) => {
+    const d = e.data as { bentoWs?: unknown; m?: unknown; held?: unknown; n?: unknown } | null
+    if (e.source !== frame.contentWindow || !d || d.bentoWs !== token) return
+    if (typeof d.held === 'boolean') {
+      up = true
+      setHeld(d.held)
+      if (typeof d.n === 'number') asking.get(d.n)?.(!d.held)
+      return
+    }
+    if (!d.m || typeof d.m !== 'object') return
+    const m = d.m as { id?: unknown; op?: unknown; name?: unknown; text?: unknown; blob?: unknown; suggestedName?: unknown }
+    const reply = (ok: boolean, value: unknown) => {
+      frame.contentWindow?.postMessage({ bentoWs: token, r: { id: m.id, ok, value } }, '*')
+      // a save that was refused will not land by waiting for it
+      if (!ok && m.op === 'write') for (const done of [...asking.values()]) done(false)
+    }
     if (m.op === 'begin') {
       if (!vended) { vended = true; reply(true, fileName); return }
       const name = `copy-${++n}`
       exports.set(name, typeof m.suggestedName === 'string' && m.suggestedName ? m.suggestedName : fileName)
       reply(true, name)
     } else if (m.op === 'read') {
-      reply(true, m.name === fileName ? (fileFor(format, hooks.block(), hooks.langs(), kept) ?? '') : '')
-    } else if (m.op === 'write' && typeof m.text === 'string') {
+      reply(true, m.name === fileName ? asFile() : '')
+    } else if (m.op === 'write' && (typeof m.text === 'string' || m.blob instanceof Blob)) {
+      let text: string
+      try { text = m.blob instanceof Blob ? await m.blob.text() : m.text as string } catch { reply(false, 'the file could not be read'); return }
       if (m.name === fileName) {
-        const got = blockOf(m.text)
+        const got = blockOf(text)
         if (got === null) { reply(false, 'not a Bento file'); return }
         if (hooks.block() !== synced) { reply(false, 'this document was changed in the workspace'); return }
         const block = withoutCapabilities(got)
-        const langs = langsOf(m.text)
+        const langs = langsOf(text)
         if (block !== synced || langs.join('\n') !== hooks.langs().join('\n')) {
           // set first: the write repaints the editor, which keeps only frames in step
           const was = synced
@@ -345,17 +459,33 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
         // never the frame's bytes as they are: the frame has its own (empty)
         // password state, so a copy out of a protected workspace would be
         // plain. The document goes out through the workspace's own export.
-        const got = blockOf(m.text)
+        const got = blockOf(text)
         if (got === null) { reply(false, 'not a Bento file'); return }
         const name = exports.get(m.name)!
-        void hooks.saveCopy(name, withoutCapabilities(got), langsOf(m.text)).then(
+        void hooks.saveCopy(name, withoutCapabilities(got), langsOf(text)).then(
           (done) => reply(done, done ? null : 'the copy could not be protected'),
           () => reply(false, 'the copy could not be written'))
       } else reply(false, 'unknown file')
     } else reply(false, 'unsupported')
   }
   addEventListener('message', onMessage)
-  return { frame, synced: () => synced, dispose: () => removeEventListener('message', onMessage) }
+  const handOver = (ms: number) => new Promise<boolean>((resolve) => {
+    if (!up) { resolve(true); return }
+    const n = ++asked
+    const done = (clean: boolean) => { clearTimeout(timer); asking.delete(n); resolve(clean) }
+    // longer than the app's own limit: this one is for an app that is stuck,
+    // or has not started, and then what it last said stands
+    const timer = setTimeout(() => done(!held), ms + 500)
+    asking.set(n, done)
+    frame.contentWindow?.postMessage({ bentoWs: token, hand: n, ms }, '*')
+  })
+  return {
+    frame, handOver, synced: () => synced, unsaved: () => held,
+    dispose: () => {
+      removeEventListener('message', onMessage)
+      for (const done of [...asking.values()]) done(true)
+    },
+  }
 }
 
 /**
@@ -383,7 +513,7 @@ export function workspaceStarter(doc: SpacesDoc): SpacesDoc {
       block('todo', 'Open <a href="#p/sd-ws-deck">A deck</a>, <a href="#p/sd-ws-workbook">A workbook</a> or <a href="#p/sd-ws-drawing">A drawing</a> and change something', { done: false }),
       block('todo', 'Make another with <strong>Other apps</strong> at the top of the page list', { done: false }),
       block('todo', 'Bring one in: ＋ ▾ in the page list → <strong>Import a Bento file…</strong>', { done: false }),
-      block('todo', 'Save inside the app (<code>⌘S</code>), then save the workspace (<code>⌘S</code> again, out here)', { done: false }),
+      block('todo', 'Save the workspace (<code>⌘S</code> out here): it saves the open apps too', { done: false }),
       block('h2', 'Good to know'),
       p('An app saves into this workspace, and the workspace saves to your disk: until you save the workspace, the app’s work is only in this window. <strong>Save as standalone file</strong>, at the top right of an app page, downloads that one document as its own file.'),
       p('The pages after these are the bento/spaces tour: writing, tables, links, the tracker and the journal. Rewrite or delete any of them.'),
