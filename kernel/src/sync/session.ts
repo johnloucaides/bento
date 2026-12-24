@@ -57,6 +57,9 @@ export interface HostStore {
   on(event: string, fn: () => void): unknown
   emit(event: string): void
   commit(fn: () => void): void
+  /** The same for what the session writes for itself, not a person: no undo
+   *  step. A store without it gets `commit`. */
+  record?(fn: () => void): void
   setDirty(v: boolean): void
 }
 
@@ -745,7 +748,8 @@ export class SyncSession {
       }
       this.offloadHold.delete(k)
       if (creds.room === this.restored.room) this.restored.keys.add(res.key)
-      this.store.commit(() => {
+      const write = this.store.record ? this.store.record.bind(this.store) : this.store.commit.bind(this.store)
+      write(() => {
         const d = this.store.doc
         ;(d.blobs ??= {})[k] = { key: res.key, mime: parsed.mime, size: parsed.bytes.length }
       })

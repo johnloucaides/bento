@@ -21,6 +21,7 @@
 //    not on the page at all.
 
 import { onEdgeLine, stepSeat, tableStep, nearestByX, mergeLines, type Box } from '../spaces/src/caret.ts'
+import { followText, mergeTyped } from '../spaces/src/livecaret.ts'
 import { indentTarget, canOutdent, type Nestable } from '../spaces/src/nesting.ts'
 
 let failures = 0
@@ -155,6 +156,34 @@ const eff = new Map<string, string | undefined>([['a', undefined], ['b', 'a'], [
 ok(canOutdent(eff, 'b'), 'a nested block outdents')
 ok(!canOutdent(eff, 'a'), 'a top-level block does not')
 ok(!canOutdent(eff, 'missing'), 'nor does one the map has never heard of')
+
+// ---- somebody else's change under the caret ---------------------------------
+console.log('\nfollowText — the caret stays by its character')
+const follows = (was: string, now: string, at: number[], want: number[], why: string) => {
+  const got = followText(was, now, ...at)
+  ok(got.join() === want.join(), `${why}: ${want.join()}, got ${got.join()}`)
+}
+follows('abc', 'abc', [0, 2, 3], [0, 2, 3], 'nothing changed')
+follows('abc', 'XYabc', [1, 3], [3, 5], 'words put in front')
+follows('abc', 'abcXY', [1, 3], [1, 3], 'words put behind: the end is behind the c, not behind them')
+follows('abc', 'XYabc', [0], [2], 'at the very start: in front of the a')
+follows('one big three', 'one three', [6], [4], 'its word was deleted: where that was')
+follows('a cat sat', 'the cat sat down', [5], [7], 'changes on both sides')
+follows('abc', '', [2], [0], 'everything deleted')
+follows('', 'abc', [0], [0], 'an empty paragraph somebody wrote in')
+
+console.log('\nmergeTyped — a word being composed, into what the document says by then')
+const merges = (base: string, mine: string, theirs: string, want: string, why: string) => {
+  const got = mergeTyped(base, mine, theirs)
+  ok(got === want, `${why}: ${JSON.stringify(want)}, got ${JSON.stringify(got)}`)
+}
+merges('mid', 'midX', 'mid', 'midX', 'only this side wrote')
+merges('mid', 'mid', 'Ymid', 'Ymid', 'only the other side wrote')
+merges('mid', 'midX', 'Ymid', 'YmidX', 'one at each end')
+merges('a <b>x</b> c', 'a <b>xy</b> c', 'Z a <b>x</b> c', 'Z a <b>xy</b> c', 'inside a tag')
+merges('a &amp; b', 'a &amp; bc', 'a &lt; b', 'a &lt; bc', 'an entity is one piece')
+merges('ni', '日本', 'ni ok', '日本 ok', 'what was being composed is replaced')
+merges('one two', 'one ', 'one', 'one', 'what the other side already deleted is not deleted twice')
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)
