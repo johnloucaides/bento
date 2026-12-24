@@ -411,6 +411,13 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-sync-large.ts
 
+    - name: a large text history in a saved file
+      # Written in runs: about twice the text, not 30 times it or more. The same
+      # history token for token when opened, the same merges, and what a damaged
+      # file and an app from before this form make of it.
+      shell: bento-step {0}
+      run: node scripts/test-sync-packed.ts
+
     - name: session broadcast surface rig
       # startShow/endShow, the verb channel, and the audience's reception.
       # What breaks silently if it regresses: the audsnap under the show key

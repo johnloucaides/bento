@@ -174,9 +174,9 @@ H('every snap frame in session.ts is built by the one helper');
   // every object literal that opens a snap frame
   const frameSites = src.split('\n').filter((l) => /\{ t: 'snap'/.test(l));
   ok(frameSites.length >= 3, `found the snap frame sites (${frameSites.length})`);
-  ok(frameSites.every((l) => /snapshotPair\(\)|doc: s\.doc, state: s\.state|doc: p\.doc, state: p\.state/.test(l)),
+  ok(frameSites.every((l) => /snapshotPair\(\)|\.\.\.this\.snapshot\(\)|doc: s\.doc, state: s\.state|doc: p\.doc, state: p\.state/.test(l)),
     'each builds from snapshotPair() or from snapshot() (which returns snapshotPair())');
-  ok(/const \{ doc, state \} = this\.snapshot\(\)[\s\S]{0,120}splitSnapshot\(S, doc, state,/.test(src), 'and so do the pieces of one');
+  ok(/const doc = this\.snapshotDoc\(\), live = this\.snapshotState\(\)[\s\S]{0,500}splitSnapshot\(S, doc, state,/.test(src), 'and so do the pieces of one');
   ok(/this\.flush\(\)\s*\n\s*return this\.snapshotPair\(\)/.test(src), 'snapshot() returns snapshotPair()');
 }
 

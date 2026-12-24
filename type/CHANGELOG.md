@@ -38,6 +38,13 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   same as before, and older versions open them.
 - **What you type while the file is being saved is marked as not saved yet.** It was
   shown as saved, and closing the window gave no warning.
+- **Replacing a word everywhere no longer makes the file 30 times larger.** A document
+  keeps the history of its text, so that copies edited apart can be merged. In a
+  file with much of it, that history now takes a little more space than the text,
+  and the file opens much faster. An older version of bento/type opens such a file
+  without the history of its texts. Do not go on writing in it there: when that
+  copy is merged with others, only one version of each text you changed is kept,
+  yours or theirs.
 
 ## [0.1.1] — 2026-12-24
 

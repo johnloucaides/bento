@@ -111,7 +111,7 @@ export function apply(html: string, edited: Doc, actor = actorId()): ApplyResult
         if (loses) throw new EditRefused(`the text of ${String(o.el).replace("\u001f", "/")} can't be changed outside Bento right now. Edit it in Bento.`)
       }
     }
-    next.collab.sync = st.toJSON()
+    next.collab.sync = st.toFile()
   }
   next.modified = new Date().toISOString()
   const text = docText(next)

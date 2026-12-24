@@ -166,6 +166,7 @@ export const ENTRIES = [
   { rig: 'test-local-sync-clients.ts', tier: 'full', why: 'about 2 min: real clients reconnect at their own pace after the server is killed or emptied, several times; test-local-sync.mjs holds the server itself in the quick check' },
   { rig: 'test-sync-large.ts', tier: 'full', why: 'about 60 s: megabytes through a real relay, sent at the pace the relay takes' },
   { rig: 'test-dash-shown-values-browser.mjs', tier: 'full', why: 'about 15 s: cell formulas and a pivot filter driven through the built document (Chromium); test-dash-shown-values.ts is the quick half' },
+  { rig: 'test-sync-packed.ts', tier: 'full', why: 'about 35 s: a state of 240 long paragraphs read, merged and damaged many times; the engine itself is held by test-sync and test-sync-equiv' },
   { rig: 'test-dash-arriving-browser.mjs', tier: 'full', why: 'about 30 s: a large sheet on its way between two built copies (Chromium)' },
   { rig: 'test-dash-sync-large.ts', tier: 'full', why: 'about 140 s: the same for workbooks, and 150 random histories in pieces' },
   { rig: 'test-sync-vouch.ts', tier: 'full', alone: true, why: '36 s (the full-room re-send rows wait for silence, the edit-pacing rows add 5 s and the notice, hello and held-frame rows 7 s more; it was 5 s before them), and its row "a q-stamped op batch is applied" failed once under parallel load (7 of 7 alone): full, and alone in the release check' },

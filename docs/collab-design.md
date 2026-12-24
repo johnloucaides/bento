@@ -181,6 +181,12 @@ The saved `.bento.html` format changes by **one additive optional field**:
 > `role` (see `BentoDoc['collab']` in `model.ts` and the Signed-writes section
 > below). The single-additive-field spirit holds: it's still one optional
 > `collab` object the format never requires to open.
+>
+> **A long text history is written in runs** (`SyncStateJSON.runs`,
+> `kernel/src/sync/packed.ts`) in the saved file only, from 200,000 characters
+> of it; ops and snapshots never carry it. An app from before it opens the file
+> without the history of those texts, and if they are edited there, a later merge
+> keeps only one side's version of each. See docs/DECISIONS.md, 2026-12-24.
 
 - The document JSON in the file is always the *compacted merged state* — a
   file never needs the op log to open. Every invariant we shipped

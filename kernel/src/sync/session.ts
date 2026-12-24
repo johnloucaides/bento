@@ -360,6 +360,8 @@ const NEED_REPEAT_MS = 30_000
  *  does for a rate limit). */
 const KEPT_NOTICE_MS = 60_000
 const DIFF_DEBOUNCE_MS = 90
+/** What leaves in a frame, apart from the document and the state it was read from. */
+const copyOf = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 const HEARTBEAT_MS = 5000
 /** JSON bytes in one piece of a snapshot: with encryption, one ordinary edit frame. */
 const PIECE_BYTES = 350_000
@@ -492,6 +494,8 @@ export class SyncSession {
 
   // --- lifecycle -----------------------------------------------------------
 
+  /** the snapshot of a restored fork goes out when somebody asks (see hello) */
+  private snapDue = false
   /** a restored offline fork still owes the people here its snapshot */
   private forkPending = false
 
@@ -596,6 +600,7 @@ export class SyncSession {
       this.state.untracked = this.bornWithCollab && this.mayWrite(doc)
       this.forkOwed = 0
     }
+    this.snapDue = false
     this.forkTooLarge = false
     this.state.adopt(doc)
     this.captureShadow(doc)
@@ -1203,6 +1208,10 @@ export class SyncSession {
       case 'need': {
         const missing = this.state.missingFor(this.log, f.vv)
         if (missing.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing }, 'need')
+        if (this.snapDue) {
+          this.snapDue = false
+          this.broadcast({ t: 'snap', a: this.actor, ...this.snapshot() })
+        }
         break
       }
       case 'p':
@@ -1827,7 +1836,6 @@ export class SyncSession {
    * references survive. See docs/DECISIONS.md and docs/blob-offload.md.
    */
   private snapshotDoc(): SyncDoc {
-    const doc = JSON.parse(JSON.stringify(this.store.doc)) as SyncDoc
     // A snapshot is readable by EVERY room-key holder, readers included, but the
     // live doc carries this device's whole collab block (owner / writer private
     // keys, invite material). So every never-synced field leaves the snapshot:
@@ -1835,12 +1843,10 @@ export class SyncSession {
     // from the structural container. Receivers lose nothing — mergeSnapshot only
     // copies keys that have a register, and skipDoc keys never get one.
     const skip = this.state.S.skipDoc
+    const doc = { ...this.store.doc }
     const rec = doc as unknown as Record<string, unknown>
     for (const k of Object.keys(rec)) if (skip.has(k) && k !== this.state.S.parents) delete rec[k]
-    const assets = doc.assets
-    if (assets)
-      for (const [k, v] of Object.entries(assets))
-        if (goesAsBlob(v)) delete assets[k]
+    if (doc.assets) doc.assets = Object.fromEntries(Object.entries(doc.assets).filter(([, v]) => !goesAsBlob(v)))
     return doc
   }
 
@@ -1848,7 +1854,7 @@ export class SyncSession {
    *  key snapshotDoc() strips are dropped too — a register whose value is missing
    *  from the snapshot doc would read to a receiver's mergeSnapshot as a DELETE. */
   private snapshotState(): SyncStateJSON {
-    const j = JSON.parse(JSON.stringify(this.state.toJSON())) as SyncStateJSON
+    const j = this.state.toJSON()
     const skip = this.state.S.skipDoc
     const regs: SyncStateJSON['regs'] = {}
     for (const [rk, r] of Object.entries(j.regs ?? {})) {
@@ -1870,7 +1876,7 @@ export class SyncSession {
    *  relay upload (snapshot()), the hello re-snap, the fork broadcast, and the
    *  flush-time fork snap — builds from this and from nothing else. */
   private snapshotPair(): { doc: SyncDoc; state: SyncStateJSON } {
-    return { doc: this.snapshotDoc(), state: this.snapshotState() }
+    return copyOf({ doc: this.snapshotDoc(), state: this.snapshotState() })
   }
 
   /** current (doc, sync-state) pair for an encrypted relay snapshot */
@@ -1890,7 +1896,8 @@ export class SyncSession {
   }
 
   roomLacks(): boolean {
-    const { doc, state } = this.snapshot()
+    this.flush()
+    const doc = this.snapshotDoc(), state = this.snapshotState() // only read
     const got = splitSnapshot(this.state.S, doc, state, this.room, PIECE_BYTES, OP_BYTES)
     return got.pieces.length > 0 || got.left.length > 0 || !!state.wait?.some((o) => !this.room.has(o))
   }
@@ -1901,9 +1908,16 @@ export class SyncSession {
    * every edit before them; otherwise only what the room lacks.
    */
   pieces(whole: boolean): { frames: Frame[]; mark?: { doc: SyncDoc; state: SyncStateJSON }; left: number } | null {
-    const { doc, state } = this.snapshot()
+    this.flush()
+    const doc = this.snapshotDoc(), live = this.snapshotState()
+    // Apart from the live state, which reseed moves on below. The texts are large and
+    // only read here; each piece is a copy of its own.
+    const state: SyncStateJSON = { ...copyOf({ ...live, txt: undefined }), txt: live.txt }
     const S = this.state.S
-    const cut = (room: RoomView | null) => splitSnapshot(S, doc, state, room, PIECE_BYTES, OP_BYTES)
+    const cut = (room: RoomView | null) => {
+      const got = splitSnapshot(S, doc, state, room, PIECE_BYTES, OP_BYTES)
+      return { ...got, pieces: copyOf(got.pieces) }
+    }
     whole &&= this.state.complete
     let got = cut(whole ? null : this.room)
     if (whole && got.left.length) { whole = false; got = cut(this.room) } // the room is the only one to have it
@@ -1971,7 +1985,10 @@ export class SyncSession {
     this.sendPresence({ t: 'hello', a: this.actor, vv: this.state.vv, p: this.presence() })
     if (this.forkPending) {
       // rejoining offline fork: our contributions live in doc values +
-      // restored registers, not ops — a state snapshot is how they travel
+      // restored registers, not ops — a state snapshot is how they travel.
+      // One with a long history takes seconds and much memory to make, so it waits
+      // until somebody answers this hello (`need`): mostly nobody is here.
+      if (this.state.longHistory) { this.snapDue = true; return }
       const s = this.snapshot()
       this.broadcast({ t: 'snap', a: this.actor, doc: s.doc, state: s.state })
     }
@@ -2023,7 +2040,7 @@ export class SyncSession {
   stampInto(doc: SyncDoc) {
     if (!doc.collab || (doc.collab.on === false && !doc.collab.sync && !this.mayWrite(doc))) return
     this.flush()
-    doc.collab.sync = this.withWaiting(copy(this.state.toJSON()))
+    doc.collab.sync = this.withWaiting(copy(this.state.toFile()))
   }
 
   // --- plumbing -------------------------------------------------------------

@@ -287,6 +287,9 @@ type RefusedEnv = {
 export interface TransportHooks {
   onSnap: (doc: SyncDoc, state: SyncStateJSON) => void
   getSnapshot: () => { doc: SyncDoc; state: SyncStateJSON }
+  /** The snapshot fits no frame, known without making it: of a long history that
+   *  takes seconds and hundreds of MB. */
+  oversize?: () => boolean
   /** the relay has sent all it holds: introduce this copy */
   onOpen: () => void
   /** the room gave these edits a number */
@@ -1312,13 +1315,13 @@ export class OnlineTransport implements Transport {
     if (this.signedRoom && !this.signKey) { covered(); return } // it cannot write, so it owes nothing
     // Most copies that are opened bring nothing new, and would fill the room.
     if (this.hooks.roomLacks && !this.hooks.roomLacks()) { if (!this.pieces.length) this.owes = false; covered(); return }
-    const snap = this.hooks.getSnapshot()
+    const snap = this.hooks.oversize?.() ? null : this.hooks.getSnapshot()
     const stored = (tooLarge = false) => {
-      if (!tooLarge) { this.roomHolds(snap.state); this.hooks.onHeld?.({ t: 'state', doc: snap.doc, state: snap.state }) }
+      if (!tooLarge && snap) { this.roomHolds(snap.state); this.hooks.onHeld?.({ t: 'state', doc: snap.doc, state: snap.state }) }
       covered(tooLarge)
     }
-    const plain = JSON.stringify({ t: 'snap', a: 'fork', pv: SYNC_V, ...snap })
-    if (tooBig(plain)) { // in pieces: what the room lacks of it, or nothing
+    const plain = snap && JSON.stringify({ t: 'snap', a: 'fork', pv: SYNC_V, ...snap })
+    if (!plain || tooBig(plain)) { // in pieces: what the room lacks of it, or nothing
       this.lookAgain = true
       this.sendPieces()
       // Not `stored`: each piece says what the room got with it, and some fit no frame.
@@ -1358,8 +1361,8 @@ export class OnlineTransport implements Transport {
       const ws = this.ws
       const q = this.bookmark.at()
       if (this.inReplay || q < 0 || ws?.readyState !== WebSocket.OPEN) return
-      const plain = JSON.stringify(this.hooks.getSnapshot())
-      if (tooBig(plain)) { if (!full) this.sendPieces(); return }
+      const plain = this.hooks.oversize?.() ? null : JSON.stringify(this.hooks.getSnapshot())
+      if (!plain || tooBig(plain)) { if (!full) this.sendPieces(); return }
       const text = await this.encrypt(plain)
       if (text) {
         // named (`k`), so that a refusal can say it was this one
@@ -1421,7 +1424,7 @@ export class OnlineTransport implements Transport {
   private clear() {
     if (this.closed || this.inReplay || this.roomBytes <= this.clearAt) return // `ready` asks again
     if (this.pieces.length || this.mark || this.fork || this.snapInFlight || Date.now() - this.othersAt < OnlineTransport.CLEAR_QUIET_MS) { this.clearSoon(); return }
-    if (!tooBig(JSON.stringify(this.hooks.getSnapshot()))) { void this.uploadSnapshot(); return }
+    if (!this.hooks.oversize?.() && !tooBig(JSON.stringify(this.hooks.getSnapshot()))) { void this.uploadSnapshot(); return }
     const q = this.bookmark.at()
     const got = q >= 0 ? this.hooks.getPieces?.(true) : null
     // not everything is here, or fits: ask again when there is a good deal more
@@ -1703,6 +1706,7 @@ export function sessionHooks(session: SyncSession): TransportHooks {
   return {
     onSnap: (doc, state) => session.applySnapshot(doc, state),
     getSnapshot: () => session.snapshot(),
+    oversize: () => session.state.longHistory,
     getPieces: (whole) => session.pieces(whole),
     onOpen: () => session.hello(),
     onReady: (seen, _q, upTo, anew) => session.onRelayReady(seen, upTo, anew),
