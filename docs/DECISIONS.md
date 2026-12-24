@@ -18973,3 +18973,43 @@ start over, which a page that somebody is typing in must not.
 - **Saves keep their order in the kernel.** The pauses let a small save overtake a large one asked for earlier, and the
   older file landed last. Each save is numbered when it is asked for, and one that comes after a later one to the same
   file does not write. Draw, mail and type have no `SaveQueue`; a queue in each would have left the next app exposed.
+
+## 2026-12-24 — A long text history is saved in runs (`collab.sync.runs`)
+
+- **What it cost.** The state holds a record of about 35 bytes for each character of an edited text, removed ones too.
+  One Replace All over 2.6 MB of text made a file of 101 MB; over 18 MB it could not be saved.
+- **Runs, in the file only** (kernel/src/sync/packed.ts), from 200,000 characters of history (about 7 MB in the plain
+  form). Consecutive characters of one edit are four numbers, beside the text that shows and the text that was removed:
+  6.6 MB and 43 MB for the two above. Below 200,000 the bytes are what they were. Between live copies nothing changes:
+  ops and snapshots stay in the plain form, so older versions in the same room need nothing.
+- **The text that shows is in the runs too**, a second time beside the document. Leaving it out, with a hash to say
+  whether the document still has it, saved a third of the file and lost edits: a text changed outside the app, or
+  written without a fresh stamp, came back without history, the next edit started a new one, and in a merge one of two
+  such histories goes. With the text there the engine sees the difference and sends the whole text, as it always did.
+- **Tokens are made when a text is touched.** Made at opening, they took over 1 GB for a space of 18 MB. For the same
+  reason a reopened copy with a long history sends its snapshot when somebody answers its hello, not to an empty room,
+  and the transport no longer writes one out only to find that it fits no frame (`oversize`).
+- **Why not the existing form.** A token of several characters is read by every version, and merged wrongly: characters
+  double or go missing. The history as waiting ops (`wait`) is read only by the last release and still takes a name for
+  each removed character. Leaving the history out, or a whole-value set, loses what was changed apart.
+- **What an older version does with such a file.** It shows and saves everything, and merges everything but these texts,
+  which it takes as never edited; `untracked` in the file makes the last release say that copies can differ. A live room
+  gives it the history back, if somebody with it is there. If it meets a copy from before the edits instead, the texts
+  stay different, or it takes the other copy's; that costs the others nothing.
+- **Known limit: such a version can cost others their edits.** It takes all of this: a version from before runs opens a
+  file with runs, *changes one of these texts* while nobody in its room has the history, and its copy is then merged
+  with others. For that text there are now two histories, and every version keeps the same one, the one
+  with the later clock or else by their hashes: either what was
+  written in the old version goes, or what everybody else wrote in that text, for all of them. Other texts and all else
+  merge. A file opens in the version that wrote it, so this needs an older workspace, an older copy of the edit tool,
+  or going back to an older app. That is why the threshold is as high as the file size allows.
+- **Both cannot be kept, and new versions do not repair it.** They could prefer the history they know, but nothing in the old app's ops or
+  snapshots says that its history is a second one, and copies hear of the two in different orders: a rule that depends
+  on what a copy has seen leaves copies different for good, and one that all can compute from the data needs a mark that
+  released versions do not write. A stamp in the file that lets the whole text win would delete what others wrote.
+- **What could be done: decide in advance who loses.** With the texts' birth and register written as older than
+  anything (`[-1, '']`) and the true ones in the runs, the older version's text gave way every time in a test, and the
+  others lost nothing. Not done: whoever goes on from the file that the older version saved then always loses those
+  texts, a deleted and restored element needs care, and -1 is no valid stamp and was not tried in a live session.
+- **Not smaller:** memory while the Replace All is open, and what goes to a live room. A room holds 96 MB, so the history
+  of a very large Replace All can still be too much for it; its author is told, as before.

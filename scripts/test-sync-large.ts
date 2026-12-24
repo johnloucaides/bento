@@ -218,6 +218,39 @@ H('a full room')
 
 const picture = (bytes: number, fill = 'A') => `data:image/png;base64,${fill.repeat(Math.ceil(bytes / 3) * 4)}`
 
+H('a long text history, saved and opened beside an older copy')
+{
+  const file = await document((d) => { d.slides[0].elements = Array.from({ length: 60 }, (_, i) => text(`e${i}`, words(4000, 'cat '))) })
+  const author = open(file, false)
+  author.edit((d) => { for (const e of d.slides[0].elements) e.html = e.html!.replaceAll('cat', 'horse') })
+  const saved = author.save()
+  author.close()
+  ok(!!(saved.collab.sync as { runs?: unknown }).runs, 'control: the file holds the history in runs')
+  const older = open(file, false, 'desk')
+  await wait(200)
+  older.edit((d) => { d.slides[0].elements[3].html += ' mine' })
+  const later = open(saved, false, 'desk')
+  ok(await until(() => same(older, later) && !!later.el('e3')!.html!.endsWith(' mine') && later.el('e3')!.html!.includes('horse')), 'both windows end with both changes')
+  for (const c of [older, later]) c.close()
+}
+
+H('a text too long for one piece, for somebody who joins')
+{
+  // Such a text goes as an op of its own, which gets a number of its own. The marker
+  // may only claim what was there before it, or whoever joins takes the op for old and
+  // shows the text cut off until the last piece is in.
+  const file = await document((d) => { d.slides[0].elements = [text('long', words(30_000, 'w'))] })
+  const a = open(file, false)
+  a.edit((d) => { d.slides[0].elements[0].html += ' end' })
+  const vv = () => JSON.stringify((a.session as unknown as { state: { vv: unknown } }).state.vv)
+  const before = vv(), got = a.session.pieces(true)!, says = JSON.stringify(got.mark!.state.vv), pieces = JSON.stringify(got.frames)
+  ok(vv() !== before, 'control: the op took a number')
+  ok(says === before, `the marker claims only what was there before it (${says}, ${before})`)
+  a.edit((d) => { d.slides[0].elements[0].html += ' more'; d.title = 'Later' })
+  ok(JSON.stringify(got.mark!.state.vv) === before && JSON.stringify(got.frames) === pieces, 'and an edit made while they are on their way changes nothing in them')
+  a.close()
+}
+
 H('pictures in two windows on one computer, no server')
 {
   const file = await document()
@@ -353,7 +386,8 @@ H('a room that has grown, with several people in it')
   await until(() => { most = Math.max(most, net.bytes(name(file))); return room.has('snap') }, 30_000)
   await wait(300)
   ok(room.has('snap') && most < 2.7 * before, `one of them clears it, the others stop (${before} bytes, at most ${most})`)
-  ok(all.every((x) => x.tr().roomBytes < 20 * 1024 * 1024 && !x.tr().owes), `and all know that it is done (${all.map((x) => x.tr().roomBytes)})`)
+  // one that stopped looks once more at what the room lacks, which can take some seconds
+  ok(await until(() => all.every((x) => x.tr().roomBytes < 20 * 1024 * 1024 && !x.tr().owes), 15_000), `and all know that it is done (${all.map((x) => x.tr().roomBytes)})`)
   const late = open(file)
   ok(await until(() => same(late, one), 15_000), 'who joins then has everything')
   late.close()

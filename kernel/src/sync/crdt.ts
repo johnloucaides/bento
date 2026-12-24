@@ -45,6 +45,7 @@
  */
 import type { FieldClass, FieldsOfClass } from '../docfields.ts'
 import { OP_BYTES, utf8 } from './size.ts'
+import { historySize, PACK_FROM, packText, unpackText, type PackedText } from './packed.ts'
 
 type BentoDoc = object
 type Slide = { id: string }
@@ -661,6 +662,9 @@ export interface SyncStateJSON {
    * that makes GC safe never arrives here.
    */
   txt?: Record<string, TxtState>
+  /** In a saved file only, and only a large one: text history in runs (packed.ts).
+   *  A text is in `txt` or here, never in both. */
+  runs?: PackedText
   /** values set during a node's dead window — replayed on resurrection.
    * `r` is the register stamp the value belongs to: replay only while it
    * is still the current winner (a newer applied set invalidates it). */
@@ -872,6 +876,23 @@ export class SyncEngine {
     }
   }
 
+  /** The state for a saved file. As toJSON, except that a long text history is
+   *  written in runs. */
+  toFile(): SyncStateJSON {
+    const j = this.toJSON()
+    if (!this.longHistory) return j
+    const { txt, runs } = packText(this.txt)
+    return { ...j, txt, runs: { ...runs, ...(this.untracked ? { untracked: true } : {}) }, untracked: true }
+  }
+
+  /** Is the text history long enough to be written in runs? As a snapshot it then
+   *  fits no frame either. */
+  get longHistory(): boolean {
+    let n = 0
+    for (const st of Object.values(this.txt)) if ((n += historySize(st)) >= PACK_FROM) return true
+    return false
+  }
+
   /**
    * `new this(actor)`, not `new SyncState(actor)`.
    *
@@ -903,6 +924,11 @@ export class SyncEngine {
     s.stash = j.stash ?? {}
     s.limbo = j.limbo ?? {}
     s.untracked = j.untracked === true
+    if (j.runs) {
+      const { txt, lost } = unpackText(j.runs)
+      s.txt = { ...s.txt, ...txt }
+      s.untracked = lost || j.runs.untracked === true
+    }
     s.off = pick(j.off, (_, o) => isOffsetRec(o))
     s.restored = j.wait
     return s

@@ -27,6 +27,13 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   window for more than 4 seconds, and one of 200 MB closed it. The window now
   keeps working during the save, which needs far less memory. The files are the
   same as before, and older versions open them.
+- **Replacing a word everywhere no longer makes the file 30 times larger.** A space
+  keeps the history of its text, so that copies edited apart can be merged. In a
+  file with much of it, that history now takes a little more space than the text,
+  and the file opens much faster. An older version of bento/spaces opens such a file
+  without the history of its texts. Do not go on writing in it there: when that
+  copy is merged with others, only one version of each text you changed is kept,
+  yours or theirs.
 
 ## [0.1.3] — 2026-12-24
 
