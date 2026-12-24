@@ -32,8 +32,15 @@ export function notCi(root, env = process.env) {
 /** `git fetch --depth=1 …` in a checkout CI made; anywhere else, nothing. Returns why it did not fetch, or ''. */
 export function shallowFetch(root, args, env = process.env) {
   const why = notCi(root, env)
-  if (!why) call(root, ['fetch', '--depth=1', ...args])
-  return why
+  if (why) return why
+  // Rigs run at the same time, and git refuses a second shallow fetch while one
+  // holds this lock. Only that is waited for, and not for ever.
+  for (const until = Date.now() + 60_000; ;) {
+    try { call(root, ['fetch', '--depth=1', ...args]); return why } catch (e) {
+      if (!/shallow\.lock': File exists/.test(String(e.stderr)) || Date.now() > until) throw e
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+    }
+  }
 }
 
 /** origin/main's commit (fetched first in CI). Throws when the clone does not have it: never a skip. */
