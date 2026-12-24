@@ -39,6 +39,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 const { relayWorld } = await import(join(ROOT, 'scripts/lib/relay-route.mjs'))
 
 let checks = 0, failures = 0
@@ -84,6 +85,7 @@ try {
   const owner = await ctx.newPage()
   await owner.goto(`${ORIGIN}/owner.bento.html`)
   await owner.waitForFunction(() => window.bento?.doc && window.bento.sync)
+  await nameServer(owner, RELAY)
   await owner.evaluate(() => window.bento.sync.share())
   const joined = await until(async () => relay.log.sockets.find((s) => s.open && s.url.startsWith(`${RELAY}/d/w`)))
   ok(!!joined, `control: the owner's deck joins its room on the relay (${joined?.url.slice(0, 48)}…)`)

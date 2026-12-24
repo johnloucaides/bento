@@ -211,6 +211,40 @@ jobs:
       - name: A saved file reopens with no page error, keeps Share and rejoins its live session
         run: node scripts/test-type-reopen-browser.mjs
 
+  sync-server-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install browser test runtime
+        # Pinned outside app packages: browser automation is not shipped in documents.
+        run: |
+          npm install --prefix "$RUNNER_TEMP/bento-browser" --no-package-lock --ignore-scripts playwright@1.61.1
+          "$RUNNER_TEMP/bento-browser/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/bento-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+      - name: Build the four apps with live sharing
+        run: |
+          npm ci --prefix slides
+          npm run build:single --prefix slides
+          npm ci --prefix dash
+          npm run build:single --prefix dash
+          npm ci --prefix spaces
+          npm run build:single --prefix spaces
+          npm ci --prefix type
+          npm run build:single --prefix type
+      - name: A new document dials nobody until a person chooses a sync server, in every app
+        # Also: the last released slides stays quiet on such a document, two more
+        # copies meet on the chosen server with a picture, and one that does not
+        # answer leaves the old address in place.
+        run: BENTO_REQUIRE_ALL=1 node scripts/test-sync-server-browser.mjs
+      - name: Copies edited, saved and closed before they get a server still merge
+        # Also: a duplicate of a deck that is not live is not live, and the
+        # dialog says when the same address is not enough.
+        run: BENTO_REQUIRE_ALL=1 node scripts/test-sync-server-copies-browser.mjs
+
   type-fuzz-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15

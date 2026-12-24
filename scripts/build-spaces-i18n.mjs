@@ -44,14 +44,18 @@ function sweepKeys() {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name)
       if (entry.isDirectory()) { if (entry.name !== 'i18n') walk(full); continue }
-      if (!entry.name.endsWith('.ts')) continue
-      const src = readFileSync(full, 'utf8')
-      const re = /\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g
-      let m
-      while ((m = re.exec(src))) keys.add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'))
+      if (entry.name.endsWith('.ts')) sweep(full)
     }
   }
+  const sweep = (file) => {
+    const re = /\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g
+    const src = readFileSync(file, 'utf8')
+    let m
+    while ((m = re.exec(src))) keys.add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'))
+  }
   walk(srcDir)
+  // the sync-server row and dialog are the kernel's, with their strings written there
+  sweep(join(root, 'kernel/src/ui/server.ts'))
 
   // …AND THE STRINGS THAT REACH t() THROUGH A VARIABLE.
   //

@@ -11,6 +11,30 @@ pre-1.0.
 
 ## [Unreleased]
 
+- **You choose the sync server.** A new deck no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. The old server stays
+  in use until the new one has answered. A deck that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access and "Duplicate as new deck…" keep the server you chose.** Both
+  used to return to the default one.
+- **A duplicate of a deck that is not live is not live either.** "Duplicate as
+  new deck…" went live at once, on the deck's server, even after Stop sharing.
+- **The server dialog says when the same address is not enough.** That is so for
+  a deck that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the deck first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
+- **Changes made after Stop sharing are kept.** If you stopped sharing, changed
+  the deck, saved it and later went live again, the others' older text could
+  replace yours without a message. Every save now keeps the edit history that
+  merging needs. A deck saved without it by an earlier version cannot get it
+  back, so the server dialog asks you to send everyone a new copy.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the deck was saved, Restore brings your changes back, but the
+  file still names the old server. slides now says so and lets you enter the new
+  address again. It does not switch on its own.
 - **Restoring your work brings all of it back.** Restore, after a crash or from
   Version history, silently left out large content: a video over about 24 MB, a
   text box or notes over 64 KB, a table over 2,000 rows, a chart of thousands

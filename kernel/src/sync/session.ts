@@ -358,6 +358,10 @@ const OFFLOAD_READY_WAIT_MS = 10_000
 const OFFLOAD_PUT_TIMEOUT_MS = 120_000
 type BlobCredsT = { base: string; room: string; tok: string; rawKey: Uint8Array }
 
+/** The room on its server. A document that moves keeps its room id, so the id
+ *  alone would say the new server had already been asked about its pictures. */
+const roomAt = (c: BlobCredsT): string => `${c.base}/${c.room}`
+
 /** Offload once the inline assets TOTAL runs past this, even if no single one is
  *  over BLOB_INLINE_MAX — the "fifty 50 KB icons" deck whose sum overflows a
  *  frame. Below the relay MAX_FRAME with room for the document and its state. */
@@ -520,6 +524,15 @@ export class SyncSession {
     this.explicitShare = true
   }
 
+  /** This document is about to join a room it has not been in (another server).
+   *  What it holds may exist there in nobody's log, so it introduces itself with
+   *  its whole state, as a copy edited offline does. */
+  rejoinAsFork() {
+    this.forkPending = true
+    this.forkOwed = ++this.forkCount
+    this.forkTooLarge = false // another server, another answer
+  }
+
   private attach() {
     this.docId = this.store.doc.docId
     const doc = this.store.doc
@@ -551,6 +564,8 @@ export class SyncSession {
       // scheme collapsed same-id-on-many-slides, so it is discarded and the
       // file joins as a never-synced adopt (deterministic keys from the doc)
       this.state = new this.host.engine(this.actor)
+      // a copy that cannot write sends nothing, so nothing of it is missed
+      this.state.untracked = this.bornWithCollab && this.mayWrite(doc)
       this.forkOwed = 0
     }
     this.forkTooLarge = false
@@ -714,9 +729,9 @@ export class SyncSession {
     const creds = up.creds
     // A different room (rotation, rejoin) starts every asset afresh: a hold
     // earned against the old room says nothing about the new one.
-    if (creds && creds.room !== this.offloadRoom) {
+    if (creds && roomAt(creds) !== this.offloadRoom) {
       this.offloadHold.clear()
-      this.offloadRoom = creds.room
+      this.offloadRoom = roomAt(creds)
     }
     for (const k of picks) {
       const info = this.assetInfo.get(k)
@@ -730,6 +745,7 @@ export class SyncSession {
       if (hold && Date.now() < hold.at) continue
       const parsed = dataUriToBytes(info.value)
       if (!parsed) continue
+      const roomKey = doc.collab?.key
       const res = await this.uploadBlob(creds, parsed.bytes)
       if (!res.ok) {
         // 'unsupported' = relay has no blob storage. Not an error: small assets
@@ -747,7 +763,10 @@ export class SyncSession {
         continue
       }
       this.offloadHold.delete(k)
-      if (creds.room === this.restored.room) this.restored.keys.add(res.key)
+      // The address is made from the key: "Reset access" meanwhile, and this one is
+      // for a room that nobody goes to any more.
+      if (this.store.doc.collab?.key !== roomKey) { this.offloadAgain = true; return }
+      if (roomAt(creds) === this.restored.room) this.restored.keys.add(res.key)
       const write = this.store.record ? this.store.record.bind(this.store) : this.store.commit.bind(this.store)
       write(() => {
         const d = this.store.doc
@@ -768,7 +787,8 @@ export class SyncSession {
         src.tr.writeReady().then(() => true),
         new Promise<boolean>((r) => setTimeout(() => r(false), OFFLOAD_READY_WAIT_MS)),
       ])
-      if (!ready) return null
+      // not in time, or closed meanwhile (sharing stopped, the document moved)
+      if (!ready || !this.transports.includes(src.tr)) return null
     }
     // Credentials from the transport that became ready, not whichever one
     // blobCreds() finds now: a transport swapped during the wait would hand
@@ -831,7 +851,7 @@ export class SyncSession {
     const docId = this.docId
     const creds = (await this.uploadCreds())?.creds
     if (!creds || this.docId !== docId) return // the heartbeat asks again
-    if (this.restored.room !== creds.room) this.restored = { room: creds.room, keys: new Set() }
+    if (this.restored.room !== roomAt(creds)) this.restored = { room: roomAt(creds), keys: new Set() }
     const have = this.restored.keys
     if (this.restoreProbe) {
       this.restoreProbe = false // not after the answer: the relay may be joined again meanwhile
@@ -1816,13 +1836,20 @@ export class SyncSession {
     return this.forkOwed !== 0
   }
 
+  private mayWrite(doc: SyncDoc): boolean {
+    return doc.collab?.role !== 'reader' && doc.collab?.role !== 'audience'
+  }
+
   /**
    * Stamp the CRDT state into doc.collab.sync so the SAVED file can rejoin
-   * as a true fork later. Called by the save/serialize paths; only shared
-   * documents carry it (never-shared files stay clean).
+   * as a true fork later. Called by the save/serialize paths.
+   *
+   * Also while sharing is off, with or without a server: the file may be sent
+   * now and go live later, and an edit saved without a state can never be
+   * merged. The copies then stay different and the older text can win.
    */
   stampInto(doc: SyncDoc) {
-    if (!doc.collab || doc.collab.on === false) return
+    if (!doc.collab || (doc.collab.on === false && !doc.collab.sync && !this.mayWrite(doc))) return
     this.flush()
     doc.collab.sync = this.withWaiting(copy(this.state.toJSON()))
   }

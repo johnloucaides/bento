@@ -54,6 +54,10 @@ ok(sharedStorageOrigin() === true, 'origin undeterminable → treated as shared 
   const onl = readFileSync(join(root, 'kernel/src/sync/online.ts'), 'utf8')
   ok(/sharedStorageOrigin\(\)\s*\?\s*''\s*:\s*lsGet\('bento-sync-url'\)/.test(onl),
     'online.ts honours bento-sync-url only from a non-shared origin')
+  // dash has a transport of its own, and read this one ungated until 2026-12
+  const dash = readFileSync(join(root, 'dash/src/sync/online.ts'), 'utf8')
+  ok(/sharedStorageOrigin\(\)\s*\?\s*''\s*:\s*lsGet\('bento-sync-url'\)/.test(dash) && dash.match(/lsGet\('bento-sync-url'\)/g)?.length === 1,
+    'dash/src/sync/online.ts honours bento-sync-url only from a non-shared origin')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

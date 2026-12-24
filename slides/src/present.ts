@@ -81,6 +81,8 @@ export interface PresentBroadcast {
   onShow(fn: (e: ShowEvent) => void): () => void
   /** true on an audience copy: follow the presenter, show the follow chip */
   audience?: boolean
+  /** presenter: the deck has a sync server to broadcast through */
+  reachable?(): boolean
 }
 
 export function startPresentation(
@@ -941,6 +943,10 @@ export function startPresentation(
     }
     if (offlineEnabled()) {
       flashPresentMsg(t('Broadcast refused in offline mode'))
+      return
+    }
+    if (bc.reachable?.() === false) {
+      flashPresentMsg(t('Not live — no sync server is set'))
       return
     }
     try {

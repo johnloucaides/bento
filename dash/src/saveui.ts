@@ -63,6 +63,9 @@ import { ICONS, menuLabel } from './icons.ts'
 import { docBytes, docBudget, type DashDoc } from './model.ts'
 import type { Store } from './store.ts'
 import { t } from './i18n.ts'
+import { collabOf, mintCollab, sharingOn } from './sync/online.ts'
+import { DashSync } from './sync/crdt.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
 
 export interface SaveMenuHost {
   /** The app's existing Save button — the caret is inserted beside it. */
@@ -271,6 +274,11 @@ export function installSaveMenu(host: SaveMenuHost): SaveMenu {
         // ONE implementation of the fork, in about.ts, which is where the rig
         // that proves it lives (scripts/test-dash-about.ts).
         if (refuseSuperseded()) return
+        // Its own keys and room, on the server this workbook uses; live only if
+        // this one is. With no server the session mints them, as for any new one.
+        // An empty history: nobody has a copy of the new workbook yet.
+        const server = serverOf(collabOf(store.doc)?.room)
+        const collab = server ? { ...await mintCollab(server), on: sharingOn(store), sync: new DashSync('').toJSON() } : null
         // THE SWAP WAITS FOR EVERY WRITE AHEAD OF IT. An automatic save of the
         // ancestor already in flight resolves its handle after its serializer
         // awaits; releasing the handle and switching identity under it is how
@@ -285,7 +293,7 @@ export function installSaveMenu(host: SaveMenuHost): SaveMenu {
         // its file, and `adoptFileHandle` types its argument non-null.
         await afterPendingWrites(store, () => {
           adoptFileHandle(null as never)
-          store.replaceDoc(duplicateWorkbook(store.doc, newDocId()))
+          store.replaceDoc({ ...duplicateWorkbook(store.doc, newDocId()), ...(collab && { collab }) })
         })
         const out = await saveRevision(store, (snap) => saveFile(snap, true),
           (r) => r === 'saved' || r === 'saved-as' ? 'open-file' : r === 'downloaded' ? 'download' : 'nowhere',

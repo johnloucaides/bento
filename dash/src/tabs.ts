@@ -1311,6 +1311,7 @@ export function mountTabs(host: TabsHost): Tabs {
    * is exactly the coverage this needs. `window.bento.commit` comes through
    * here too.
    */
+  let arriving: string | null = null
   store.beforePatch((patches) => {
     // THE GRID'S sheet, not `showing()`: this guards `grid.setSheet` against a
     // sheet it cannot paint. While a pivot is up `showing()` is the pivot, and
@@ -1323,14 +1324,34 @@ export function mountTabs(host: TabsHost): Tabs {
     // Reading it as doomed jumped the reader to a different tab for no reason;
     // reading a canvas→pivot swap as safe would leave the grid pointing at a
     // sheet it cannot paint, which is the throw this hook exists to prevent.
-    const doomed = patches.some((p) =>
-      p.op === 'setSheet' && p.id === cur &&
-      (p.sheet === undefined || !isOpenable(p.sheet)))
-    if (!doomed) return
+    const gone = new Set<string>()
+    const after = [...store.doc.sheets]
+    for (const p of patches) {
+      if (p.op !== 'setSheet') continue
+      if (!p.sheet || !isOpenable(p.sheet)) gone.add(p.id)
+      else gone.delete(p.id)
+      const at = after.findIndex((s) => s.id === p.id)
+      if (at >= 0) after.splice(at, 1, ...(p.sheet ? [p.sheet] : []))
+      else if (p.sheet) after.splice(p.at ?? after.length, 0, p.sheet)
+    }
+    if (!gone.has(cur)) return
     // computed against the document as it still is, which is what makes the
     // neighbour the RIGHT neighbour
-    const next = sheetAfterDelete(store.doc, cur, cur)
-    if (next && next !== cur) grid.setSheet(next)
+    const left = { ...store.doc, sheets: store.doc.sheets.filter((s) => s.id === cur || !gone.has(s.id)) }
+    const next = sheetAfterDelete(left, cur, cur)
+    if (next && next !== cur) { grid.setSheet(next); return }
+    // Every sheet goes and others come: "Start from scratch", and its undo.
+    arriving = after.find(isOpenable)?.id ?? null
+    if (arriving) grid.expectSheet(arriving)
+  })
+
+  // The same when a COLLABORATOR removes it: the patch hook above does not run
+  // for their change, and the grid's own listener would throw before this one.
+  store.afterRemote(() => {
+    const cur = grid.showingId()
+    if (!cur || store.doc.sheets.some((s) => s.id === cur && isOpenable(s))) return
+    const next = store.doc.sheets.find(isOpenable)
+    if (next) grid.setSheet(next.id)
   })
 
   // A NARROWER WINDOW HIDES A TAB THAT WAS ON SCREEN. Nothing rebuilds on a
@@ -1340,7 +1361,12 @@ export function mountTabs(host: TabsHost): Tabs {
   // the right edge with no indication that it existed.
   window.addEventListener('resize', () => scrollActiveIntoView())
 
-  store.on('doc', () => refresh())
+  store.on('doc', () => {
+    const id = arriving
+    arriving = null
+    if (id && store.doc.sheets.some((s) => s.id === id)) grid.setSheet(id)
+    refresh()
+  })
   if (host.views) host.views.onChange = () => refresh()
   // CHAINED, never replaced: panels.ts hangs its own rebuild off this callback
   // and main.ts's import path is what fires it.

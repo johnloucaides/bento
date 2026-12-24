@@ -103,6 +103,32 @@ export async function blobKey(rawRoomKey: Uint8Array, bytes: Uint8Array): Promis
   return b64u.enc(new Uint8Array(mac)).slice(0, 32)
 }
 
+/**
+ * A document got new keys (Reset access, save as new): the address of every
+ * picture changes with the key, and a reference with the old one names nothing
+ * in the new room. Works out the new addresses now and returns the change, for
+ * the caller to apply with the keys. Only pictures whose bytes this copy holds,
+ * and only where they are the ones the reference names; the session uploads
+ * them on joining (session.ts restorePass).
+ */
+export async function rekeyBlobs(
+  doc: { assets?: Record<string, string>; blobs?: Record<string, { key: string }> }, oldKey: string, newKey: string,
+): Promise<() => void> {
+  const from = b64u.dec(oldKey), to = b64u.dec(newKey)
+  const moved: Array<[name: string, was: string, now: string]> = []
+  for (const [name, ref] of Object.entries(doc.blobs ?? {})) {
+    let bytes: Uint8Array | undefined
+    try { bytes = dataUriToBytes(doc.assets?.[name] ?? '')?.bytes } catch { /* malformed data URI */ }
+    if (bytes && await blobKey(from, bytes) === ref?.key) moved.push([name, ref.key, await blobKey(to, bytes)])
+  }
+  return () => {
+    for (const [name, was, now] of moved) {
+      const ref = doc.blobs?.[name]
+      if (ref?.key === was) doc.blobs![name] = { ...ref, key: now }
+    }
+  }
+}
+
 async function aesKey(rawRoomKey: Uint8Array): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', rawRoomKey as BufferSource, 'AES-GCM', false, ['encrypt', 'decrypt'])
 }

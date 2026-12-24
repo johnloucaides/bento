@@ -68,6 +68,7 @@ import { canWriteInPlace, encodeDocBody, parseEnvelope } from '../../kernel/src/
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { withoutCaps } from '../../kernel/src/docfields.ts'
 import { startSharing } from '../../kernel/src/sync/online.ts'
+import { mayShareFrom } from '../../kernel/src/ui/server.ts'
 import * as shareModule from './share.ts'
 import { readerNav, readingCopy } from './reading.ts'
 import { ICONS, type IconName } from './icons'
@@ -76,6 +77,7 @@ import { WORKSPACE, APP_ICON, isAppFormat, mountApp, fileFor, readBentoFile, exp
 import { createTopbarFit, type TopbarFit } from './topbar.ts'
 import { createDialog, type Dialog } from '../../kernel/src/ui/dialog.ts'
 import '../../kernel/src/ui/dialog.css'
+import '../../kernel/src/ui/server.css'
 import { createPanel, type Panel } from '../../kernel/src/ui/panel.ts'
 import '../../kernel/src/ui/panel.css'
 import { PropsPanel } from './props'
@@ -3857,6 +3859,8 @@ export class Editor {
   }
 
   private collab: import('./collabui.ts').CollabUi | null = null
+  /** the recovery banner's Restore was used */
+  restored(): void { this.collab?.restored() }
   /** the live session, once main.ts has handed it over (connectSync) */
   private session: import('./sync/session.ts').SyncSession | null = null
   private liveSlot!: HTMLElement
@@ -6751,7 +6755,7 @@ export class Editor {
       if (choice === null) return
       withHistory = choice
     }
-    await this.goLive()
+    if (!await this.goLive() || !mayShareFrom(this.collab?.server() ?? '')) return
     // Committed first for the same reason slides commits its text edit: a
     // half-typed block that only exists in the DOM is not in the copy.
     this.store.endRun()
@@ -6831,16 +6835,20 @@ export class Editor {
     if (ok) this.notice(t('Reading copy saved — it opens as a document, with no keys and no comments'))
   }
 
-  /** Turn the live session on (idempotent). Sharing a copy calls this first. */
-  async goLive(): Promise<void> {
-    if (WORKSPACE) { this.notice(t('Live sharing is not available in jlbento workspace yet.')); return }
-    if (!this.session || offlineEnabled()) return
+  /** Turn the live session on (idempotent). Sharing a copy calls this first.
+   *  False when it cannot: the space has no server yet (a dialog asks for one),
+   *  and the caller stops there, since a file picker needs a click of its own. */
+  async goLive(): Promise<boolean> {
+    if (WORKSPACE) { this.notice(t('Live sharing is not available in jlbento workspace yet.')); return false }
+    if (!this.session || offlineEnabled()) return true
+    if (this.collab && !this.collab.server()) { this.collab.askServer(); return false }
     this.session.enableSharing()
     await startSharing(this.session, this.store)
     // A transport made just now is a NEW object with its own callback slot —
     // the one the boot-time watch was attached to no longer exists.
     this.collab?.watchStatus()
     this.collab?.sync()
+    return true
   }
 
   /** About: what the app is, whether it is current, and the viewer's preferences. */

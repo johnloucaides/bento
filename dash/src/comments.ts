@@ -346,43 +346,21 @@ export function flatComments(doc: DashDoc): FlatComment[] {
 // and the agent API, so a comment written by assignment would be an edit with
 // no inverse and no op.
 //
-// They all ride on `setSheetProps`, which writes the WHOLE array as one value.
-// That has a real cost and it is stated rather than hidden: the inverse carries
-// the previous array (so a workbook of 500 threads makes ~75KB undo entries,
-// against a 24MB cap), and under collaboration the array is ONE last-writer-
-// wins register — two people adding a thread at the same instant keep one. That
-// is the same documented compromise slides' table `rows` makes. The fix is a
-// per-comment op keyed by id, exactly as `setView` is keyed by view id; it is
-// named in the report and is a drop-in replacement for `writeComments` below.
+// They all ride on `setComment`, one thread at a time: an undo puts back that
+// thread and no other, and two people adding one at the same moment keep both.
 
 /**
- * THE FACTORIES BELOW REWRITE THE WHOLE ARRAY, so they must start from the RAW
- * one and not from `sheetComments`.
- *
- * `sheetComments` skips anything it cannot read — an entry from a newer build
- * with a shape this one does not recognise, or a hand edit. Mapping the READ
- * list back over the field would then delete every one of those as a side
- * effect of somebody clicking Reply: silent loss of another build's data, which
- * is precisely the additivity invariant (PLATFORM §3), failing in the one place
- * nobody would look for it. So entries are matched by id and passed through
- * untouched otherwise.
+ * THE FACTORIES BELOW start from the RAW entry and not from `sheetComments`,
+ * which skips anything it cannot read: writing the read form back would drop
+ * whatever a newer build put in the thread.
  */
-const rawComments = (sheet: TableSheet): unknown[] => {
+const rawComment = (sheet: TableSheet, id: string): Comment | undefined => {
   const raw = (sheet as { comments?: unknown }).comments
-  return Array.isArray(raw) ? raw : []
+  return (Array.isArray(raw) ? raw : []).find((c) => isObj(c) && c.id === id) as Comment | undefined
 }
 
-const idOf = (c: unknown): string | undefined =>
-  isObj(c) && typeof c.id === 'string' ? c.id : undefined
-
-/** Set the array, or DROP the key when it empties — an additive field that
- *  means "no comments" must be ABSENT, or adding and deleting one leaves the
- *  workbook changed and every reader diffs it. `freezeAt` states the same rule. */
-function writeComments(sheet: TableSheet, next: unknown[]): Patch {
-  return next.length
-    ? { op: 'setSheetProps', sheet: sheet.id, props: { comments: next } }
-    : { op: 'setSheetProps', sheet: sheet.id, props: {}, drop: ['comments'] }
-}
+const writeComment = (sheet: TableSheet, id: string, comment?: Comment): Patch =>
+  ({ op: 'setComment', sheet: sheet.id, id, ...(comment ? { comment } : {}) })
 
 /** A fresh id. Random, never derived: two replicas must not mint the same one. */
 export function commentId(): string {
@@ -411,7 +389,7 @@ export function newComment(
 }
 
 export function addCommentPatch(sheet: TableSheet, c: Comment): Patch {
-  return writeComments(sheet, [...rawComments(sheet), c])
+  return writeComment(sheet, c.id, c)
 }
 
 /** Nothing to reply to returns NOTHING — `commit([])` still pushes an undo
@@ -421,11 +399,8 @@ export function replyPatch(
 ): Patch | null {
   if (!sheetComments(sheet).some((c) => c.id === id)) return null
   const reply: CommentReply = { id: commentId(), author, text, at: new Date().toISOString() }
-  return writeComments(sheet, rawComments(sheet).map((c) => {
-    if (idOf(c) !== id) return c
-    const t2 = c as Comment
-    return { ...t2, replies: [...(t2.replies ?? []), reply] }
-  }))
+  const c = rawComment(sheet, id)!
+  return writeComment(sheet, id, { ...c, replies: [...(c.replies ?? []), reply] })
 }
 
 /**
@@ -435,22 +410,18 @@ export function replyPatch(
  * the same; in the FILE they are not, and `resolved: false` would accumulate on
  * every thread anybody ever ticked, in every saved copy, forever — the argument
  * `setHidden` makes for `hidden`, with the wire hazard reversed: this key never
- * has to travel as a delete, because the whole array is rewritten anyway.
+ * has to travel as a delete, because the whole thread is written anyway.
  */
 export function setResolvedPatch(sheet: TableSheet, id: string, resolved: boolean): Patch | null {
   const cur = sheetComments(sheet).find((c) => c.id === id)
   if (!cur || (cur.resolved === true) === resolved) return null
-  return writeComments(sheet, rawComments(sheet).map((c) => {
-    if (idOf(c) !== id) return c
-    if (resolved) return { ...(c as Comment), resolved: true }
-    const { resolved: _drop, ...rest } = c as Comment
-    return rest as Comment
-  }))
+  const { resolved: _was, ...rest } = rawComment(sheet, id)!
+  return writeComment(sheet, id, resolved ? { ...rest, resolved: true } : rest)
 }
 
 export function deleteCommentPatch(sheet: TableSheet, id: string): Patch | null {
   if (!sheetComments(sheet).some((c) => c.id === id)) return null
-  return writeComments(sheet, rawComments(sheet).filter((c) => idOf(c) !== id))
+  return writeComment(sheet, id)
 }
 
 // --- who is commenting -------------------------------------------------------

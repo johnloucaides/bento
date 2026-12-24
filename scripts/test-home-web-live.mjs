@@ -106,6 +106,7 @@ const { relayWorld } = await import(path.join(ROOT, 'scripts/lib/relay-route.mjs
 const { derivePins } = await import(path.join(ROOT, 'scripts/lib/release-pins.mjs'))
 const { guardBrowser, apiLogger } = await import(path.join(ROOT, 'scripts/lib/browser-guard.mjs'))
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 
 let checks = 0, failures = 0
 let guard = null
@@ -473,6 +474,7 @@ section('[Lj] [L2] [L6] a slides release that opts in to the frame\'s relay (thi
   fs.writeFileSync(F('joinShell'), joinShell ?? '')
   await owner.goto('file://' + F('joinShell'))
   await until(() => owner.evaluate(() => !!(window.bento && window.bento.doc)))
+  await nameServer(owner, RELAY)
   await owner.evaluate(() => window.bento.sync.share())
   const oj = await until(async () => relay.log.sockets.find((s) => s.tag === 'owner-join' && s.open && s.url.startsWith(RELAY + '/d/w')))
   const room = oj?.name ?? null

@@ -14,6 +14,31 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **You choose the sync server.** A new space no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. The old server stays
+  in use until the new one has answered. A space that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access keeps the server you chose.** It used to return to the default
+  one. "Duplicate as new space…" still starts with no server.
+- **The server dialog says when the same address is not enough.** That is so for
+  a space that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the space first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
+- **Changes made after Stop sharing are kept.** If you stopped sharing, changed
+  the space, saved it and later went live again, the others' older text could
+  replace yours without a message. Every save now keeps the edit history that
+  merging needs. A space saved without it by an earlier version cannot get it
+  back, so the server dialog asks you to send everyone a new copy.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the space was saved, Restore brings your changes back, but the
+  file still names the old server. spaces now says so and lets you enter the new
+  address again. It does not switch on its own.
+- **Pictures come back after a live session has expired.** A copy that holds a
+  picture the server no longer has now sends it again when it is opened.
+
 - **Typing while somebody else is in the space loses nothing.** Each change from
   another person drew the page again and took the caret away, so the rest of
   what you were typing went nowhere: in text, code, titles, table cells and

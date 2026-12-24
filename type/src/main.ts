@@ -7,7 +7,7 @@
 
 import './styles.css';
 import { configureApp } from '../../kernel/src/app.ts';
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts';
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts';
 import {
   capturePristine, readEmbeddedDoc, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave, DocTooLargeError, saveFile, currentFileName, canWriteInPlace, isBodySealed,
 } from '../../kernel/src/save.ts';
@@ -36,6 +36,7 @@ configureApp({
   appName: 'bento/type',
   manifestUrl: releaseManifestUrl('type'),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 });
 
 // The pristine capture must happen BEFORE any DOM mutation: saves re-serialize
@@ -1048,6 +1049,7 @@ async function save(forcePicker = false) {
   // Embeds leave this file without their sharing keys even if one reached the
   // live document by a path parseDoc never saw (a peer's sync op). The
   // document's OWN collab is kept — it is this file's.
+  stamping.now(); // without it a document saved before its first edit, or right after one, has no history
   let result: Awaited<ReturnType<typeof saveFile>>;
   try { result = await saveFile(withoutEmbeddedCaps(store.doc), forcePicker); } catch (e) {
     if (e instanceof DocTooLargeError) return;   // said on screen; still unsaved
@@ -1180,5 +1182,5 @@ if (window.innerWidth < 1566) document.querySelector('.t-main')!.classList.add('
 for (const f of readyFns()) f(featureCtx);
 // Live collaboration (bento-sync) — dormant unless the doc carries collab
 // creds or the user opts in via the Share button; see src/collab.ts.
-import { initCollab } from './collab.ts';
+import { initCollab, stamping } from './collab.ts';
 initCollab(store, editor);

@@ -11,7 +11,7 @@ import './styles.css'
 // specificity, and the tie goes to the later sheet.
 import './designs.css'
 import { configureApp } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, registerPreview,
@@ -23,6 +23,8 @@ import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { setTabTitle, setNeutralTabTitle } from './tabtitle.ts'
 import { checkpointRecovery, getRecovery, clearRecovery, clearVersions, pruneOld, addVersion } from '../../kernel/src/autosave.ts'
 import { APP_VERSION, applyUpdateInPlace } from '../../kernel/src/update.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
+import { viewOnlyNoServer } from '../../kernel/src/ui/server.ts'
 import { t, locale, applyDirection } from './i18n'
 import { i18nApi } from '../../kernel/src/i18n.ts'
 import { parseDoc, uid, newPage, type SpacesDoc, type ParseResult } from './model'
@@ -61,6 +63,7 @@ configureApp({
   appName: WORKSPACE ? 'jlbento workspace' : 'bento/spaces',
   manifestUrl: releaseManifestUrl(CHANNEL),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 })
 
 // Every save writes a still render of the home page into the shell, for the
@@ -279,7 +282,7 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
   // `readonly` as well (share.ts readerCopy), so a build that knows no roles
   // still opens it locked — but it follows the session, and the banner says so.
   if (!frozen && isReaderCopy(doc)) {
-    banner(t('This is a view-only copy — it follows the live session but can’t change this space.'))
+    banner(serverOf(doc.collab?.room) ? t('This is a view-only copy — it follows the live session but can’t change this space.') : viewOnlyNoServer())
   } else if (!frozen && doc.readonly) {
     // A FILE SAVED FOR READING OPENS AS ONE. `doc.readonly` alone only locked
     // the store, so a reading copy arrived as the full editor with every
@@ -834,6 +837,7 @@ async function offerRecovery(doc: SpacesDoc, store: Store, editor: Editor): Prom
       // is reconciled (trail unioned by day) rather than kept from the file.
       if (!recoverInto(store, snap)) { editor.status(t('That version could not be read')); return }
       editor.repaint()
+      editor.restored()
     },
     discard: () => { void clearRecovery(doc.docId) },
     // a clock-skewed "older" must never cost work: the entry stays

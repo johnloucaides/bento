@@ -415,7 +415,8 @@ serve({ [MANIFEST_URL]: forkManifest })
 }
 
 // THIS IS JLBENTO: every app in this repo checks jlbento's own channel, with
-// jlbento's key (kernel/src/channel.ts), and none sets a relay of its own.
+// jlbento's key (kernel/src/channel.ts), and the four with live sharing name the
+// sync server from there too: none, until jlbento runs one.
 // Read from source so the assertion is about what ships.
 {
   const apps = ['slides', 'spaces', 'dash', 'draw', 'type']
@@ -425,9 +426,11 @@ serve({ [MANIFEST_URL]: forkManifest })
   const channelOf = (a) => (a === 'spaces' && spacesChannel ? 'CHANNEL' : `'${a}'`)
   const missing = apps.filter((a) => !/publicKeyJwk: RELEASE_KEY_JWK/.test(block(a)) || !block(a).includes(`manifestUrl: releaseManifestUrl(${channelOf(a)})`))
   ok(missing.length === 0, `every app checks jlbento's own channel with jlbento's key${missing.length ? ` — ${missing.join(', ')} does not` : ''}`)
-  const relays = apps.filter((a) => /\bsyncHost\b/.test(block(a)))
-  ok(relays.length === 0, `no in-repo app sets syncHost${relays.length ? ` — ${relays.join(', ')} does` : ''}`)
+  const live = ['slides', 'spaces', 'dash', 'type']
+  const wrong = live.filter((a) => !/\bsyncHost: SYNC_HOST\b/.test(block(a)))
+  ok(wrong.length === 0, `every app with live sharing takes its sync server from channel.ts${wrong.length ? ` — ${wrong.join(', ')} does not` : ''}`)
   const channel = readFileSync(join(root, 'kernel/src/channel.ts'), 'utf8')
+  ok(/export const SYNC_HOST = ''\n/.test(channel), 'and that is no server: a new document connects to nothing until someone chooses one')
   ok(/crv: 'P-384'/.test(channel) && !/REPLACE_WITH/.test(channel), 'the jlbento key in channel.ts is a real P-384 key, not the placeholder')
 }
 

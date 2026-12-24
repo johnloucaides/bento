@@ -40,6 +40,15 @@ export const releaseHost = (app: ChannelApp): string => new URL(RELEASE_ORIGINS[
 /** The signed update manifest a shipped file of `app` asks for. */
 export const releaseManifestUrl = (app: ChannelApp): string => `${releaseChannel(app)}/manifest.json`
 
+/**
+ * The sync server a NEW document starts with: none. jlbento runs no relay, so a
+ * new document connects to nothing until a person enters the address of a
+ * server they or someone they trust runs (sync/server.ts). Documents that
+ * already name a server keep it. When jlbento has a server of its own, this is
+ * the one line to change.
+ */
+export const SYNC_HOST = ''
+
 export const RELEASE_KEY_JWK = {
   kty: 'EC',
   crv: 'P-384',

@@ -73,6 +73,7 @@ function fakeSession() {
     enableSharing() {},
     addTransport(factory: (docId: string, onFrame: () => void) => unknown) { made.push(factory('d', () => {})) },
     removeTransport() {},
+    state: {},
     applySnapshot() {}, snapshot() { return null }, hello() {}, onRelayReady() {}, refused() {},
   }
 }

@@ -14,6 +14,51 @@ milestones.
 
 ## [Unreleased]
 
+- **You choose the sync server.** A new workbook no longer uses a server on its
+  own: it connects to nothing until you enter the address of a server that you,
+  or someone you trust, runs. Share now always shows which server is in use,
+  and lets you set it, change it, go back, or use none. The old server stays
+  in use until the new one has answered. A workbook that already has a server keeps it.
+  After a change, everyone else must enter the new address or get a new copy.
+- **Reset access and "Save as new workbook…" keep the server you chose.** Both
+  used to return to the default one.
+- **Changes saved while you were not live reach the others later.** dash did not
+  keep the edit history in the file. If two people changed their copies, saved,
+  closed them and then went live together, each saw "Live" and neither got the
+  other's cells; the same after Stop sharing. Every save now keeps the history.
+  Values in rows, columns and sheets you deleted are left out of it.
+  A workbook saved by an earlier version has none for its older changes, so the
+  server dialog asks you to send everyone a new copy.
+- **Comments, dashboards, names, the story and the order of sheets reach
+  everyone,** also someone who opens their copy later. Before, a reordered tab, a
+  new name or a dashboard reached nobody or only the people connected. Two people
+  who comment or reply at the same moment now both keep what they wrote, and
+  undoing a comment no longer removes comments others added after it. Not sent:
+  Document properties in About, and which chart panel is open.
+- **Restored changes say when a move to another server was lost.** If the window
+  closed before the workbook was saved, Restore brings your changes back, but the
+  file still names the old server. dash now says so and lets you enter the new
+  address again. It does not switch on its own.
+- **dash says when a workbook is too large to send live in one piece.** It was
+  refused without a message.
+- **The server dialog says when the same address is not enough.** That is so for
+  a workbook that arrived without sharing keys, for example one made by a script. It
+  also asks you to close other windows of the workbook first, because saving there
+  would put the old server back. A view-only copy that has no server no longer
+  says that it follows the live session.
+- **A sheet you add or delete reaches everyone.** In a live session a new sheet
+  reached only the people connected at that moment, and a deleted one nobody.
+  Someone who opens their copy later now gets both. A sheet of more than about
+  1 MB still reaches only the people connected.
+- **"Start from scratch…" reaches everyone in a live session, and so does its
+  undo.** The others kept the old sheet, with blank columns mixed in, and after
+  an undo the copies stayed different.
+- **Undoing your reply to a comment, or a Resolve, leaves what others wrote
+  there.** It used to put the whole thread back as it was, without their replies.
+- **A workbook made with "Save as new workbook…" can go live at once.** It said
+  that it was live and connected to nothing until the file was opened again.
+- **Security: another file can no longer choose this workbook's server.** Local
+  files share one browser storage, and dash read a server address from it.
 - **A file too large to open is never replaced by the sample.** A file whose
   document is over about 536 MB cannot be read by the browser. It used to open
   as the built-in sample with no message, and saving then offered the sample

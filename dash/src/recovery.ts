@@ -294,7 +294,7 @@ export function recoveryOffNotice(store: Store, say: (message: string) => void):
   }
 }
 
-export async function mountRecovery(host: WorkbookHost): Promise<NoOfferReason | 'offered'> {
+export async function mountRecovery(host: WorkbookHost, restored?: () => void): Promise<NoOfferReason | 'offered'> {
   const doc = host.store.doc
   // Rule 2, enforced before the read as well as inside `decide`: a sealed
   // body never offers a plaintext copy, and never keeps one. Copies this
@@ -308,7 +308,7 @@ export async function mountRecovery(host: WorkbookHost): Promise<NoOfferReason |
   try { snapshot = await getRecovery(doc.docId) } catch { return 'none' }
   const d = decide({ snapshot, doc, encrypted: false, readOnly: host.store.readOnly })
   if (!d.offer) return d.why
-  showRecoveryBanner(host, d.doc, d.at, d.older)
+  showRecoveryBanner(host, d.doc, d.at, d.older, clearRecovery, restored)
   return 'offered'
 }
 
@@ -318,7 +318,7 @@ export async function mountRecovery(host: WorkbookHost): Promise<NoOfferReason |
  */
 export function showRecoveryBanner(
   host: WorkbookHost, recovered: DashDoc, at: number, older = false,
-  clear: (docId: string) => unknown = clearRecovery,
+  clear: (docId: string) => unknown = clearRecovery, restored: () => void = () => {},
 ): void {
   document.querySelector('.dxr-bar')?.remove()
   const bar = document.createElement('div')
@@ -365,6 +365,7 @@ export function showRecoveryBanner(
     // scratch has no transition to get wrong, and it is the same call About's
     // version restore makes, which is the point.
     offerUndoRestore(host, before, t('Restored the unsaved changes from {when}.', { when }))
+    restored()
   })
 
   discard.addEventListener('click', () => {

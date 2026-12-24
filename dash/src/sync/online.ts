@@ -28,13 +28,22 @@ import type { DashDoc } from '../model.ts'
 import { SYNC_V, type Op, type SyncStateJSON } from './crdt.ts'
 import type { Frame, RefusalCode, SyncSession, Transport } from './session.ts'
 import { offlineEnabled } from '../../../kernel/src/update.ts'
-import { netWebSocket } from '../../../kernel/src/net.ts'
+import { netWebSocket, sharedStorageOrigin } from '../../../kernel/src/net.ts'
+import { appConfig } from '../../../kernel/src/app.ts'
+import { cancelMove, dropServer as dropServerOn, moveServer, serverOf, type ServerPort } from '../../../kernel/src/sync/server.ts'
 import { lsGet, lsSet } from '../../../kernel/src/storage.ts'
 import { Bookmark } from '../../../kernel/src/sync/bookmark.ts'
 import { carryThroughRotation, collabForReader, collabForInvite } from '../../../kernel/src/docfields.ts'
 
 export const DEFAULT_SYNC_HOST = 'wss://sync.bento.page'
 const SNAP_EVERY = 200 // ops between encrypted snapshot uploads
+/** The relay's MAX_FRAME (server/sync-worker), and whether `plain` would pass it
+ *  once encrypted, in base64 and signed. A whole workbook can be ten times that;
+ *  a relay may then drop the connection rather than refuse the frame, and the
+ *  same snapshot would go out again on every reconnect. */
+const MAX_FRAME = 1_900_000
+const tooBig = (plain: string): boolean =>
+  plain.length * 4 / 3 > MAX_FRAME || new TextEncoder().encode(plain).length * 4 / 3 + 400 > MAX_FRAME
 
 const b64u = {
   enc(bytes: Uint8Array): string {
@@ -187,14 +196,17 @@ export type CollabCreds = {
  * so the relay pins the writer key trustlessly: a viewer holds the room id but
  * cannot substitute a key of their own. `key` is the separate symmetric READ
  * capability. Async because keypair generation is.
+ *
+ * `host` is the server the workbook starts on; with none it is minted
+ * `on: false`, for the reason given in the kernel's twin (sync/online.ts).
  */
-export async function mintCollab(): Promise<CollabCreds> {
+export async function mintCollab(host = syncHost()): Promise<CollabCreds> {
   const kp = await mintKeypair()
   const commit = new Uint8Array(await crypto.subtle.digest('SHA-256', b64u.dec(kp.pub) as BufferSource))
   return {
-    room: `${syncHost()}/d/w${b64u.enc(commit)}`,
+    room: `${host}/d/w${b64u.enc(commit)}`,
     key: mintRoomKey(),
-    on: true,
+    on: !!host,
     v: 2,
     owner: kp.pub,
     ownerPriv: kp.priv,
@@ -202,12 +214,17 @@ export async function mintCollab(): Promise<CollabCreds> {
   }
 }
 
-/** dev override for the relay host (e.g. ws://localhost:8787) */
+/** The server a NEW workbook starts with: the kernel's syncHost, line for line.
+ *  The localStorage dev override counts only on an origin of its own; every
+ *  local file shares file:// storage, so any of them could have set it. */
 export function syncHost(): string {
+  let configured: string | undefined
+  try { configured = appConfig().syncHost } catch { /* unconfigured (test rigs) */ }
   try {
-    return lsGet('bento-sync-url') || DEFAULT_SYNC_HOST
+    const devOverride = sharedStorageOrigin() ? '' : lsGet('bento-sync-url')
+    return devOverride || (configured ?? DEFAULT_SYNC_HOST)
   } catch {
-    return DEFAULT_SYNC_HOST
+    return configured ?? DEFAULT_SYNC_HOST
   }
 }
 
@@ -416,6 +433,10 @@ export class OnlineTransport implements Transport {
     this.connect()
   }
 
+  /** Only find out whether a relay answers: ask for no replay, store nothing. */
+  skipHistory() { this.asking = true }
+  private asking = false
+
   private setStatus(s: OnlineStatus) {
     this.status = s
     this.onStatus?.(s)
@@ -426,7 +447,7 @@ export class OnlineTransport implements Transport {
     this.setStatus('connecting')
     let ws: WebSocket
     try {
-      const since = this.bookmark.since()
+      const since = this.asking ? Number.MAX_SAFE_INTEGER : this.bookmark.since()
       if (!since) this.forgetRoom() // all of it is sent again
       ws = netWebSocket(`${this.url}&since=${since}`)
     } catch {
@@ -768,6 +789,7 @@ export class OnlineTransport implements Transport {
           this.resolveWriteReady()
         }
         const owesFork = this.hooks.onReady(this.roomHas, env.q ?? 0, this.roomVV)
+        if (this.closed) return // it only wanted to know
         // fresh rooms and just-merged forks get a snapshot immediately so late
         // joiners converge without needing the full op log
         if (owesFork) void this.storeFork()
@@ -888,7 +910,7 @@ export class OnlineTransport implements Transport {
 
   /** every SNAP_EVERY persisted ops, upload a fresh encrypted snapshot */
   private maybeSnapshot(q: number) {
-    if (q === 0 || q % SNAP_EVERY !== 0) return
+    if (this.asking || q === 0 || q % SNAP_EVERY !== 0) return
     void this.uploadSnapshot()
   }
 
@@ -944,7 +966,9 @@ export class OnlineTransport implements Transport {
       return
     }
     void (async () => {
-      const enc = await this.encrypt(JSON.stringify(frame))
+      const plain = JSON.stringify(frame)
+      if (frame.t === 'snap' && tooBig(plain)) { this.hooks.onRefused?.('too-large', null); return }
+      const enc = await this.encrypt(plain)
       if (!enc) return
       let env: Record<string, unknown> = enc
       const id = nextFrameId()
@@ -994,10 +1018,19 @@ class NullTransport implements Transport {
   close() {}
 }
 
-/** does this document want its relay connected? (absent `on` = true) */
+/** does this document want its relay connected? (absent `on` = true). Never
+ *  without a server. */
 export function sharingOn(store: Store): boolean {
   const c = collabOf(store.doc)
-  return !!c?.room && !!c.key && c.on !== false
+  return !!serverOf(c?.room) && !!c!.key && c!.on !== false
+}
+
+/** how this copy proves itself to the relay; none for one that cannot write */
+function authOf(collab: CollabBlock, docId: string): AuthSpec | undefined {
+  if (!copyCanWrite(collab)) return undefined
+  if (collab.v === 2 && collab.owner && collab.ownerPriv) return { kind: 'direct', pub: collab.owner, priv: collab.ownerPriv }
+  if (collab.v === 2 && collab.owner && collab.invite) return { kind: 'chain', owner: collab.owner, invite: collab.invite, docId }
+  return collab.writerPub ? { kind: 'direct', pub: collab.writerPub, priv: collab.writerPriv } : undefined
 }
 
 /** connect the session to the relay in doc.collab (no-op unless sharing is on) */
@@ -1009,21 +1042,11 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
     // re-invoked whenever the session re-keys (doc replaced): consult the
     // CURRENT document — its collab config may differ or be off
     const collab = collabOf(store.doc)
-    if (!collab?.room || !collab.key || collab.on === false || store.doc.docId !== docId) {
+    if (!collab || !sharingOn(store) || store.doc.docId !== docId) {
       active = null
       return new NullTransport()
     }
     active?.close()
-    let auth: AuthSpec | undefined
-    if (copyCanWrite(collab)) {
-      if (collab.v === 2 && collab.owner && collab.ownerPriv) {
-        auth = { kind: 'direct', pub: collab.owner, priv: collab.ownerPriv }
-      } else if (collab.v === 2 && collab.owner && collab.invite) {
-        auth = { kind: 'chain', owner: collab.owner, invite: collab.invite, docId }
-      } else if (collab.writerPub) {
-        auth = { kind: 'direct', pub: collab.writerPub, priv: collab.writerPriv }
-      }
-    }
     active = new OnlineTransport(collab.room, collab.key, docId, onFrame, {
       onSnap: (doc, state) => session.applySnapshot(doc, state),
       getSnapshot: () => session.snapshot(),
@@ -1032,19 +1055,21 @@ export function joinFromDoc(session: SyncSession, store: Store): OnlineTransport
       onStored: (ops) => session.stored(ops),
       onSnapshot: () => session.snapshotCovers(),
       onRefused: (code, ops, opts) => session.refused(code, ops, opts),
-    }, auth)
+    }, authOf(collab, docId))
     return active
   })
   return active
 }
 
 /** flip sharing on and connect — the "Start live session" action. Credentials
- *  already exist (minted at creation); this only arms them. */
+ *  already exist (minted at creation); this only arms them. With no server
+ *  there is nothing to connect to: null, and nothing changes. */
 export async function startSharing(session: SyncSession, store: Store): Promise<OnlineTransport | null> {
   if (offlineEnabled()) return null
   if (active) return active
   const doc = store.doc as DashDoc & { collab?: CollabBlock }
   if (!doc.collab) doc.collab = await mintCollab()
+  if (!serverOf(doc.collab.room)) return null
   const was = doc.collab.on
   doc.collab.on = true
   // the file has to learn it is shared, or a copy saved from it never joins
@@ -1058,6 +1083,7 @@ export async function startSharing(session: SyncSession, store: Store): Promise<
  * document's sharing intent is unchanged; this viewer just will not network.
  */
 export function disconnectOnline(session: SyncSession) {
+  cancelMove()
   if (active) {
     session.removeTransport(active)
     active = null
@@ -1067,6 +1093,7 @@ export function disconnectOnline(session: SyncSession) {
 /** flip sharing off and disconnect. Credentials stay — copies saved during the
  *  session can rejoin if sharing is turned back on. */
 export function stopSharing(session: SyncSession, store: Store) {
+  cancelMove()
   if (active) {
     session.removeTransport(active)
     active = null
@@ -1075,15 +1102,54 @@ export function stopSharing(session: SyncSession, store: Store) {
   if (c && c.on !== false) { c.on = false; store.markUnsaved() }
 }
 
-/** revocation: mint a fresh room + key. Every previously sent copy loses
+/** Does a sync server answer for `room`? The kernel's probe, on this transport. */
+function probe(store: Store, room: string, signal: AbortSignal): Promise<boolean> {
+  const collab = collabOf(store.doc)
+  if (offlineEnabled() || !collab?.key || signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const done = (answered: boolean) => { tr.close(); resolve(answered) }
+    const tr = new OnlineTransport(room, collab.key!, store.doc.docId, () => {}, {
+      onSnap: () => {}, getSnapshot: () => { throw new Error('a probe has nothing to send') }, onOpen: () => {},
+      onReady: () => { done(true); return false },
+    }, authOf(collab, store.doc.docId))
+    tr.skipHistory()
+    signal.addEventListener('abort', () => done(false), { once: true })
+  })
+}
+
+const serverPort = (session: SyncSession, store: Store): ServerPort => ({
+  docId: () => store.doc.docId,
+  collab: () => collabOf(store.doc),
+  ensure: async () => {
+    if (store.doc.collab) return
+    const creds = await mintCollab('')
+    if (!store.doc.collab) { store.doc.collab = creds; store.markUnsaved() }
+  },
+  change: (fn) => { fn(); store.markUnsaved() },
+  disconnect: () => disconnectOnline(session),
+  join: () => { session.enableSharing(); session.rejoinAsFork(); joinFromDoc(session, store) },
+  probe: (room, signal) => probe(store, room, signal),
+})
+
+/** Move this copy to another server and go live there, once that server has
+ *  answered (kernel sync/server.ts). */
+export const setServer = (session: SyncSession, store: Store, server: string, waitMs?: number) =>
+  moveServer(serverPort(session, store), server, waitMs)
+
+/** Take the server away from this copy. */
+export const dropServer = (session: SyncSession, store: Store) => dropServerOn(serverPort(session, store))
+
+/** revocation: mint a fresh room + key, on the server the workbook already uses. Every previously sent copy loses
  *  access; only copies saved AFTER this can join future sessions. */
 export async function rotateKeys(session: SyncSession, store: Store) {
   stopSharing(session, store)
-  const fresh = await mintCollab()
+  const room = collabOf(store.doc)?.room
+  const fresh = await mintCollab(room ? serverOf(room) : undefined)
   const doc = store.doc as DashDoc & { collab?: CollabBlock }
   // fresh keys = the revocation; carry the rotate-survivors (sync, links) from
   // the old block (kernel/src/docfields.ts COLLAB_ROTATE_KEEP)
   doc.collab = carryThroughRotation(fresh, doc.collab)
+  session.state.untracked = false // copies made before this are cut off anyway
   // revocation is only real once the FILE holds the new keys
   store.markUnsaved()
 }

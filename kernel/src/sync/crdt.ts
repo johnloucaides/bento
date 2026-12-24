@@ -634,6 +634,8 @@ export interface SyncStateJSON {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
   /** live nodes whose winning parent is dead/absent (invisible but kept) */
   limbo: Record<string, SlideElement>
+  /** see SyncEngine.untracked */
+  untracked?: boolean
   /** offset lists by register key (DocShape.offsets); absent when there are none */
   off?: Record<string, OffsetRec>
   /** Ops that arrived and are not in the document yet: they wait for another op.
@@ -674,6 +676,13 @@ export class SyncEngine {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>> = {}
   /** live nodes whose winning parent is dead/absent — data parked here */
   limbo: Record<string, SlideElement> = {}
+  /**
+   * The document holds changes that no register here knows about: it was saved
+   * without its history. A copy that lacks them cannot get them by merging, and
+   * neither side can tell. Kept in the file, because it stays true after the
+   * next save.
+   */
+  untracked = false
   /** offset lists as written, with their anchors (DocShape.offsets) */
   off: Record<string, OffsetRec> = {}
   /** nodes whose offset lists must be read again against their text */
@@ -824,6 +833,7 @@ export class SyncEngine {
       ...(opts.text === false ? {} : { txt: this.txt }),
       stash: this.stash,
       limbo: this.limbo,
+      ...(this.untracked ? { untracked: true } : {}),
       // anchors mean nothing without the tokens they name
       ...(opts.text === false || !Object.keys(this.off).length ? {} : { off: this.off }),
     }
@@ -859,6 +869,7 @@ export class SyncEngine {
     s.txt = j.txt ?? {}
     s.stash = j.stash ?? {}
     s.limbo = j.limbo ?? {}
+    s.untracked = j.untracked === true
     s.off = pick(j.off, (_, o) => isOffsetRec(o))
     s.restored = j.wait
     return s

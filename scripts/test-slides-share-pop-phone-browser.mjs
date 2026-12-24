@@ -19,6 +19,7 @@ import { readFileSync, writeFileSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { nameServer } = await import('./lib/name-server.mjs')
 const { cases } = await import('./lib/rig-parallel.mjs')
 
 let checks = 0
@@ -47,6 +48,7 @@ try {
     p.on('pageerror', (e) => errors.push(e.message))
     await p.goto('file://' + file)
     await p.waitForFunction(() => window.bento?.doc && document.querySelector('.ed-title'))
+    await nameServer(p)
     const info = await p.evaluate(() => ({ room: window.bento.doc.collab?.room, docId: window.bento.doc.docId }))
 
     // open Share from wherever the bar put it (inside ⋯ at phone width)

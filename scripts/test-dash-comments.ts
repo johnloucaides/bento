@@ -62,7 +62,7 @@ const { parseDoc } = await import('../dash/src/model.ts')
 type DashDoc = import('../dash/src/model.ts').DashDoc
 type TableSheet = import('../dash/src/model.ts').TableSheet
 
-const { Store, readCell } = await import('../dash/src/store.ts')
+const { Store, applyPatch, readCell } = await import('../dash/src/store.ts')
 type Patch = import('../dash/src/store.ts').Patch
 const {
   insertRowsAt, deleteRowsAt, deleteColumn, moveColumn,
@@ -390,6 +390,32 @@ console.log('\nadding and removing leave no residue')
   store2.commit(addCommentPatch(sheetOf(store2.doc), c2))
   ok(store2.undo() && canon(store2.doc) === before2,
     'and UNDO of an add is byte-identical too — the inverse carries the displaced array')
+}
+
+console.log('\nan undo, after somebody else changed the thread')
+{
+  // `applyPatch` on the document is what a collaborator's change is here
+  const store = new Store(fresh())
+  const c = newComment(sheetOf(store.doc), { kind: 'sheet' }, 'a', 'thread')
+  store.commit(addCommentPatch(sheetOf(store.doc), c))
+  const now = () => { const t = find(sheetOf(store.doc), c.id) as { resolved?: boolean; replies?: { text: string }[] } | undefined; return t ? [t.resolved ? 'resolved' : 'open', ...(t.replies ?? []).map((r) => r.text)].join() : 'none' }
+  const other = (p: Parameters<typeof applyPatch>[1]) => applyPatch(store.doc, p).inverse
+  store.commit(replyPatch(sheetOf(store.doc), c.id, 'a', 'mine')!)
+  other(replyPatch(sheetOf(store.doc), c.id, 'b', 'theirs')!)
+  store.undo()
+  ok(now() === 'open,theirs', `takes back the reply, not theirs (${now()})`)
+  store.redo()
+  ok(now().split(',').sort().join() === 'mine,open,theirs', `redo puts it back beside theirs (${now()})`)
+  store.commit(setResolvedPatch(sheetOf(store.doc), c.id, true)!)
+  other(replyPatch(sheetOf(store.doc), c.id, 'b', 'late')!)
+  store.undo()
+  ok(now().startsWith('open,') && now().includes('late'), `reopening keeps a later reply (${now()})`)
+  const back = other(deleteCommentPatch(sheetOf(store.doc), c.id)!)
+  store.undo()
+  ok(now() === 'none', 'a thread somebody deleted does not come back')
+  other(back)
+  store.redo()
+  ok(now() !== 'none' && now().includes('mine') && now().includes('late'), `and the redo of that undo does not delete it either (${now()})`)
 }
 
 console.log('\nthe agent surface')

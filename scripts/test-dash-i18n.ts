@@ -243,8 +243,8 @@ const SAME_AS_ENGLISH: Record<string, string[]> = {
   // name that matches the reader's own Excel is the whole point of the key.
   ja: ['OK', 'Sheet{n}'],
   'zh-Hans': ['Sheet{n}'],
-  de: ['Dashboard', 'Format', 'Live', 'Name', 'OK', 'Symbol', 'Text', 'Updates'],
-  it: ['Dashboard', 'Editor', 'File', 'Formula', 'Max', 'Min', 'OK', 'vs'],
+  de: ['Dashboard', 'Format', 'Live', 'Name', 'OK', 'Server', 'Symbol', 'Text', 'Updates'],
+  it: ['Dashboard', 'Editor', 'File', 'Formula', 'Max', 'Min', 'OK', 'Server', 'vs'],
   // 'Total' and 'Editor' are the same word in Portuguese; 'OK' and 'vs' are
   // borrowed unchanged, as they are in the Italian list above.
   pt: ['Editor', 'OK', 'Total', 'vs'],
@@ -349,7 +349,8 @@ function argText(src: string, at: number): string {
 function sweepLiterals(): { keys: Set<string>; indirect: Array<{ where: string; file: string; arg: string }> } {
   const keys = new Set<string>()
   const indirect: Array<{ where: string; file: string; arg: string }> = []
-  for (const file of tsFiles(srcDir)) {
+  // the sync-server row and dialog are the kernel's, with their strings written there
+  for (const file of [...tsFiles(srcDir), join(root, 'kernel/src/ui/server.ts')]) {
     const src = blankComments(readFileSync(file, 'utf8'))
     const rel = relative(root, file)
     let m: RegExpExecArray | null

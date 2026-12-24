@@ -569,6 +569,9 @@ html, body {
 .dx-about .dx-btn,
 .dx-help .dx-btn,
 .dx-ask-foot .dx-btn,
+.bkd-actions .dx-btn,
+.bks .dx-btn,
+.bks-others .dx-btn,
 .dx-gate .dx-btn,
 .dx-btn-boxed {
   /* --line-strong, where slides writes --line. slides' dialog is white and a
@@ -585,6 +588,9 @@ html, body {
 .dx-about .dx-btn:hover,
 .dx-help .dx-btn:hover,
 .dx-ask-foot .dx-btn:hover,
+.bkd-actions .dx-btn:hover,
+.bks .dx-btn:hover,
+.bks-others .dx-btn:hover,
 .dx-gate .dx-btn:hover,
 .dx-btn-boxed:hover { background: var(--hover); }
 .dx-i { flex: 0 0 auto; }

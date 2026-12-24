@@ -484,9 +484,8 @@ deploy (DNS + cert). Verify with:
 curl https://sync.bento.page/        # → "bento-sync relay — see https://bento.page"
 ```
 
-Local development: `npx wrangler dev --port 8787` (no account needed), and
-in the editor set `localStorage['bento-sync-url'] = 'ws://localhost:8787'`
-before starting a share session.
+Local development: `npx wrangler dev --port 8787` (no account needed), then in
+the editor open Share, choose **Set server…** and enter `localhost:8787`.
 
 The same `worker.js` also goes into the sync server people run themselves
 (`server/local-sync/`, [local-sync.md](local-sync.md)), so a relay change

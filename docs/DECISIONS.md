@@ -18678,6 +18678,60 @@ and its mutant rig.
   fuzzer's near misses) are rows and stay. The id-origins and apex-crawl scanners now run one planted bad input
   per rule in their default run. A rig that would otherwise pass vacuously keeps a positive control.
 
+## 2026-12-23 — A new document has no sync server; a person chooses one, and it is stored in the document
+
+- **Decision (owner).** New documents in slides, dash, spaces and type name no server. Live sharing stays off until
+  someone enters the address of a server they, or somebody they trust, run. Documents that already name a server
+  keep it until a person changes it.
+- **How "none" is stored.** The room keeps its path and loses its host (`/d/w…`), and `collab.on` is false. The
+  credentials are still minted at creation, so the first copy sent already shares the document's identity. `on: false`
+  is what keeps OLDER shells quiet: they would resolve a room without a host against the page's own address. Checked
+  with the last released slides, with `on: true` as the control.
+- **The address lives in the file and nowhere else.** It is not remembered in localStorage and is not read from a URL.
+  Every file:// document shares one localStorage, so any file could otherwise point all the others at its own server.
+  dash still honoured `bento-sync-url` on file:// pages; it no longer does. The Live panel offers no suggestion either.
+- **Moving.** The new server is asked first, over a second connection that carries no content and asks for no history,
+  and has 8 seconds to finish the relay's handshake. Until then the document keeps its address and its live connection,
+  so a save writes the address that works and there is nothing to roll back. Whatever the person does meanwhile (Stop
+  sharing, Use no server, Reset access, offline mode, closing the dialog, another address) ends the attempt. An earlier
+  version joined first and put the old address back on failure; that undid Stop sharing, and gave up on a server that was
+  busy sending a large document over a slow link. The previous address is offered as "Go back"
+  while the document stays open. Reset access and "save as new" keep the server; both used to return to the default.
+- **Not automatic for others.** A move cannot reach a copy that is closed or on the old server, so the dialog says
+  that everyone else must enter the new address or get a new copy. A signed "we moved" message was rejected: it would
+  let one compromised owner key redirect everybody.
+- **`ws://` only on this computer and private networks.** The address carries the room token. A public name typed
+  without a scheme gets `wss://`. A one-word computer name (`mylaptop:8787`) and 100.64.0.0/10, which VPNs such as
+  Tailscale use, count as private: neither can be reached from the public internet.
+- **Who was removed is not carried over.** Each server keeps its own list and the document has none, so a new server
+  would let a removed person back in. The dialog warns about it, also when no server is set now; Reset access is the
+  remedy.
+- **Pictures.** Large pictures are kept on the server, outside the document. A copy that holds a picture its server
+  lacks sends it again after asking first, and waits longer after each failure.
+- **dash keeps its edit history in the file.** Nothing called `stampInto` there. With a default server that was mostly
+  hidden, because a copy connected as soon as it was opened; now a person works, saves and closes first, and two copies
+  given the same address showed "Live" and never exchanged those edits. Every write is stamped in one place
+  (`dash/src/saving.ts`), also with sharing off. Edits saved without history cannot be recovered by merging, so the state
+  remembers that there are some (`untracked`) and the dialog says to send new copies. The same mark is set when content
+  is replaced under the same id (a restored version, edited JSON), which mints no operations. A reopened workbook
+  introduces itself with a snapshot; one over the relay's frame limit is not sent, and dash says so.
+- **Every app stamps every save, whatever the sharing state.** The kernel made an exception for a document with a
+  server, sharing off and no history. An edit saved in that state could never merge, and the others' older text won.
+  `untracked` is in the kernel state too now, and all four dialogs say it. A view-only copy gets no history.
+- **A saved file holds no deleted values.** The state keeps what stood in deleted rows and columns so that a later undo
+  agrees everywhere; `DashSync.toFile()` leaves that out of files, with its registers (docs/dash-collab.md §6.12). Live
+  copies still exchange it, end-to-end encrypted.
+- **dash: comments and dashboards merge by id,** inside the `set` op older versions already understand
+  (docs/dash-collab.md §6.11). Document properties and the open chart panel are not sent.
+- **An unsaved move is reported after Restore, not redone.** Recovery snapshots carry no credentials and no address, on
+  purpose. The browser notes only that the room was moved, as two digests that nobody without the room id can read, so
+  the message cannot name the new address and the person enters it again.
+- **A second window is warned about, not told.** Two windows of one file share a browser channel, but on file:// any
+  other local file can post to it, so no address is taken from it. The dialog asks to close the other window.
+- **A file without credentials.** Every copy makes its own room on opening, so the same address does not bring them
+  together. The dialog says so, from the file's own block.
+- **Left as it was.** spaces' "Duplicate as new space…" writes a file with no credentials, so the duplicate starts with
+  no server; copies of it made before it is opened and saved cannot meet, as above. bento/workspace has no live sharing, so it has no server row. talk, draw and form are unchanged.
 ## 2026-12-23 — Offsets into merged text are anchored to its tokens (bento/type)
 
 - **Problem.** A bento/type block's `marks`, `notes`, `refs`, `cites` and `fields` are offsets into its text. The

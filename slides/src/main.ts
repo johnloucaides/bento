@@ -7,9 +7,10 @@ import './styles.css'
 import { derive, deriveMemory } from './derive'
 import { anim } from './anim'
 import { configureApp } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import { deckWindowTitle } from './wintitle'
 import { startTheme } from '../../kernel/src/theme.ts'
+import { serverOf } from '../../kernel/src/sync/server.ts'
 import { allowHostRelay, startNetGuard } from '../../kernel/src/net.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, downloadFile,
@@ -50,6 +51,7 @@ configureApp({
   appName: 'bento/slides',
   manifestUrl: releaseManifestUrl('slides'),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 })
 
 // Every save writes a static rendering of page one into the shell, so file
@@ -424,8 +426,9 @@ dismissSplash()
      * stay in the document, where the share copies take them from.
      */
     share: () => {
-      // same guard as editor.goLive(): an audience copy never mints a session
-      const started = store.doc.collab?.role !== 'audience'
+      // same guard as editor.goLive(): an audience copy never mints a session,
+      // and a deck with no sync server has nothing to start
+      const started = store.doc.collab?.role !== 'audience' && !!serverOf(store.doc.collab?.room)
       if (started) void startSharing(session, store)
       return { started, online: onlineTransport()?.status ?? 'off' }
     },

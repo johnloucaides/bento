@@ -23,7 +23,7 @@
 import { sheetCsv } from './csvout.ts'
 import './styles.css'
 import { configureApp, appConfig } from '../../kernel/src/app.ts'
-import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
+import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
   capturePristine, readEmbeddedDoc, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave, DocTooLargeError, serializeFile, serializeAuto, saveFile,
   parseEnvelope, decryptEnvelope, setEncryptionPassword, isBodySealed,
@@ -32,6 +32,7 @@ import {
 } from '../../kernel/src/save.ts'
 import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
+import { mayShareFrom } from '../../kernel/src/ui/server.ts'
 import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
 import { mountAbout, openAbout, openSettings, versionDue, checkAtLaunch } from './about.ts'
@@ -55,7 +56,7 @@ import { installPrint, openPrintDialog } from './print.ts'
 import './ask.css'
 import { openColumnMenu } from './filterui.ts'
 import { installSaveMenu, adoptOpenedDoc, toast, writeExport } from './saveui.ts'
-import { savingFor, saveRevision, type Acknowledge } from './saving.ts'
+import { savingFor, saveRevision, stampSync, type Acknowledge } from './saving.ts'
 import { dismissSplash, dismissSplashNow } from './splash.ts'
 import { t, i18nApi } from './i18n.ts'
 import {
@@ -184,6 +185,7 @@ configureApp({
   appName: 'bento/dash',
   manifestUrl: releaseManifestUrl('dash'),
   publicKeyJwk: RELEASE_KEY_JWK,
+  syncHost: SYNC_HOST,
 })
 
 capturePristine()
@@ -1647,13 +1649,9 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // Two timers over one stream of edits means two serializations of a workbook
   // that can be tens of MB, and they would race for the one file handle.
   //
-  // NO `stamp` DEP, deliberately. slides stamps `session.stampInto(doc)` into
-  // every write-back so a copy edited offline rejoins as a fork (PLATFORM §5);
-  // dash calls `stampInto` from nowhere at all — not even ⌘S. Wiring it here
-  // and only here would make the automatic save write a DIFFERENT document
-  // from the manual one, which is a worse bug than the one it fixes. Write-back
-  // writes exactly what ⌘S writes. Stamping is dash's to add on both paths at
-  // once; the dep exists in writeback.ts so that change is one line here.
+  // The session's edit history (PLATFORM §5) is not write-back's to add: every
+  // write goes through `saveRevision`, which stamps it for all of them, so the
+  // automatic save and ⌘S write the same document.
   const writeBack = new FileWriteBack()
   const saving = savingFor(store)
   // What every write that reached the open file owes the screen. `clean` is
@@ -1711,9 +1709,19 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // a row, and rid is identity everywhere — the CRDT node key, overrides,
   // comments. See model.ts's partitioning note.
   const sync = new SyncSession(store)
+  saving.stamp = (d) => sync.stampInto(d)
   setRidBlock(ridBase(ridBlockFor(sync.actor)))
   ;(window as unknown as Record<string, unknown>).__sync = sync
   sync.onNotice((n) => toast(syncNoticeText(n)))
+
+  // The relay refused something for its size, or it was never sent (online.ts).
+  // Said once: a big workbook would meet it again on every reconnect.
+  let toldTooLarge = false
+  sync.onNotice((n) => {
+    if (n.code !== 'too-large' || toldTooLarge) return
+    toldTooLarge = true
+    toast(t('Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.'))
+  })
 
   store.on('doc', markDirty)
   // sharing switched on/off or keys rotated: no data edit, but the file is behind
@@ -1750,7 +1758,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       }
       // A live copy is useless to its recipient unless this copy is live too,
       // so sharing one goes live on the way out — as in spaces and slides.
-      await share.goLive()
+      if (!await share.goLive() || !mayShareFrom(share.server())) return
+      stampSync(store)
       const out = kind === 'invite' ? await inviteCopy(store.doc) : readerCopy(store.doc)
       if (!out) {
         toast(kind === 'invite'
@@ -1810,7 +1819,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       document.title = tabTitle(next.title)
     },
   }
-  void mountRecovery(openHost)
+  void mountRecovery(openHost, () => share.restored())
   mountDropOpen({
     ...openHost,
     importText: (text: string, source: string) => applyImport(store, findingsEl, grid, text, source),
@@ -1863,25 +1872,24 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // the theme and the live session stay ("Save as new workbook…" is the action
   // that changes identity). One commit, so ⌘Z brings the whole workbook back.
   //
-  // THE BLANK SHEET TAKES THE ID OF THE SHEET ON SCREEN. `Grid.sheet` throws
-  // when the id it holds names nothing, and its `doc` listener runs first —
-  // tabs.ts's beforePatch steers the grid off a doomed sheet, but here every
-  // existing sheet is doomed and the new one does not exist yet. Replacing the
-  // showing sheet IN PLACE means the grid never points at nothing, on the way
-  // in or on the ⌘Z back out.
+  // THE BLANK SHEET IS A NEW SHEET, with an id of its own. It used to take the id
+  // of the sheet on screen. The sync engine has no edit for "other rows and
+  // columns in the same sheet", so in a live session the others kept the old
+  // sheet, and an undo left the copies different. A sheet added and sheets
+  // deleted are edits it does have. The grid is moved over by tabs.ts's
+  // beforePatch, on the way in and on the ⌘Z back out.
   const startFromScratch = (): void => {
     if (store.readOnly) return
     const doc = store.doc
     if (!window.confirm(t('Replace all {n} sheets with one blank sheet? ⌘Z undoes this.', { n: String(doc.sheets.length) }))) return
-    const cur = grid.showingId()
-    const keepId = doc.sheets.some((s) => s.id === cur) ? cur : mintSheetId(doc)
-    const patches: Patch[] = [{ op: 'setSheet', id: keepId, sheet: blankSheet(keepId, t('Sheet'), new Date().toISOString()) }]
-    for (const s of doc.sheets) if (s.id !== keepId) patches.push({ op: 'setSheet', id: s.id, sheet: undefined })
+    const id = mintSheetId(doc)
+    const patches: Patch[] = [{ op: 'setSheet', id, at: 0, sheet: blankSheet(id, t('Sheet'), new Date().toISOString()) }]
+    for (const s of doc.sheets) patches.push({ op: 'setSheet', id: s.id, sheet: undefined })
     for (const name of Object.keys(doc.measures ?? {})) patches.push({ op: 'setMeasure', name, measure: undefined })
     const drop = ['story', 'chart', 'names', 'views'].filter((k) => k in doc)
     if (drop.length) patches.push({ op: 'setDocProps', props: {}, drop })
     store.commit(patches)
-    grid.setSheet(keepId)
+    grid.setSheet(id)
   }
   const saveMenu = installSaveMenu({
     button: app.querySelector<HTMLElement>('[data-act="save"]')!,
@@ -2537,8 +2545,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   ;(window as unknown as Record<string, unknown>).bento = {
     format: doc.format,
     get doc() { return store.doc },
-    serialize: () => serializeFile(store.doc),
-    serializeAuto: () => serializeAuto(store.doc),
+    serialize: () => { stampSync(store); return serializeFile(store.doc) },
+    serializeAuto: () => { stampSync(store); return serializeAuto(store.doc) },
     undo: () => store.undo(),
     redo: () => store.redo(),
     /** patch the workbook — the same objects the store, undo and future ops use */

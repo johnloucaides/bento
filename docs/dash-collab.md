@@ -87,7 +87,16 @@ overlay) are a second key space on the same node, `o␟price`.
 | `setSheetProps` | `set` per key (a `drop` becomes `v` absent) | **per property** |
 | `setMeasure` | `set` on `measures.<name>` | **per measure** |
 | `setTitle` | `set` on `title` | whole value |
-| `applySteps`, `refreshBinding` | — | not expressible; the session ships a state snapshot instead of dropping the edit |
+| `setSheet`, a sheet added | `ins` with the whole sheet | per sheet |
+| `setSheet`, a sheet removed | `del` | tombstone |
+| `setSheet`, settings of a sheet changed | `set` per key | **per property** |
+| `setSheet`, rows, columns or cells replaced, or a new sheet over about 1.2 MB | — | a state snapshot, which only the people connected receive |
+| `reorderSheets` | `ord` per moved sheet | fractional key |
+| `setComment`, or `comments` in the sheet's props | `set` of the whole list with `ids` (§6.11) | **per comment and per reply** |
+| `setView`, or `views` in the document's props | the same, and `ord` for the order | **per dashboard** |
+| `setDocProps` | `set` per key; `names`, `measures`, `assets`, `blobs` per entry | **per property** |
+| `setDocProps` `chart` | — | the panel each window has open; sent, two windows would answer each other for ever |
+| `applySteps`, `refreshBinding` | — | not expressible; the session ships a state snapshot instead of dropping the edit, and marks the document `untracked` |
 
 Two details in that table are load-bearing.
 
@@ -383,6 +392,30 @@ what CI runs — is green.
 travels only in sheet payloads and snapshots. Two people appending different
 steps concurrently is not expressible today.
 
+### 6.11 Lists of things with an id, and what an older dash sees
+
+`comments` and `views` are arrays in the file, and older versions write and read
+them as one register. The op is therefore still that `set` with the whole array,
+plus `ids`: the parts it claims. A comment without its replies is one part
+(`k␟<id>`), each reply another (`k␟<comment>␟<reply>`), a dashboard one. A reader
+that knows `ids` takes those parts only. A `set` without `ids` comes from an older
+version and claims everything it holds; it cannot say what it removed. In a room
+with an older version, that version still keeps the last writer's whole list.
+
+Order comes from the content, so that nobody has to send it: comments and replies
+by time, then id. A reply whose comment was deleted waits in the stash, and comes
+back if the comment does.
+
+### 6.12 What a saved file leaves out
+
+`stash` holds the values of deleted rows, columns, sheets and replies, for an undo
+that arrives later. `DashSync.toFile()` drops them, with the register that dated
+each: a register without its value would blank the cell in another copy. So a copy
+opened from a file brings such a value back only when it hears from a copy that
+still holds it, or from the undo itself, which carries the values. Deleted text
+can still stand in a text column's own word list, as it always could (`dict` in
+the format; undo depends on its length).
+
 ---
 
 ## 7. Convergence rig
@@ -553,7 +586,8 @@ real hole rather than a stylistic one.
    `const sync = new SyncSession(store)`, the Share popover (`shareui.ts`,
    whose `tryJoin()` is `if (sync.shareEligible()) joinFromDoc(sync, store)` —
    done 2026-10-20),
-   `sync.stampInto(store.doc)` before serializing, and `sync.setSheet(id)` when
+   `sync.stampInto(store.doc)` before serializing (done 2026-12-23, for every
+   write at once: `saving.ts` `stampSync`), and `sync.setSheet(id)` when
    the visible sheet changes.
 
 ---

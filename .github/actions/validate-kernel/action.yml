@@ -512,6 +512,15 @@ runs:
       shell: bento-step {0}
       run: node --no-warnings scripts/test-sync-session.ts
 
+    - name: a document uses the sync server a person chose
+      # No server until someone enters one: no start-up path may open a socket,
+      # nor an address planted in the storage local files share. Then two copies
+      # and a late third through the real relay Room, a move with a picture, a
+      # server that does not answer (the old address comes back) and Reset
+      # access. The kernel transport and bento/dash's port of it.
+      shell: bento-step {0}
+      run: node --no-warnings scripts/test-sync-server.ts
+
     - name: the blob cache holds ciphertext only
       # Live-session media is cached in IndexedDB, which every page on the
       # same origin can read (on file://, every local file). The cache must
