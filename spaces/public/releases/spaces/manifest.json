@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.1\",\"sha256\":\"0d808eb80ce567467013c0750a95c9d6d615dfac6f48bab9df7607d66f1a2b05\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"at\":\"2026-12-20T07:06:20.379Z\"}",
-  "sig": "8wHyhOoN+5JO2XTntISq1WtugMn3b6rB4QPRKv2Aa5Xu56C3n9i3CE3RYFskqdrey1YgquYUkpUUhEIF+1IsswA2IrNt1oS91AmqCmmtSe88dj43ylYfls8Bo4wW0Gwu"
+  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.3\",\"sha256\":\"c85dc26b25c577eee4af447399dd3953201da28c7baa2559fbbaadb62fbfb534\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"notes\":\"You choose the sync server. Typing in a shared space, big tables, pastes and undo no longer lose what you wrote.\",\"at\":\"2026-12-24T15:31:46.704Z\"}",
+  "sig": "Vtdoduk9ZD5g7llPWQBMyIMjGxViwDMxr9HbUYrPhYu7m+oawSJxYDPcqNg8kpqWhvxuMwCc+kMAJevate5zKy5DxixcCIpnYXAIavq318E0XF3/j0z5anI363JnQQn/"
 }

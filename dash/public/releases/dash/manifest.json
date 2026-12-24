@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-dash\",\"version\":\"0.3.1\",\"sha256\":\"fd406d59127d3e5576a989e4c8aa5064f5eec0cd51a8dbcfe8030afb7e18ebe3\",\"url\":\"https://jlbento-dash.onrender.com/releases/dash/Bento_Dash.bento.html\",\"at\":\"2026-12-20T07:06:14.516Z\"}",
-  "sig": "FQ5HyvWVL4Vmyre9jx1PH56IHkE3fvxv2iskCgQiNf4isE9NhsvKpWIWjM3JlWD3ViNOmPRDy1xJ0C1KCyAiyNYd7R15ZTOtVFOQKti29oUT2eQnf3OyM9KWKvYIY5qI"
+  "payload": "{\"app\":\"bento-dash\",\"version\":\"0.3.2\",\"sha256\":\"85217a8279f03508d2d44c30e2232d2d7df5fa8ebfcac27fce1efe5f05c61fa6\",\"url\":\"https://jlbento-dash.onrender.com/releases/dash/Bento_Dash.bento.html\",\"notes\":\"You choose the sync server. Large changes and imported sheets reach everyone in a live session, and several ways to lose work are fixed.\",\"at\":\"2026-12-24T15:31:39.266Z\"}",
+  "sig": "TnIP+emiztA+9jZNyeXOWnadt9lozcKtCHJHNK3nXT4Fn7EA6mchsiVfQ4K0XiRpPrG7xSg1k6A3+81slGANBoBX7N2CiwPhbA/kHIGGRJmGfWC/522QsAGQRkTtVuJE"
 }

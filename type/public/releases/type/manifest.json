@@ -1,0 +1,4 @@
+{
+  "payload": "{\"app\":\"bento-type\",\"version\":\"0.1.1\",\"sha256\":\"6d4c918ba058f212b8f78346f83bc85cc5e538916aa9bc031af0e4da34c4cb2c\",\"url\":\"https://jlbento-type.onrender.com/releases/type/Bento_Type.bento.html\",\"notes\":\"The first signed release of the type preview.\",\"at\":\"2026-12-24T15:31:52.744Z\"}",
+  "sig": "XdU99H4Z0ZCDV+TtVASPgPspygD3GWJheHb0CQVv8ERLMKMMb2ZyNBRhlbcw0pZ4CfTn77aiupr+9r2d+X6oCUFzjh8lFie1kuA6Wka714KNlaCKSSo49xJSdYvL046R"
+}

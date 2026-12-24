@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-workspace\",\"version\":\"0.1.2\",\"sha256\":\"b67c7c3998433aeb44f68690093b529e14a63dec1b8eaeed8cbaea94b0b43ac9\",\"url\":\"https://jlbento-workspace.onrender.com/releases/workspace/Bento_Workspace.bento.html\",\"at\":\"2026-12-21T03:49:02.222Z\"}",
-  "sig": "lQfCOhmhZtMfnEBUHuR0Qz4mdkzoN8pVvq7RPgkud3QrqCGyaZTsoZHysyYS3UbwaU6j8kQh6Z4YcxgreqTtZtgV9RGChnoYYsewfqJfuXUnNjuvOUqDRYhdp/CpZpOv"
+  "payload": "{\"app\":\"bento-workspace\",\"version\":\"0.1.3\",\"sha256\":\"b7a29d1e8340f9ae51e8d0c3a3396a24ce90af4718c6f261b56555433b205192\",\"url\":\"https://jlbento-workspace.onrender.com/releases/workspace/Bento_Workspace.bento.html\",\"notes\":\"You choose the sync server. Large changes reach everyone in a live session, and several ways to lose work are fixed.\",\"at\":\"2026-12-24T15:32:22.818Z\"}",
+  "sig": "NTi9Dn1X6BhvlSiksYs7gSGm53WP/8eTbcrVlASpcl3F7pkfzx/Ul3NTG8h7bAm1aQEcdN26x0932bu5mquamTpdZ2ig7AQYdihq3TtXEGtOsE9lLGCX6ciSp6iBr0qV"
 }
