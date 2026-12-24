@@ -84,6 +84,7 @@ export const ENTRIES = [
   { rig: 'test-dash-large-doc-browser.mjs', tier: 'full', why: '33 MB workbook, 50 edits, save and read-back took 24 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-spaces-large-doc-browser.mjs', tier: 'full', why: '126 MB space, 50 edits, save and read-back took 35 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-draw-large-doc-browser.mjs', tier: 'full', why: '21 MB drawing, 50 edits, save and read-back took 19 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
+  { rig: 'test-unreadable-file-browser.mjs', tier: 'full', why: 'one run per app, 9 to 12 s each here: a 540 MB document is counted before its save is refused; the sweep also opens a real 541 MB file', sweepEnv: { BENTO_LARGE_OPEN: '1' } },
   { rig: 'test-slides-phase-memory-browser.mjs', tier: 'full', why: '30-edit operation-window RSS profiling qualified in CI 48984905117 (29.0 s); retain in release sweep' },
   { rig: 'test-slides-save-memory-browser.mjs', tier: 'full', why: '30-edit native save subphase and recovery overlap profiling qualified in CI 48992731998 (31.7 s)' },
   { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'full', why: 'corrected native-close and UI-ack scheduling comparison qualified in CI 49005551403 (60.2 s)' },

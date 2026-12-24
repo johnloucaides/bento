@@ -17,8 +17,9 @@ import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, registerPreview,
   saveFile, parseEnvelope, canWriteInPlace, decryptEnvelope, setEncryptionPassword,
   writeUpdatedFileAs, suggestedFileName,
-  isBodySealed,
+  isBodySealed, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave,
 } from '../../kernel/src/save.ts'
+import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { setTabTitle, setNeutralTabTitle } from './tabtitle.ts'
 import { checkpointRecovery, getRecovery, clearRecovery, clearVersions, pruneOld, addVersion } from '../../kernel/src/autosave.ts'
 import { APP_VERSION, applyUpdateInPlace } from '../../kernel/src/update.ts'
@@ -85,7 +86,16 @@ capturePristine()
 startTheme()
 applyDirection()
 
-const embedded = readEmbeddedDoc()
+// A save past what a browser can open again is refused by the kernel before
+// anything is written (kernel save.ts); this is what the author is told.
+onTooLargeToSave(
+  () => t('This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.'),
+  (message) => sayNotSaved(t('Not saved'), message, t('Close'), 'sp-btn sp-primary'),
+)
+
+/** The document's size when it is past what this browser can read, else 0. */
+const tooLarge = embeddedDocTooLarge()
+const embedded = tooLarge ? null : readEmbeddedDoc()
 
 const envelope = embedded ? parseEnvelope(embedded) : null
 
@@ -99,6 +109,11 @@ if (envelope) {
   // shape (slides and type set the same); the real object replaces it on unlock.
   ;(window as unknown as { bento: unknown }).bento = { format: 'bento/spaces', locked: true }
   void passwordGate()
+} else if (tooLarge) {
+  ;(window as unknown as { bento: unknown }).bento = { format: 'bento/spaces', refused: true }
+  gate(t('This file could not be opened'), t('This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.', { n: Math.round(tooLarge / 1e6) }), [
+    [t('Save an untouched copy…'), saveUntouchedCopy],
+  ])
 } else {
   const res = parseDoc(embedded ?? '')
   if (res.ok) {
@@ -188,15 +203,9 @@ function refuse(res: Extract<ParseResult, { ok: false }>): void {
       : t('The document block is not shaped like a space — {detail}.', { detail })
 
   gate(t('This file could not be opened'), what, [
-    [t('Save an untouched copy…'), () => {
-      // the bytes as they are, NOT a re-serialization: we did not understand
-      // this document, so we must not rewrite it
-      const html = `<!DOCTYPE html>\n${document.documentElement.outerHTML}`
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
-      a.download = 'untouched-copy.bento.html'
-      a.click()
-    }],
+    // the document block as it is, NOT a re-serialization: we did not
+    // understand this document, so we must not rewrite it
+    [t('Save an untouched copy…'), saveUntouchedCopy],
     [t('Copy the document JSON'), () => { void navigator.clipboard?.writeText(embedded ?? '') }],
   ])
 

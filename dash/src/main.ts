@@ -25,11 +25,12 @@ import './styles.css'
 import { configureApp, appConfig } from '../../kernel/src/app.ts'
 import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts'
 import {
-  capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, saveFile,
+  capturePristine, readEmbeddedDoc, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave, DocTooLargeError, serializeFile, serializeAuto, saveFile,
   parseEnvelope, decryptEnvelope, setEncryptionPassword, isBodySealed,
-  canWriteInPlace, downloadFile, suggestedFileName, openedFileName, registerPreview,
+  canWriteInPlace, suggestedFileName, registerPreview,
   currentFileName,
 } from '../../kernel/src/save.ts'
+import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { startTheme } from '../../kernel/src/theme.ts'
 import { addVersion, checkpointRecovery, clearRecovery, pruneOld, onRecoveryOff } from '../../kernel/src/autosave.ts'
 import { FileWriteBack } from './writeback.ts'
@@ -200,14 +201,25 @@ startTheme()
 // thumbnail request would show the boot splash again.
 registerPreview(buildSheetPreview)
 
+// A save past what a browser can open again is refused by the kernel before
+// anything is written (kernel save.ts); this is what the author is told.
+onTooLargeToSave(
+  () => t('This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.'),
+  (message) => sayNotSaved(t('Not saved'), message, t('Close'), 'dx-btn'),
+)
+
 // --- boot -------------------------------------------------------------------
 
 const blockEl = document.getElementById('bento-doc')
-const embedded = readEmbeddedDoc()
+/** The document's size when it is past what this browser can read, else 0. */
+const tooLarge = embeddedDocTooLarge()
+const embedded = tooLarge ? null : readEmbeddedDoc()
 const envelope = embedded ? parseEnvelope(embedded) : null
 
 if (envelope) {
   void passwordGate(embedded!)
+} else if (tooLarge) {
+  refuse({ ok: false, err: 'unreadable', detail: t('This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.', { n: Math.round(tooLarge / 1e6) }) })
 } else if (blockEl && embedded === null && (blockEl.textContent ?? '').length > 0) {
   // present, non-empty, and yet unreadable — the case the kernel flattens
   refuse({ ok: false, err: 'unreadable', detail: t('The document block is present but could not be read.') })
@@ -281,7 +293,13 @@ function refuse(res: Extract<ParseResult, { ok: false }>): void {
     `<button class="dx-btn" id="dx-copy">${t('Copy document JSON')}</button>` +
     `<button class="dx-btn" id="dx-download">${t('Save an untouched copy')}</button>` +
     `</div>`
-  const raw = readEmbeddedDoc() ?? ''
+  const raw = embedded ?? ''
+  if (tooLarge) { // nothing here can show or copy it; the untouched copy still can
+    document.getElementById('dx-raw')!.remove()
+    document.getElementById('dx-copy')!.remove()
+    document.getElementById('dx-download')!.addEventListener('click', saveUntouchedCopy)
+    return
+  }
 
   // THIS SCREEN SHOWED AND COPIED THE CREDENTIALS. #338 stripped `collab` from
   // About's "Copy document JSON"; this is the OTHER button with that label, and
@@ -328,10 +346,9 @@ function refuse(res: Extract<ParseResult, { ok: false }>): void {
   document.getElementById('dx-copy')!.addEventListener('click', () => {
     void navigator.clipboard?.writeText(shown)
   })
-  document.getElementById('dx-download')!.addEventListener('click', () => {
-    // the file exactly as it arrived — no parse, no re-serialize
-    downloadFile(document.documentElement.outerHTML, openedFileName() ?? 'recovered.bento.html')
-  })
+  // the file as it arrived — no parse, no re-serialize. NOT this page's
+  // outerHTML: by now the body holds this message where the app was.
+  document.getElementById('dx-download')!.addEventListener('click', saveUntouchedCopy)
 }
 
 // --- the app ----------------------------------------------------------------
@@ -2429,7 +2446,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     // the user is told what will actually break, in this browser, and decides.
     const bytes = docBytes(store.doc)
     const budget = docBudget(canWriteInPlace())
-    if (bytes > budget) {
+    if (bytes > budget && bytes !== Infinity) {
       const mb = (bytes / 1024 / 1024).toFixed(1)
       const how = canWriteInPlace()
         ? t('Saving will take a moment.')
@@ -2489,6 +2506,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     } else if (held) scheduleCheckpoint()
     if (out.kind === 'failed') {
       const err = out.error
+      if (err instanceof DocTooLargeError) return // said on screen; still unsaved
       toast(t('Save failed — {why}').replace('{why}', err instanceof Error ? err.message : String(err)))
       return
     }

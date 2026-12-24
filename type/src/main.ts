@@ -9,7 +9,7 @@ import './styles.css';
 import { configureApp } from '../../kernel/src/app.ts';
 import { RELEASE_KEY_JWK, releaseManifestUrl } from '../../kernel/src/channel.ts';
 import {
-  capturePristine, readEmbeddedDoc, saveFile, currentFileName, canWriteInPlace, isBodySealed,
+  capturePristine, readEmbeddedDoc, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave, DocTooLargeError, saveFile, currentFileName, canWriteInPlace, isBodySealed,
 } from '../../kernel/src/save.ts';
 import { ICONS } from './icons.ts';
 import { t } from './i18n.ts';
@@ -17,6 +17,7 @@ import { tools, menuItems, panels, matchKey, readyFns, paginatedFns, settleFns, 
 import './registry.ts';   // side-effect: every feature module registers itself
 import { i18nApi } from '../../kernel/src/i18n.ts';
 import { openAbout } from './about.ts';
+import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts';
 import { startTheme, setTheme, themeChoice, type ThemeChoice } from '../../kernel/src/theme.ts';
 import { parseDoc, emptyDoc, uid, wordCount, withoutEmbeddedCaps, FORMAT, type TypeDoc } from './model.ts';
 import { gateRestored } from './restoregate.ts';
@@ -75,8 +76,18 @@ function sampleDoc(): TypeDoc {
   return d;
 }
 
-const embedded = readEmbeddedDoc() ?? '';
-const parsed = parseDoc(embedded);
+// A save past what a browser can open again is refused by the kernel before
+// anything is written (kernel save.ts); this is what the author is told.
+onTooLargeToSave(
+  () => t('This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.'),
+  (message) => sayNotSaved(t('Not saved'), message, t('Close'), 't-btn t-primary'),
+);
+
+/** The document's size when it is past what this browser can read, else 0. */
+const tooLarge = embeddedDocTooLarge();
+const parsed: ReturnType<typeof parseDoc> | { ok: false; err: 'large'; detail: string } = tooLarge
+  ? { ok: false, err: 'large', detail: t('This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.', { n: Math.round(tooLarge / 1e6) }) }
+  : parseDoc(readEmbeddedDoc() ?? '');
 let doc: TypeDoc;
 let loadNote = '';
 if (parsed.ok) {
@@ -93,16 +104,20 @@ if (parsed.ok) {
   // so it is shown as text whatever it contains. Guarded by
   // scripts/test-type-cantopen-browser.mjs.
   const card = document.createElement('div');
-  card.style.cssText = 'max-width:44rem;margin:12vh auto;padding:0 2rem;font:15px/1.6 system-ui;color:#e6e9ef';
+  card.style.cssText = 'max-width:44rem;margin:12vh auto;padding:0 2rem;font:15px/1.6 system-ui;color:var(--ink)';
   const line = (tag: string, text: string, style = '') => {
     const el = document.createElement(tag);
     el.textContent = text;
     if (style) el.style.cssText = style;
     card.append(el);
+    return el;
   };
-  line('h1', 'This file could not be opened', 'font-size:20px');
+  line('h1', t('This file could not be opened'), 'font-size:20px');
   line('p', parsed.detail);
-  line('p', 'Nothing has been changed. Close this tab rather than saving over it.', 'color:#8d95a3');
+  line('p', t('Nothing has been changed. Close this tab rather than saving over it.'), 'color:var(--muted)');
+  const keep = line('button', t('Save an untouched copy…'));
+  keep.className = 't-btn t-primary';
+  keep.addEventListener('click', saveUntouchedCopy);
   document.body.replaceChildren(card);
   // Neutral title while sealed, matching the saved file's title. A file this
   // refuses may be sealed (bento/type opens no envelope itself), so the title
@@ -1033,7 +1048,11 @@ async function save(forcePicker = false) {
   // Embeds leave this file without their sharing keys even if one reached the
   // live document by a path parseDoc never saw (a peer's sync op). The
   // document's OWN collab is kept — it is this file's.
-  const result = await saveFile(withoutEmbeddedCaps(store.doc), forcePicker);
+  let result: Awaited<ReturnType<typeof saveFile>>;
+  try { result = await saveFile(withoutEmbeddedCaps(store.doc), forcePicker); } catch (e) {
+    if (e instanceof DocTooLargeError) return;   // said on screen; still unsaved
+    throw e;
+  }
   if (result === 'cancelled') return;
   // Clear the dot only for a save of THIS file. 'copied' ("Save a copy…") wrote a
   // DIFFERENT file, so the open document is still unsaved — keep dirty set (and

@@ -63,6 +63,23 @@ console.log('the layout')
   ok(nested.length === 2 && nested[0].includes('"assets":{"n":"inner"}'), 'an embedded document\'s own "assets" stays on line 1')
 }
 
+console.log('\nthe size check before a save')
+{
+  // fitsIn must agree with what escapedParts() writes, to the character: it is
+  // what stops a save writing a file no browser can open again (save.ts
+  // MAX_FILE_CHARS). Every kind of growth: `<`, quotes, controls, lone halves.
+  const grows = '<b>"\\\u0001\ud800x</b>'
+  for (const [name, doc] of [
+    ['plain text', base()], ['text that grows', { ...base(), title: grows.repeat(40) }],
+    ['pictures', { ...base(), assets: { a1: PNG, [grows]: grows.repeat(40) } }], ['only pictures', { assets: { a1: PNG } }],
+  ] as const) {
+    const body = preparePlainSaveBody(doc)!
+    const n = [...body.escapedParts()].join('').length
+    const fits = (limit: number) => body.fitsIn?.(limit)
+    ok(fits(n) === true && fits(n - 1) === false, `${name}: fits in exactly its written length and in no less (${n})`, [fits(n), fits(n - 1)])
+  }
+}
+
 console.log('\nthe write path')
 {
   configureApp({ appName: 'Bento Slides', format: 'bento/slides', shellName: 'Bento_Slides.bento.html' } as never)

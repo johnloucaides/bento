@@ -14,13 +14,14 @@ import { allowHostRelay, startNetGuard } from '../../kernel/src/net.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, downloadFile,
   suggestedFileName, parseEnvelope, decryptEnvelope, setEncryptionPassword,
-  registerPreview, canWriteInPlace, hostCan,
+  registerPreview, canWriteInPlace, hostCan, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave,
 } from './save'
+import { sayNotSaved } from '../../kernel/src/ui/notsaved.ts'
 import { maybeShowReturnGate } from './editor/returngate'
 import { buildSlidePreview } from './preview'
 import { APP_VERSION, checkForUpdates, buildUpdatedFile, applyUpdate, sandboxed } from './update'
 import { i18nApi, t, applyDirection } from './i18n'
-import { parseDoc, type BentoDoc, type TextElement } from './model'
+import { FORMAT, parseDoc, type BentoDoc, type TextElement } from './model'
 import { compactDoc, compactJson } from './compact'
 import { agentCopy } from './envelope'
 import { parseDocInputReport, fitAutoHeights, restack, type LoadReport } from './compactload'
@@ -89,9 +90,19 @@ allowHostRelay()
 // never mirrors; styles.css pins every slide surface back to direction: ltr.
 applyDirection()
 
-// --- boot gates: password-encrypted files, read-only player files -----------
+// A save past what a browser can open again is refused by the kernel before
+// anything is written (kernel save.ts); this is what the author is told.
+onTooLargeToSave(
+  () => t('This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.'),
+  (message) => sayNotSaved(t('Not saved'), message, t('Done'), 'ed-btn'),
+)
 
-const embedded = readEmbeddedDoc()
+// --- boot gates: unreadable files, password-encrypted files, player files ---
+
+/** The document's size when it is past what this browser can read, else 0. */
+const tooLarge = embeddedDocTooLarge()
+
+const embedded = tooLarge ? null : readEmbeddedDoc()
 const envelope = embedded ? parseEnvelope(embedded) : null
 if (envelope) {
   // Published BEFORE the gate, synchronously: the shell's loader decides the
@@ -102,6 +113,8 @@ if (envelope) {
   // replaces it wholesale after unlock.
   ;(window as any).bento = { format: 'bento/slides', locked: true }
   void passwordGate()
+} else if (tooLarge) {
+  refuse(t('This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.', { n: Math.round(tooLarge / 1e6) }))
 } else {
   const parsed = embedded ? parseDoc(embedded) : null
   // the file's own document, guarded by value, keys and identity kept
@@ -110,7 +123,53 @@ if (envelope) {
   // Whether this is OUR starter or someone's document is knowable only here —
   // downstream the two are indistinguishable, and the difference is what stops
   // the return gate appearing over real work.
-  bootWith(parsed || starterDoc(), !parsed)
+  //
+  // THE ONLY path to the starter is a block with nothing in it. Text that did
+  // not parse is someone's deck, damaged: the starter in its place would be one
+  // ⌘S away from replacing a file that can still be recovered.
+  if (embedded && !parsed) refuse(whyUnreadable(embedded))
+  else bootWith(parsed || starterDoc(), !parsed)
+}
+
+/** What is wrong with a document parseDoc turned down, for its reader. */
+function whyUnreadable(text: string): string {
+  let raw: { format?: unknown } | null
+  try { raw = JSON.parse(text) } catch (err) {
+    return t('The document block is not valid JSON — {detail}.', { detail: (err as Error).message })
+  }
+  if (raw?.format !== FORMAT) {
+    return t('This is not a bento/slides document — {detail}.', { detail: JSON.stringify(raw?.format ?? null).slice(0, 80) })
+  }
+  return t('The document block holds no slide that can be read.')
+}
+
+/**
+ * A deck that cannot be read is NOT a reason to show another one. No editor, no
+ * auto-save, nothing that could write: the reason, and the file as it arrived.
+ * Built from text nodes, because the reason can quote the file.
+ */
+function refuse(why: string): void {
+  // `refused` tells the shell's loader the app started and declined the file;
+  // without it the loader runs the app again and paints its own failure over this.
+  ;(window as any).bento = { format: FORMAT, refused: true }
+  document.title = 'bento/slides'
+  document.getElementById('bento-splash')?.remove()
+  const wrap = document.createElement('div')
+  wrap.className = 'ed-player ed-refused'
+  const card = document.createElement('div')
+  card.className = 'ed-playercard'
+  const line = (tag: string, text: string) => {
+    const el = document.createElement(tag)
+    el.textContent = text
+    card.append(el)
+    return el
+  }
+  line('h1', t('This file could not be opened'))
+  line('p', why)
+  line('p', t('Nothing has been changed. Close this tab rather than saving over it.'))
+  line('button', t('Save an untouched copy…')).addEventListener('click', saveUntouchedCopy)
+  wrap.append(card)
+  document.body.append(wrap)
 }
 
 /** Encrypted file: ask for the password (looping on failure), then boot. */
@@ -141,7 +200,9 @@ async function passwordGate() {
     }
     const doc = parseDoc(json)
     if (!doc) {
-      err.textContent = t('Wrong password — try again')
+      // the password was right: what it opened is what cannot be read
+      gate.remove()
+      refuse(whyUnreadable(json))
       return
     }
     reportGuard(guardOpenedDoc(doc)) // the password proves who can read it, not what it holds

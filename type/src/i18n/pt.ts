@@ -491,4 +491,10 @@ export const pt: Catalog = {
   "The history you signed is missing from this document": "O histórico que você assinou não está neste documento",
   "This is jlbento. Updates come from {site}.": "Este é o jlbento. As atualizações vêm de {site}.",
   "This is a preview. The file format may still change, so keep important writing elsewhere too.": "Esta é uma versão prévia. O formato do arquivo ainda pode mudar, então guarde textos importantes também em outro lugar.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Este arquivo é grande demais para ser aberto neste navegador: o documento tem cerca de {n} MB e o limite é de cerca de 536 MB. Tudo continua no arquivo.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Este documento ficou grande demais para ser salvo: um arquivo com mais de cerca de 536 MB não poderia ser aberto de novo. Nada foi gravado, então o arquivo no disco está como antes. Remova ou reduza imagens ou outros conteúdos grandes e salve novamente.",
+  "Not saved": "Não salvo",
+  "This file could not be opened": "Não foi possível abrir este arquivo",
+  "Nothing has been changed. Close this tab rather than saving over it.": "Nada foi alterado. Feche esta aba em vez de salvar por cima do arquivo.",
+  "Save an untouched copy…": "Salvar uma cópia intacta…",
 }

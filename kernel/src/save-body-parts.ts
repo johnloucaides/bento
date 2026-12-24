@@ -27,6 +27,8 @@ export interface PlainSaveBody {
   parts(): Iterable<string>
   /** Safe for the raw-text document block, including closing tag text. */
   escapedParts(): Iterable<string>
+  /** Would escapedParts(), joined, be at most `limit` UTF-16 units? */
+  fitsIn(limit: number): boolean
 }
 
 export function preparePlainSaveBody(doc: object): PlainSaveBody | null {
@@ -72,7 +74,18 @@ export function preparePlainSaveBody(doc: object): PlainSaveBody | null {
       yield* boundedSaveParts(part.includes('<') ? part.replace(/</g, '\\u003c') : part)
     }
   }
+  function fitsIn(limit: number): boolean {
+    // No character grows by more than six (`<` and control characters become
+    // \uXXXX), so an ordinary document is settled without reading it. Only one
+    // within a sixth of the limit is counted.
+    let raw = head.length + 16
+    for (const [key, value] of pairs ?? []) raw += key.length + value.length + 8
+    if (raw * 6 <= limit) return true
+    let n = 0
+    for (const part of escapedParts()) if ((n += part.length) > limit) return false
+    return true
+  }
   const leading = /^\{"format":"bento\/([A-Za-z0-9_-]+)"[,}]/.exec(head.slice(0, 128))
   const format = leading ? 'bento/' + leading[1] : JSON.parse(head)?.format
-  return { parts, escapedParts, format: typeof format === 'string' ? format : null }
+  return { parts, escapedParts, fitsIn, format: typeof format === 'string' ? format : null }
 }
