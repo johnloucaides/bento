@@ -214,6 +214,10 @@ jobs:
         # 40 MB: the page keeps answering, memory stays within bounds, a full
         # disk leaves the file as it was and is told, and the file opens again.
         run: node scripts/test-slides-sealed-save-browser.mjs
+      - name: A deck dropped on the window never costs a file its content in Chromium
+        # A save of the open deck on its way, a refused permission, undo and the
+        # open deck's password: each file only ever holds its own deck.
+        run: node scripts/test-slides-drop-open-browser.mjs
       - name: A file that cannot be read never opens as the sample, and none is written
         # A damaged document, or one past Chromium's longest string, opens as a
         # refusal with nothing to save over it; a document grown past that

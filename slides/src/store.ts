@@ -180,8 +180,18 @@ export class Store {
     try { this.replaceDocLocal(next) } finally { this.local-- }
   }
 
-  private replaceDocLocal(next: BentoDoc) {
-    this.checkpoint()
+  /** Another FILE's deck takes this one's place, and saves go to that file from
+   *  now on. No step back: undo would put the deck from before into it. */
+  openDoc(next: BentoDoc) {
+    this.local++
+    try { this.replaceDocLocal(next, true) } finally { this.local-- }
+  }
+
+  private replaceDocLocal(next: BentoDoc, opened = false) {
+    if (opened) {
+      for (const e of [...this.undoStack, ...this.redoStack]) this.budget.remove(e)
+      this.undoStack.length = this.redoStack.length = 0
+    } else this.checkpoint()
     // only for the same deck (a restore, Replace from JSON, the file as another
     // program left it): another deck opened here shares ids like s1 or title
     // by chance, and must arrive exactly as it is

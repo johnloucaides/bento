@@ -19012,3 +19012,16 @@ start over, which a page that somebody is typing in must not.
   texts, a deleted and restored element needs care, and -1 is no valid stamp and was not tried in a live session.
 - **Not smaller:** memory while the Replace All is open, and what goes to a live room. A room holds 96 MB, so the history
   of a very large Replace All can still be too much for it; its author is told, as before.
+
+## 2026-12-24 — A deck opened by a drop takes over the window, not only the document
+
+- **What went wrong.** The dropped deck replaced the document, while the file handle, the password and the undo steps of
+  the deck before stayed or changed at the wrong moment. Its file could then get the other deck: a save on its way read
+  the new handle, undo put the old slides back under the new file, a refused permission left the old handle.
+- **One moment for all of it.** The swap waits for the writes ahead of it, as in dash, and changes document, handle and
+  password together. Without write permission there is no handle, and saving asks where.
+- **No undo across files.** `Store.openDoc` starts with no steps. Undo keeps the live document's identity, so a step back
+  would be the old deck's content in the new deck's file. Replace from JSON and the version on disk stay undoable: they
+  stay in one file.
+- **The password goes with the deck that had it.** Dash refuses a drop while its workbook is protected; here the dropped
+  file is always one without a password, so it stays one.

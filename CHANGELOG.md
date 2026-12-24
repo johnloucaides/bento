@@ -12,6 +12,13 @@ pre-1.0.
 ## [Unreleased]
 
 - **⌘S while presenting no longer opens the speaker window.** Only S on its own does.
+- **Dropping a deck on the window no longer overwrites a file.** The deck that was open
+  could end up in the dropped file, if it was being saved at that moment or if you
+  pressed ⌘Z afterwards. If you did not allow slides to change the dropped file, the
+  dropped deck was saved into the file that was open before. And it got the password of
+  the deck that was open, if that had one. Now each file only gets its own deck. ⌘Z no
+  longer goes back to the deck from before; that one is in its own file. If you type
+  something while the dropped file is being opened, slides asks again.
 - **Large decks can be saved with a password.** One with 40 MB of pictures froze the
   window for more than 4 seconds, and one of 200 MB closed it. The window now
   keeps working during the save, which needs far less memory. The files are the
