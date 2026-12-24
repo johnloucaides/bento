@@ -89,7 +89,9 @@ body {
   break-after: page; page-break-after: always;
 }
 .t-page:last-child { break-after: auto; page-break-after: auto; }
-.t-flow { position: relative; }
+/* overflow, and on the whole flow too: without it the first block's margin is
+   outside the box, and every page is off by it */
+.t-flow { position: relative; overflow: hidden; }
 /* The body is moved so that its blocks are where they were in the whole
    document, and the flow box clips it: a page shows its own window onto the
    SAME layout, which is what makes the printed pagination identical to the one

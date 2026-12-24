@@ -14,7 +14,9 @@
 //   1. every block is where it is in the whole document laid out once: on every
 //      page that shows a part of it, at the same height and as tall (so its
 //      lines break in the same places), with the same number if it is a list
-//      item; the same goes for the HTML bento.printHtml() returns;
+//      item; the same goes for the HTML bento.printHtml() returns; and whatever
+//      the document begins with, the pages are where the EDITOR has them (the
+//      margin of a first heading was left out, and moved every page);
 //   2. a page holds its own blocks and one on each side, and no more;
 //   3. a report full of photos, and a long document, print, without a copy of
 //      the document for each page (60 pages here; the old code ended the tab at 400);
@@ -145,6 +147,48 @@ try {
       await q.close()
     }
     ok(p.errors.length === 0, `no page error (${p.errors})`)
+    await p.context().close()
+  }
+
+  console.log('\nwhatever comes first\n')
+  {
+    const FIRST = {
+      'a title': { kind: 'h1' }, 'a heading': { kind: 'h2' }, 'a small heading': { kind: 'h3' }, 'a quotation': { kind: 'quote' }, 'a paragraph': { kind: 'para' },
+      'a paragraph with space before it': { kind: 'para', sb: 40 }, 'a list': { kind: 'ol' },
+      'a table': { kind: 'cell', cell: { table: 't', cols: 1, head: true } }, 'a picture': { kind: 'image', text: '', image: { src: svg(300, 200, 'teal') } },
+    }
+    const wide = { width: 1123, height: 794, marginX: 96, marginTop: 96, marginBottom: 96 }
+    const p = await open({ format: 'bento/type', version: 1, docId: 'first', title: 'First', body: [] })
+    for (const [name, block] of Object.entries(FIRST)) {
+      const wrong = []
+      let pages = 0
+      for (const [page, notes] of [[undefined, false], [wide, true]]) {
+        const body = [{ id: 'first', text: prose(6), ...block }, ...Array.from({ length: 16 }, (_, i) => ({ id: `p${i}`, kind: 'para', text: prose(70), ...(notes ? { notes: [{ id: `n${i}`, at: 20 }] } : {}) }))]
+        await p.evaluate((j) => window.bento.loadDoc(j), JSON.stringify({ format: 'bento/type', version: 1, docId: 'first', title: 'First', body, ...(page ? { page } : {}), footnotes: notes ? Object.fromEntries(body.slice(1).map((_, i) => [`n${i}`, prose(12)])) : {} }))
+        await p.waitForFunction(() => [...document.querySelectorAll('#paper img')].every((i) => i.complete))
+        await p.waitForTimeout(200)
+        const where = `${page ? 'landscape' : 'portrait'}${notes ? ' with notes' : ''}`
+        const html = await print(p), text = await p.evaluate(() => window.bento.printHtml())
+        // read off the screen: each block from the top of the text, less where its page starts
+        const want = await p.evaluate(() => {
+          const top = document.getElementById('paper').getBoundingClientRect().top + window.bento.doc.page.marginTop
+          const all = [...document.querySelectorAll('#paper [data-id]')].map((e) => { const r = e.getBoundingClientRect(); return [e.dataset.id, r.top - top, r.height] })
+          return window.bento.pages.map((pg) => Object.fromEntries(all.map(([id, y, h]) => [id, [y - pg.start, h]])))
+        })
+        for (const [way, h] of [['printed', html], ['printHtml()', text]]) {
+          const f = join(dir, 'first.html'); writeFileSync(f, `<!doctype html>${h}`)
+          const q = await browser.newPage(); await q.goto('file://' + f)
+          const got = await printedPlaces(q)
+          pages += got.length
+          if (got.length !== want.length) wrong.push(`${where}, ${way}: ${got.length} pages of ${want.length}`)
+          // print sets a picture 2 px higher than the editor does, and 4.5 px taller: only the picture itself is compared there
+          got.forEach((g, i) => { for (const [id, at] of Object.entries(g.on)) if ((name !== 'a picture' || id === 'first') && Math.abs(at[0] - want[i]?.[id]?.[0]) > (id === 'first' && name === 'a picture' ? 2.5 : 0.6)) wrong.push(`${where}, ${way}, page ${i + 1} ${id}: ${at[0]} for ${want[i]?.[id]?.[0]}`) })
+          await q.close()
+        }
+        await p.evaluate(() => document.querySelectorAll('iframe').forEach((f) => f.remove()))
+      }
+      ok(pages > 8 && !wrong.length, `${name} first: every block on ${pages} pages is where the editor has it (${wrong.length} wrong${wrong.length ? ': ' + wrong.slice(0, 2).join('; ') : ''})`)
+    }
     await p.context().close()
   }
 
