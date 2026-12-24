@@ -11,6 +11,8 @@ pre-1.0.
 
 ## [Unreleased]
 
+## [1.3.4] — 2026-12-24
+
 - **You choose the sync server.** A new deck no longer uses a server on its
   own: it connects to nothing until you enter the address of a server that you,
   or someone you trust, runs. Share now always shows which server is in use,

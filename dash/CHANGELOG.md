@@ -14,6 +14,8 @@ milestones.
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-24
+
 - **You choose the sync server.** A new workbook no longer uses a server on its
   own: it connects to nothing until you enter the address of a server that you,
   or someone you trust, runs. Share now always shows which server is in use,
@@ -42,8 +44,6 @@ milestones.
   closed before the workbook was saved, Restore brings your changes back, but the
   file still names the old server. dash now says so and lets you enter the new
   address again. It does not switch on its own.
-- **dash says when a workbook is too large to send live in one piece.** It was
-  refused without a message.
 - **The server dialog says when the same address is not enough.** That is so for
   a workbook that arrived without sharing keys, for example one made by a script. It
   also asks you to close other windows of the workbook first, because saving there

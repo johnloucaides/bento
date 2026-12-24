@@ -14,7 +14,7 @@ from the key's curve, so both work.)
 | bento/dash | https://jlbento-dash.onrender.com | `/releases/dash/manifest.json` |
 | bento/spaces | https://jlbento-spaces.onrender.com | `/releases/spaces/manifest.json` |
 | bento/draw | https://jlbento-draw.onrender.com | `/releases/draw/manifest.json` |
-| bento/type (preview, no release yet) | https://jlbento-type.onrender.com | `/releases/type/manifest.json` |
+| bento/type (preview) | https://jlbento-type.onrender.com | `/releases/type/manifest.json` |
 | jlbento workspace | https://jlbento-workspace.onrender.com | `/releases/workspace/manifest.json` |
 
 The workspace (docs/jlbento-workspace.md) is released on its own:
