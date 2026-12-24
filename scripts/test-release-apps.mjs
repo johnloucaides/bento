@@ -32,6 +32,7 @@
 // package.json build script, and the configureApp() call in its main.ts.
 
 import { APPS, tagFor } from './apps.mjs'
+import { releaseManifestUrl } from '../kernel/src/channel.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,12 +65,17 @@ for (const [key, app] of Object.entries(APPS)) {
   ok(existsSync(mainPath), `${key}: ${app.dir}/src/main.ts exists`)
   if (existsSync(mainPath)) {
     const main = readFileSync(mainPath, 'utf8')
-    const m = main.match(/appId:\s*'([^']+)'/)
+    // spaces' source holds two apps, and picks the workspace's id only in the
+    // workspace build (test-release-channel.mjs checks how it picks).
+    const m = main.match(/appId:\s*(?:WORKSPACE \? '[^']+' : )?'([^']+)'/)
     ok(m?.[1] === app.appId,
       `${key}: appId "${app.appId}" matches configureApp() in main.ts (found "${m?.[1] ?? 'none'}")`)
     // The manifest URL is frozen into every file ever saved, so the path
     // segment the release publishes to must match what the shell will fetch.
-    const url = main.match(/manifestUrl:\s*'([^']+)'/)?.[1] ?? ''
+    // The shells take it from kernel/src/channel.ts.
+    const named = main.match(/manifestUrl:\s*releaseManifestUrl\((?:'([^']+)'|CHANNEL)\)/)
+    const channel = named?.[1] ?? (named && /= WORKSPACE \? 'workspace' : '(\w+)'/.exec(readFileSync(join(root, app.dir, 'src/workspace.ts'), 'utf8'))?.[1])
+    const url = channel ? releaseManifestUrl(channel) : ''
     ok(url.includes(`/releases/${app.dir}/`),
       `${key}: shell fetches /releases/${app.dir}/ (found "${url}")`)
   }

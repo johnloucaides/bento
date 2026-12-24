@@ -514,4 +514,10 @@ export const ja: Catalog = {
   "The history you signed is missing from this document": "署名した履歴がこの文書にありません",
   "This is jlbento. Updates come from {site}.": "これは jlbento です。アップデートは {site} から取得します。",
   "This is a preview. The file format may still change, so keep important writing elsewhere too.": "これはプレビュー版です。ファイル形式は今後変わる可能性があるため、大切な文書は別の場所にも保管してください。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "このファイルは大きすぎて、このブラウザーでは開けません。ドキュメントは約 {n} MB で、上限は約 536 MB です。内容はすべてファイルに残っています。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "このドキュメントは大きくなりすぎたため保存できません。約 536 MB を超えるファイルは、もう一度開くことができません。何も書き込んでいないので、ディスク上のファイルは元のままです。画像などの大きな内容を削除または縮小してから、もう一度保存してください。",
+  "Not saved": "保存されていません",
+  "This file could not be opened": "このファイルを開けませんでした",
+  "Nothing has been changed. Close this tab rather than saving over it.": "何も変更されていません。上書き保存せずに、このタブを閉じてください。",
+  "Save an untouched copy…": "元のままのコピーを保存…",
 }

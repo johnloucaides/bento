@@ -19,3 +19,12 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 bento/type has not been released yet. Work before the first release is
 summarised in that release's entry rather than tracked here — add a block
 below once a change is user-visible in a shipped file.
+
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.

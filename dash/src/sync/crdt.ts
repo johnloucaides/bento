@@ -723,6 +723,10 @@ export interface SyncStateJSON {
   stash: Record<string, Record<string, { v?: unknown; r: Reg }>>
   /** see DashSync.untracked */
   untracked?: boolean
+  /** Ops that arrived and are not in the document yet: they wait for another op.
+   *  A snapshot takes the place of the room's log and a saved file that of the copy,
+   *  so what waits has to travel in them, or it is gone. The session adds it. */
+  wait?: Op[]
 }
 
 export interface ApplyResult {
@@ -752,6 +756,8 @@ export class DashSync {
   private pending: Record<string, Op[]> = {}
   /** out-of-order ops per actor awaiting their gap to fill */
   private gap: Record<string, Op[]> = {}
+  /** what waited when the file was saved: adopt() takes it, which has the document */
+  private restored: Op[] | undefined
   /**
    * Per-sheet row order as of the last mutation we know about — the PRE-state
    * a local delete needs (it has to read the cell values it displaces before
@@ -796,6 +802,9 @@ export class DashSync {
   get gappedActors(): string[] {
     return Object.keys(this.gap).filter((a) => this.gap[a].length)
   }
+
+  /** what is missing, as text: it changes whenever a gap opens, grows, moves or closes */
+  get gapKey(): string { return this.gappedActors.map((a) => `${a} ${this.vv[a] ?? 0} ${this.gap[a].length}`).join() }
 
   /** dead iff the latest delete out-stamps the latest insert */
   dead(node: string): boolean {
@@ -882,6 +891,7 @@ export class DashSync {
     s.base = j.base ?? {}
     s.stash = j.stash ?? {}
     s.untracked = j.untracked === true
+    s.restored = j.wait
     return s
   }
 
@@ -909,6 +919,8 @@ export class DashSync {
     })
     const views = items(doc.views)
     views.forEach((v, i) => { this.pos[viewNode(v.id)] ??= { p: DOC_NODE, o: spreadKey(i, views.length), r: [0, ''] } })
+    this.takeWaiting(doc, this.restored, {}, { changed: false, structure: false })
+    this.restored = undefined
     this.snapRids(doc)
   }
 
@@ -1569,12 +1581,35 @@ export class DashSync {
     this.vv[op.a] = op.s
     this.lamport = Math.max(this.lamport, op.l)
     this.applyEffect(doc, op, res)
-    const g = this.gap[op.a]
-    while (g && g.length && g[0].s === this.vv[op.a] + 1) {
+    this.drainGap(doc, op.a, res)
+  }
+
+  /** Apply what was waiting for the ops of actor `a` that are here now. */
+  private drainGap(doc: DashDoc, a: string, res: ApplyResult): void {
+    const g = this.gap[a]
+    while (g && g.length && g[0].s === this.vv[a] + 1) {
       const next = g.shift()!
-      this.vv[op.a] = next.s
+      this.vv[a] = next.s
       this.lamport = Math.max(this.lamport, next.l)
       this.applyEffect(doc, next, res)
+    }
+  }
+
+  /** What waits here (see SyncStateJSON.wait). An op for something that was deleted
+   *  has nothing to wait for. */
+  waiting(): Op[] {
+    const gone = (n: string) => this.dead(n) || this.dead(shNode(nodeSheet(n)))
+    return [...Object.values(this.gap), ...Object.keys(this.pending).filter((id) => !gone(id)).map((id) => this.pending[id])]
+      .flat().filter((o) => !isUnsafeOp(o))
+  }
+
+  /** Take over what waited in another copy, or in the file. `had`: what this copy had seen of each
+   *  actor before; an op up to there is in the document already. */
+  private takeWaiting(doc: DashDoc, wait: Op[] | undefined, had: Record<string, number>, res: ApplyResult): void {
+    for (const op of Array.isArray(wait) ? wait : []) {
+      if (!op || typeof op.a !== 'string' || !Number.isSafeInteger(op.s) || op.a === this.actor || isUnsafeKey(op.a)) continue
+      if (op.s > (this.vv[op.a] ?? 0)) this.applyOne(doc, op, res)
+      else if (op.s > (had[op.a] ?? 0)) this.applyEffect(doc, op, res) // counted there, and parked
     }
   }
 
@@ -2765,7 +2800,8 @@ export class DashSync {
     // name, and the document's sheets and columns are inserted by their ids —
     // one unsafe key anywhere and the WHOLE snapshot is refused. A snapshot is
     // an optimisation; ops still converge without it.
-    if (hasUnsafeKeys(rstate) || hasUnsafeKeys(rdoc)) return res
+    if (hasUnsafeKeys({ ...rstate, wait: 0 }) || hasUnsafeKeys(rdoc)) return res
+    const had = { ...this.vv }
     this.lamport = Math.max(this.lamport, rstate.lamport ?? 0)
     for (const [a, s] of Object.entries(rstate.vv ?? {})) {
       if ((this.vv[a] ?? 0) < s) {
@@ -2894,6 +2930,10 @@ export class DashSync {
         if (node === DOC_NODE || node[0] === 's') res.structure = true
       }
     }
+    // the snapshot may be just what the waiting ops lacked (kernel crdt.ts, same place)
+    for (const a of this.gappedActors) this.drainGap(doc, a, res)
+    for (const node of Object.keys(this.pending)) this.drainPending(doc, node, res)
+    this.takeWaiting(doc, rstate.wait, had, res)
     this.reconcileParked(doc)
     if (res.structure) this.rematerialize(doc)
     this.snapRids(doc)

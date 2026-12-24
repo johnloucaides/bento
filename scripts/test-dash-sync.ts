@@ -973,6 +973,47 @@ const cellAt = (r: Replica, col: string, rid: number): unknown => {
   ok(A.fingerprint() === B.fingerprint(), 'gap run converged')
 }
 {
+  console.log('gap closed by a snapshot…')
+  const [A, B] = pair()
+  A.commit([{ op: 'setTitle', title: 'one' }])
+  const snap = JSON.parse(JSON.stringify({ doc: A.doc, state: A.state.toJSON() }))
+  const b2 = A.commit([{ op: 'setTitle', title: 'two' }])
+  const b3 = A.commit([{ op: 'setTitle', title: 'three' }])
+  const b4 = A.commit([{ op: 'setTitle', title: 'four' }])
+  B.receive(b3) // a replay that was cut off, or decrypted out of order
+  B.receive(b2)
+  B.state.mergeSnapshot(B.doc, snap.doc, snap.state)
+  ok(B.doc.title === 'three' && !B.state.gappedActors.length, `what waited for it is applied: "${B.doc.title}"`)
+  B.receive(b2)
+  B.receive(b4)
+  ok(B.doc.title === 'four' && A.fingerprint() === B.fingerprint(), 'and sent again, nothing gets stuck')
+}
+{
+  // A snapshot takes the place of the room's log, so what waits must be in it.
+  console.log('an op that waits travels in a snapshot and in a saved file…')
+  const [A, D] = pair()
+  const B = new Replica('W', 5000)
+  const early = A.commit([{ op: 'insertRows', sheet: 's1', rids: [1001], at: [3], values: { amount: [7] } }])
+  D.receive(early)
+  const onIt = D.commit([{ op: 'setCells', sheet: 's1', col: 'amount', rids: [1001], v: [77] }])
+  const two = A.commit([{ op: 'setTitle', title: 'two' }])
+  B.receive(onIt) // the row is not here yet
+  B.receive(two) // nor is the edit before this one
+  const snap = JSON.parse(JSON.stringify({ doc: B.doc, state: { ...B.state.toJSON(), wait: B.state.waiting() } }))
+  ok(snap.state.wait.length === onIt.length + two.length, `both wait (${snap.state.wait.length})`)
+  const C = new Replica('C', 6000) // joins from the snapshot
+  C.state.mergeSnapshot(C.doc, snap.doc, snap.state)
+  const E = new Replica('E', 7000) // opens the file
+  E.doc = JSON.parse(JSON.stringify(snap.doc))
+  E.state = DashSync.fromJSON('E', JSON.parse(JSON.stringify(snap.state)))
+  E.state.adopt(E.doc)
+  for (const [name, r] of [['snapshot', C], ['file', E]] as const) {
+    r.receive(early)
+    ok(r.doc.title === 'two' && cellAt(r, 'amount', 1001) === 77, `${name}: when the earlier edit comes, both are there`)
+    ok(!r.state.waiting().length, `${name}: and nothing waits any more`)
+  }
+}
+{
   console.log('op-log catch-up (missingFor)…')
   const [A, B] = pair()
   const first = A.commit([{ op: 'setTitle', title: 'x1' }])

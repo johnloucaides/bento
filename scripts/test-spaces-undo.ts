@@ -372,5 +372,74 @@ console.log('bento/spaces undo\n')
   }
 }
 
+// ---- a step larger than the whole budget ------------------------------------
+// The budget dropped entries from the newest back, so ONE step over 24 MB left
+// an empty stack: ⌘Z did nothing, in the documents where it matters most.
+const MB = 1024 * 1024
+{
+  const s = new Store(load([page('a', 'A0'), page('b', 'x'.repeat(30 * MB))]))
+  s.commit(() => { s.doc.title = 'Renamed' })
+  s.undo()
+  ok(s.doc.title === 'U', 'a step over the budget still undoes')
+  s.redo()
+  ok(s.doc.title === 'Renamed', '…and redoes')
+  s.commit(() => { s.doc.title = 'Again' })
+  s.undo()
+  s.undo()
+  ok(s.doc.title === 'Renamed', '…and only the newest is kept over it: the budget still bounds the rest')
+}
+
+// An embedded app's document is one string inside its page. Copied into every
+// step it used the budget up alone, so typing beside a 13 MB deck kept one step.
+{
+  const deck = (n: string) => JSON.stringify({ n, bytes: 'd'.repeat(13 * MB) })
+  const first = deck('one')
+  const doc = load([
+    page('a', 'A0'),
+    { ...page('s', 'S0'), app: { id: 'slides', format: 'bento/slides', block: first } },
+  ])
+  const s = new Store(doc)
+  s.goToPage('a')
+  for (let i = 1; i <= 20; i++) s.commit(() => { s.doc.pages[0].blocks[0].html = `A${i}` })
+  let back = 0
+  while (s.canUndo && back < 50) { s.undo(); back++ }
+  ok(back === 20 && textOf(s, 'a') === 'A0', `20 edits beside a 13 MB embedded deck: ${back} undo`)
+  const appOf = () => (s.doc.pages[1] as { app?: { block?: string } }).app?.block
+  ok(appOf() === first, '…and the deck comes back byte for byte')
+
+  // the deck saves: a NEW string. Undo gives the old one back, redo the new
+  const second = deck('two')
+  s.commit(() => { (s.doc.pages[1] as { app?: unknown }).app = { id: 'slides', format: 'bento/slides', block: second } })
+  s.undo()
+  ok(appOf() === first, 'undo of the app\'s own save: the document before it')
+  s.redo()
+  ok(appOf() === second, '…and redo the one after')
+
+  // versions nothing holds any more are charged for, so memory stays bounded
+  for (let i = 0; i < 8; i++) s.commit(() => { (s.doc.pages[1] as { app?: unknown }).app = { id: 'slides', format: 'bento/slides', block: deck(`v${i}`) } })
+  back = 0
+  while (s.canUndo && back < 50) { s.undo(); back++ }
+  ok(back >= 1 && back <= 3, `8 saves of a 13 MB deck keep ${back} steps, not all 8 copies`)
+}
+
+// ---- what the live session writes for itself is not a step ------------------
+console.log('\nthe session writes where a picture was uploaded')
+{
+  const s = new Store(load([page('a', 'A0')]))
+  s.goToPage('a')
+  s.commit(() => { s.doc.pages[0].blocks[0].html = 'A1' })
+  // as the session does it: a store without `record` gets a commit
+  const write = (fn: () => void) => (s.record ? s.record(fn) : s.commit(fn))
+  const upload = () => { if (!s.doc.blobs?.big) write(() => { (s.doc.blobs ??= {}).big = { key: 'k', mime: 'image/png', size: 9 } }) }
+  s.dirty = false
+  upload()
+  ok(s.dirty && !!s.doc.blobs?.big, 'it is in the document, and has to be saved')
+  s.undo(); upload()
+  ok(textOf(s, 'a') === 'A0' && !!s.doc.blobs?.big, 'undo takes back the last edit, not that')
+  ok(!s.canUndo && s.canRedo, '…and redo is still there after the session looks again')
+  s.redo()
+  ok(textOf(s, 'a') === 'A1' && !!s.doc.blobs?.big, '…and works')
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

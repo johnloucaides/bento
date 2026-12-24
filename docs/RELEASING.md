@@ -487,6 +487,12 @@ curl https://sync.bento.page/        # → "bento-sync relay — see https://ben
 Local development: `npx wrangler dev --port 8787` (no account needed), then in
 the editor open Share, choose **Set server…** and enter `localhost:8787`.
 
+The same `worker.js` also goes into the sync server people run themselves
+(`server/local-sync/`, [local-sync.md](local-sync.md)), so a relay change
+reaches it at its next build. `node scripts/build-local-sync.mjs` writes the
+file, with its version in its name, to `server/local-sync/dist/`. Raise
+`version` in `server/local-sync/package.json` for each file you hand out.
+
 The relay stores ONLY ciphertext (room-key-encrypted frames) and a hash of
 the room key; there are no secrets to manage server-side. Rooms self-delete
 after ~30 idle days — the file is the durable artifact.

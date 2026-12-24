@@ -60,7 +60,8 @@ export function normalize(marks: Mark[], len: number): Mark[] {
     group.sort((a, b) => a.from - b.from || a.to - b.to);
     let cur = { ...group[0] };
     for (const m of group.slice(1)) {
-      if (m.from <= cur.to) cur.to = Math.max(cur.to, m.to);
+      // two formulas side by side are two: each is one thing drawn from its own source
+      if (m.from < cur.to || (m.from === cur.to && m.t !== 'math')) cur.to = Math.max(cur.to, m.to);
       else { merged.push(cur); cur = { ...m }; }
     }
     merged.push(cur);
@@ -120,6 +121,8 @@ export function shift(marks: Mark[], at: number, removed: number, added: number,
   const end = at + removed;
   const delta = added - removed;
   const move = (p: number) => p <= at ? p : p >= end ? p + delta : at + Math.min(p - at, added);
-  return normalize(marks.map(m => ({ ...m, from: move(m.from), to: move(m.to) })), len);
+  // text put in just before a formula is beside it, never part of its source
+  const start = (m: Mark) => m.t === 'math' && !removed && m.from === at ? at + added : move(m.from);
+  return normalize(marks.map(m => ({ ...m, from: start(m), to: move(m.to) })), len);
 }
 

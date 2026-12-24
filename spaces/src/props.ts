@@ -24,7 +24,7 @@
 
 import type { Store } from './store'
 import type { Block, Page } from './model'
-import { tableOf, TABLE_MAX_COLS, TABLE_MAX_ROWS } from './model'
+import { tableOf } from './model'
 import { CALLOUT_TONES, SPEC } from './blocks'
 import { toneLabel } from './render'
 import { CODE_LANGS, normLang } from './highlight'
@@ -86,6 +86,7 @@ export class PropsPanel {
     s.on('page', () => this.rebuild(true))
     s.on('selection', () => this.rebuild(true))
     s.on('doc', () => this.rebuild())
+    s.on('remote', () => this.rebuild())
     // Slides' rule: a rebuild must not rip the field out from under the person
     // typing in it, so a doc event lands when focus leaves instead.
     this.host.addEventListener('focusout', () => {
@@ -187,10 +188,10 @@ export class PropsPanel {
 
   private tableRows(b: Block): void {
     const shape = tableOf(b)
-    this.row(t('Rows'), this.stepper(shape.h, 1, TABLE_MAX_ROWS,
+    this.row(t('Rows'), this.stepper(shape.h, 1, Infinity,
       () => this.app.addTableRow(b.id),
       () => this.app.removeTableRow(b.id, shape.h - 1)))
-    this.row(t('Columns'), this.stepper(shape.w, 1, TABLE_MAX_COLS,
+    this.row(t('Columns'), this.stepper(shape.w, 1, Infinity,
       () => this.app.addTableCol(b.id),
       () => this.app.removeTableCol(b.id, shape.w - 1)))
     // ABSENT MEANS TRUE for `header` (model.ts), so the toggle reads the

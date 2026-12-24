@@ -59,8 +59,11 @@ export interface Transport {
   close(): void
 }
 
-/** Why the relay refused a frame. Everything but 'rate-limited' is PERMANENT
- *  for the frame that drew it: retrying can only reproduce the refusal. */
+/** at most one notice in this time that edits were kept (refused()) */
+const KEPT_NOTICE_MS = 60_000
+
+/** Why the relay refused a frame. Only 'too-large' is PERMANENT for the frame
+ *  that drew it: retrying can only reproduce the refusal. */
 export type RefusalCode = 'too-large' | 'storage-failed' | 'room-full' | 'rate-limited'
 
 export interface SyncNotice {
@@ -69,6 +72,8 @@ export interface SyncNotice {
   permanent: boolean
   /** how many ops (or patches) were abandoned */
   ops: number
+  /** the whole workbook was refused, not one edit */
+  snapshot?: boolean
 }
 
 /** Same-machine transport: every open tab/window of this document. */
@@ -105,6 +110,8 @@ const tabActor = (): string => Math.random().toString(36).slice(2, 10)
 
 const HEARTBEAT_MS = 5000
 const PEER_TTL_MS = 13000
+/** the same request, or the same answer to it, goes out once in this time */
+const NEED_REPEAT_MS = 10_000
 
 export class SyncSession {
   readonly actor: string
@@ -122,6 +129,37 @@ export class SyncSession {
   private noticeListeners = new Set<(n: SyncNotice) => void>()
   private makeExtraTransports: Array<(docId: string, onFrame: (f: Frame) => void) => Transport> = []
   private forkPending = false
+  /**
+   * The relay may still lack what this copy has only as doc values and
+   * registers, with no ops (see onRelayReady), so each connection stores
+   * them there (online.ts storeFork) until that is acknowledged. A server that is
+   * full refuses, and nothing else would ever send them. A number, 0 for nothing
+   * owed: an ack settles only what was owed when the state was taken.
+   */
+  private forkOwed = 0
+  private forkCount = 0
+
+  /** Our edits (`actor:seq`) that no relay has given a number yet. One can be in the
+   *  room all the same: refused, and then part of a snapshot of ours. Nobody who was
+   *  here gets it from there, and the next person's snapshot is without it, so it is
+   *  sent until it has a number of its own. */
+  private unstored = new Set<string>()
+  /** the relay gave these a number */
+  stored(ops: Op[]) { for (const o of ops) this.unstored.delete(`${o.a}:${o.s}`) }
+
+  /** The state did not fit in a frame: it would not the next time either. */
+  private forkTooLarge = false
+
+  /** For the state as it is now: what to call when it is stored, or is too large to be. */
+  snapshotCovers(): (tooLarge?: boolean) => void {
+    const owed = this.forkOwed
+    return (tooLarge = false) => {
+      if (tooLarge) this.forkTooLarge = true
+      if (this.forkOwed === owed) this.forkOwed = 0
+    }
+  }
+  private lastKeptNotice = new Map<RefusalCode, number>()
+  private saidTooLarge = false
   private bornWithCollab = false
   private explicitShare = false
   /** the current sheet, for presence — view state, never in the document */
@@ -158,6 +196,8 @@ export class SyncSession {
    *  its whole state, as a copy edited offline does. */
   rejoinAsFork() {
     this.forkPending = true
+    this.forkOwed = ++this.forkCount
+    this.forkTooLarge = false // another server, another answer
   }
 
   private attach() {
@@ -173,14 +213,18 @@ export class SyncSession {
       // vector, and a snapshot exchange can merge the fork BOTH ways
       this.state = DashSync.fromJSON(this.actor, JSON.parse(JSON.stringify(saved)) as SyncStateJSON)
       this.forkPending = true
+      this.forkOwed = ++this.forkCount
     } else {
+      this.forkOwed = 0
       this.state = new DashSync(this.actor)
       // a copy that cannot write has none by design, and sends nothing
       this.state.untracked = this.bornWithCollab && copyCanWrite(collabOf(doc)!)
     }
     this.attached = doc
+    this.forkTooLarge = false
     this.state.adopt(doc)
     this.log = []
+    this.unstored.clear()
     this.peersMap.clear()
     this.emitPeers()
     for (const tr of this.transports) tr.close()
@@ -292,6 +336,7 @@ export class SyncSession {
     const ops = this.state.local(doc, list)
     if (ops.length) {
       this.log.push(...ops)
+      for (const o of ops) this.unstored.add(`${o.a}:${o.s}`)
       this.broadcast({ t: 'ops', a: this.actor, ops })
     }
     return list
@@ -344,16 +389,14 @@ export class SyncSession {
         // tell them our vv so ops they minted before connecting flow back
         this.send({ t: 'p', a: this.actor, p: this.presence() })
         this.send({ t: 'need', a: this.actor, vv: this.state.vv })
-        const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
+        this.answerNeed(f.a, f.vv)
         break
       }
       case 'ops':
         this.applyRemote(f.ops)
         break
       case 'need': {
-        const missing = this.state.missingFor(this.log, f.vv)
-        if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
+        this.answerNeed(f.a, f.vv)
         break
       }
       case 'p':
@@ -369,6 +412,26 @@ export class SyncSession {
     }
   }
 
+  /**
+   * Send what a peer lacks, but not the same thing again soon (as the kernel does).
+   * When an edit is missing for good, because a full server refused it and its author
+   * left, each answer is followed by the same request. That went round without end,
+   * stored every answer in the room, and used up the relay's limit for real edits.
+   */
+  private answerNeed(peer: string, vv: Record<string, number>) {
+    const missing = this.state.missingFor(this.log, vv)
+    if (missing.length && this.isNew(`${peer} ${this.log.length} ${JSON.stringify(vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing })
+  }
+
+  private recent = new Map<string, number>()
+  private isNew(key: string): boolean {
+    const now = Date.now(), last = this.recent.get(key)
+    if (last !== undefined && Math.abs(now - last) < NEED_REPEAT_MS) return false
+    if (this.recent.size > 20) this.recent.clear() // a key holds a whole vv
+    this.recent.set(key, now)
+    return true
+  }
+
   applyRemote(ops: Op[]) {
     for (const op of ops) if (!this.log.some((o) => o.a === op.a && o.s === op.s)) this.log.push(op)
     this.applying = true
@@ -378,7 +441,7 @@ export class SyncSession {
     } finally {
       this.applying = false
     }
-    if (this.state.gappedActors.length) {
+    if (this.state.gapKey && this.isNew(this.state.gapKey)) {
       this.send({ t: 'need', a: this.actor, vv: this.state.vv })
     }
   }
@@ -494,20 +557,32 @@ export class SyncSession {
   }
 
   /**
-   * The relay refused a frame. For the PERMANENT codes those ops can never be
-   * delivered, so they leave the resend log — otherwise every peer `need`
+   * The relay refused a frame. A full room or failed storage is not the edit's
+   * fault: it stays in the log, and the next reconnect sends it again. Ops that are
+   * too large can never be delivered, so they leave the resend log — otherwise every peer `need`
    * re-offers them, they are re-sent and re-refused forever. The price is real
    * and cannot be undone: this document keeps the change, remote replicas
    * never see it. So only the exact ops of the named frame are dropped, never
    * a range, and never anything when the frame could not be identified.
    */
-  refused(code: RefusalCode, ops: Op[] | null) {
+  refused(code: RefusalCode, ops: Op[] | null, opts?: { snapshot?: boolean }) {
     const doomed = ops ?? []
-    if (doomed.length) {
+    if (doomed.length && code === 'too-large') {
       const keys = new Set(doomed.map((o) => `${o.a}:${o.s}`))
       this.log = this.log.filter((o) => !keys.has(`${o.a}:${o.s}`))
     }
-    this.emitNotice({ code, permanent: code !== 'rate-limited', ops: doomed.length })
+    // A large workbook is refused whole every time it is offered: say so once.
+    if (opts?.snapshot && code === 'too-large') {
+      if (this.saidTooLarge) return
+      this.saidTooLarge = true
+    }
+    // a kept edit is refused again at each reconnect: say so once a minute
+    if (code !== 'too-large') {
+      const now = Date.now(), last = this.lastKeptNotice.get(code)
+      if (last !== undefined && Math.abs(now - last) < KEPT_NOTICE_MS) return
+      this.lastKeptNotice.set(code, now)
+    }
+    this.emitNotice({ code, permanent: code === 'too-large', ops: doomed.length, ...(opts?.snapshot ? { snapshot: true } : {}) })
   }
 
   // --- snapshots (online catch-up + file-fork merge) ------------------------
@@ -533,7 +608,14 @@ export class SyncSession {
     if (docRegs)
       for (const key of Object.keys(docRegs))
         if (LOCAL_ONLY_DOC_KEYS.has(key.split('.')[0])) delete docRegs[key]
+    this.addWaiting(state)
     return { doc: doc as unknown as DashDoc, state }
+  }
+
+  /** Edits that arrived and wait for an earlier one are part of what this copy holds. */
+  private addWaiting(state: SyncStateJSON) {
+    const wait = this.state.waiting()
+    if (wait.length) state.wait = JSON.parse(JSON.stringify(wait)) as Op[]
   }
 
   applySnapshot(rdoc: DashDoc, rstate: SyncStateJSON) {
@@ -560,17 +642,26 @@ export class SyncSession {
   }
 
   /**
-   * Relay replay finished. `seen` holds the (actor,seq) pairs the room already
-   * has; anything in our log it lacks gets (re)sent for persistence — covering
-   * ops minted before the transport connected. Returns whether a fresh server
-   * snapshot should be uploaded (a fork just merged).
+   * Relay replay finished. The room has the (actor,seq) pairs in `seen`, and all of
+   * an actor's up to `upTo`. What it lacks of our log is sent for persistence, which
+   * covers ops minted before the transport connected. Returns whether it also lacks
+   * what is NOT in our log: what a saved copy brought along (forkOwed), or edits this
+   * copy only has as part of a state, from a snapshot or a file, and that a room made
+   * anew, or restored from an older backup, has lost. Then the whole state is stored.
    */
-  onRelayReady(seen: Set<string>): boolean {
-    const missing = this.log.filter((o) => !seen.has(`${o.a}:${o.s}`))
+  onRelayReady(seen: Set<string>, upTo: Record<string, number> = {}): boolean {
+    const lacks = (a: string, s: number) => s > (upTo[a] ?? 0) && !seen.has(`${a}:${s}`)
+    const missing = this.log.filter((o) => lacks(o.a, o.s) || this.unstored.has(`${o.a}:${o.s}`))
+    for (const o of missing) this.unstored.add(`${o.a}:${o.s}`)
     if (missing.length) this.send({ t: 'ops', a: this.actor, ops: missing })
-    const fork = this.forkPending
+    if (!this.forkOwed && !this.forkTooLarge) {
+      const sent = new Set(missing.map((o) => `${o.a}:${o.s}`))
+      const gone = (a: string, s: number) => lacks(a, s) && !sent.has(`${a}:${s}`)
+      const some = ([a, n]: [string, number]) => { for (let s = (upTo[a] ?? 0) + 1; s <= n; s++) if (gone(a, s)) return true; return false }
+      if (Object.entries(this.state.vv).some(some) || this.state.waiting().some((o) => gone(o.a, o.s))) this.forkOwed = ++this.forkCount
+    }
     this.forkPending = false
-    return fork
+    return this.forkOwed !== 0
   }
 
   /**
@@ -588,6 +679,7 @@ export class SyncSession {
     // Always, also with sharing off: an edit saved without a state can never be merged.
     if (!c) return
     const state = this.state.toFile()
+    this.addWaiting(state)
     const bytes = JSON.stringify(state).length
     if (bytes > budget) {
       delete c.sync

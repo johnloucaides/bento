@@ -84,7 +84,7 @@ export function hostStore(store: Store, onRemoteApplied?: () => void): HostStore
 }
 
 /** What a word-processing document knows that the session cannot work out. */
-function typeHost(store: Store, caret: () => { block: string }, onRemoteApplied?: () => void): SyncHost {
+function typeHost(store: Store, caret: () => { block: string }, onRemoteApplied?: () => void, beforeRemote?: () => void): SyncHost {
   return {
     store: hostStore(store, onRemoteApplied),
     engine: SyncState,
@@ -103,13 +103,12 @@ function typeHost(store: Store, caret: () => { block: string }, onRemoteApplied?
       return true;
     },
 
-    clampView(): boolean {
-      // Nothing to clamp: the caret is a MODEL position (block id + offset),
-      // so a block that disappears is handled where the caret lives rather
-      // than by an index that can point past the end. This is the payoff for
-      // that decision showing up somewhere unrelated to editing.
-      return false;
-    },
+    // Before the document moves: the editor notes which characters its caret is
+    // beside, and finds them again when it redraws (Editor.hold).
+    captureView(): unknown { beforeRemote?.(); return undefined; },
+
+    // The caret is put back by that redraw, and there is nothing else to clamp.
+    clampView(): boolean { return false; },
 
     presence() {
       return { at: caret().block, sel: [] };
@@ -139,14 +138,15 @@ function typeHost(store: Store, caret: () => { block: string }, onRemoteApplied?
  *
  * `onRemoteApplied`, likewise, is a callback rather than an event because
  * type's editor has no event to subscribe to for "the model changed
- * remotely" — see `hostStore` above. collab.ts passes `() => editor.render()`.
+ * remotely" — see `hostStore` above. `beforeRemote` is called just before one.
  */
 export class SyncSession extends KernelSession {
   constructor(
     store: Store,
     caret: () => { block: string } = () => ({ block: '' }),
     onRemoteApplied?: () => void,
+    beforeRemote?: () => void,
   ) {
-    super(typeHost(store, caret, onRemoteApplied));
+    super(typeHost(store, caret, onRemoteApplied, beforeRemote));
   }
 }

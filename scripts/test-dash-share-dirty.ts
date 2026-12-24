@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
-// bento/dash SHARING STATE rig — two gates in dash/src/sync/online.ts.
+// bento/dash SHARING STATE rig — the gates in dash/src/sync/online.ts.
 //
 //   node scripts/test-dash-share-dirty.ts
 //
@@ -17,6 +17,9 @@
 //    member, receive-only) presented its show ticket as write auth and called
 //    itself an Editor in presence. Now an allowlist that fails closed —
 //    `copyCanWrite`, the same rule as type's (#588).
+//
+// 3. WHAT THE RELAY REFUSED IS SAID. The session had notices and dash had no
+//    subscriber, so edits that reached nobody looked like any others.
 
 import { registerHooks } from 'node:module'
 registerHooks({
@@ -216,6 +219,20 @@ console.log('\nshare copies, from one poisoned collab (the allowlist bar)')
   delete nonOwner.ownerPriv
   ok((await inviteCopy(nonOwner as never)) === null,
     'inviteCopy on a non-owner source returns null, never the source block')
+}
+
+{
+  console.log('\nwhat the relay refused is said')
+  const { readFileSync } = await import('node:fs')
+  const { syncNoticeText } = await import('../dash/src/syncnotice.ts')
+  const sess = new SyncSession(new Store(fresh()))
+  const said: string[] = []
+  sess.onNotice((n) => said.push(syncNoticeText(n)))
+  sess.refused('too-large', null, { snapshot: true }); sess.refused('too-large', null, { snapshot: true })
+  ok(said.length === 1 && said[0].startsWith('This workbook is too large'), 'a workbook too large to send whole: said once, though it is refused each time')
+  sess.refused('too-large', []); sess.refused('storage-failed', [])
+  ok(said.length === 3 && said[1].startsWith('That change is too large') && said[2].includes('will be sent again'), 'one change too large, and one that is kept for later, in their own words')
+  ok(/sync\.onNotice\(\(n\) => toast\(syncNoticeText\(n\)\)\)/.test(readFileSync(new URL('../dash/src/main.ts', import.meta.url), 'utf8')), 'and the app shows them')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

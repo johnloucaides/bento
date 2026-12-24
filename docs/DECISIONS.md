@@ -18732,3 +18732,177 @@ and its mutant rig.
   together. The dialog says so, from the file's own block.
 - **Left as it was.** spaces' "Duplicate as new space…" writes a file with no credentials, so the duplicate starts with
   no server; copies of it made before it is opened and saved cannot meet, as above. bento/workspace has no live sharing, so it has no server row. talk, draw and form are unchanged.
+## 2026-12-23 — Offsets into merged text are anchored to its tokens (bento/type)
+
+- **Problem.** A bento/type block's `marks`, `notes`, `refs`, `cites` and `fields` are offsets into its text. The
+  text merges token by token, those lists as whole-value registers. Two people typing in front of one inline
+  formula at the same moment left its mark off by one person's letters: `Q\frac{a}{b`, the last brace plain text.
+- **Decision.** A document shape may name such lists (`DocShape.offsets`). A `set` on one then carries, beside its
+  value, which token each offset is next to (`SetOp.at`), the state keeps that for the winning value
+  (`SyncStateJSON.off`), and every replica reads the winner against the text it has. It is a function of merged
+  state alone, so replicas agree. Only bento/type names any; slides and spaces mint the bytes they always did.
+- **Text edits are finer there.** One diff with several changes in it is one text op per change, not one from the
+  first change to the last, or what lies between would be deleted and typed again under the other person's anchors.
+- **Mixed versions.** Both fields are ignored by a build that does not know them. It uses the offsets as sent, as
+  before, so until the next edit of that list its copy can show them a few characters away from a newer one's.
+- **Not solved.** Of two lists changed at the same moment one still wins whole: a formula or a bold that the other
+  person had just added loses its mark. Comments are anchored in a document-level register and are not covered.
+
+## 2026-12-23 — bento/slides: a restore has no size ceiling, and says what it leaves out
+
+- **Decision.** The gate a recovery copy or version passes (`slides/src/restoregate.ts` `gateRestored`) keeps
+  every check of kind: known keys, enums, colours, URL schemes, characters that break out of CSS or an
+  attribute, nesting depth. It applies none of the size and count ceilings of `untrusted.ts` `LIMITS`
+  (`withOwnSizes`). `guardOpenedDoc`, which runs on every file opened, drops them too.
+- **Why.** The ceilings are for a clip somebody else wrote. A file of any size opens and saves, so on a restore
+  they only deleted the author's own large content: a 26 MB video, a 66,000-character note, a 2,001-row table.
+- **Denial of service.** Another local file can write to this store, so the input stays untrusted. What it can
+  cost is bounded by the stored string, which is read and parsed whole before the gate runs either way, as long
+  as every check costs in proportion to its value. One did not: `parseThemeRef` was cubic in a run of spaces, and
+  only the ceiling had hidden it. It is linear now, and `test-slides-restore-gate.ts` holds the patterns to that
+  with adversarial values. A new check behind this gate must be linear too. Nesting keeps a ceiling (64), because
+  that guards the stack. A report (`Dropped`) names a key by its first 80 characters and lists at most 10,000
+  parts: one long key repeated in every path was quadratic. The list of losses never lists what a value holds
+  and never looks up a shortened name: many drops can share one, and a real key can equal it.
+- **Opening a deck does not run the gate.** The banner needs to know that the stored copy is a deck and differs
+  from the open one, so `recoveryOffered` parses and compares, and no more. The gate runs when Restore is
+  pressed. A copy it cannot compare, or that makes the gate throw, is still offered and still stored.
+- **Nothing goes silently.** What is still refused comes back as `lost`, by slide and element. The editor names
+  it and asks before the open document is replaced, and first puts the complete copy where auto-save does not
+  write over it (`keepWhole`): Version history, or, where that cannot take it (a sandboxed host frame has no
+  IndexedDB), inside the recovery copy itself, beside the current work (`heldCopies`), and listed in Version
+  history from there. The same happens before the first auto-save while the banner is unanswered. So neither the
+  complete copy nor the current work costs the other. Holding auto-save back instead was tried and lost the
+  restored work in a crash. An older shell ignores the extra key.
+- **The dialog says only what was read back.** Version history: the last 20 versions, 30 days. The answer is
+  checked again at every press of Restore and before every version added while the banner stands, and the copy
+  is added again once it is not among the newer ten: 20 saves pushed it out while the dialog still promised it.
+  A copy that came back whole, or that the author turned down, is held no longer. Held: until a save
+  that reached a file. A download does not count, because a frame without `allow-downloads` drops one silently and
+  the page cannot tell. If both do not fit the host's cap, new work is not backed up and the editor says so. If the
+  copy can be kept nowhere, the dialog says that. An entry of Version history that is asked about is not copied
+  until the author says yes: each press followed by Cancel added a copy and pushed the oldest version out. After
+  the yes the copy is made and looked for, and if it is not where the dialog said, the dialog asks again.
+- **Clips keep their ceilings**, except for copied slides: 2,000 of them, with 20,000 elements on one. Loose
+  elements stay at 5,000, because a paste selects them all and that already takes seconds. They are separate
+  names (`clipSlides`, `clipSlideElements`), so the published schema does not change. A refused clip is told as
+  such; its JSON is never pasted as text. Cut is refused when any item is too large to paste back.
+- **A long selection is edited off the page** (`slides/src/editor/bigedit.ts`). One pasted box now holds thousands
+  of lines, and the browser lays the box out again for each node an edit removes or moves: typing over 2,000 lines
+  took 14 s, bold 40 s. Past 300 nodes the edit runs on a copy, which is swapped in. The browser's undo does not
+  see that, nor the links and lists converted while typing, so the module keeps every state of the open box, and
+  from the first such edit until the box closes undo and redo are its own. Mixing them with the browser's steps lost
+  text. Capping the lines of a pasted box instead was rejected: it costs the author text. Still the browser's, and
+  slow: a heading or list over part of such a box, or a heading over a list of hundreds of items.
+
+## 2026-12-23 — A sync server people run on their own computer
+
+- **Decision.** `server/local-sync/` is a small Node host for the existing relay. `scripts/build-local-sync.mjs`
+  bundles both into one file, `bento-sync-server-v<version>.mjs`, started with `node`. It needs no internet, no
+  account and no install beside Node. [local-sync.md](local-sync.md) is its page.
+- **One relay, not two.** It runs `server/sync-worker/src/worker.js` unchanged. The host supplies what the worker
+  uses of Cloudflare: one queue per room, writes stored before anything is sent, alarms, hibernation, sockets and
+  the picture bucket. A second relay would drift from the one shipped files talk to. The relay rigs run on this
+  storage too (`BENTO_RELAY_STORE=local`).
+- **`node:sqlite` for the rooms.** It is part of Node from 22.13, needs no native package, and gives the one thing
+  this must have: an edit is on the disk before it is acknowledged (tested with `kill -9`). Node 22 still calls it experimental, so that
+  one warning is hidden. Pictures are plain files named by a hash.
+- **Our own WebSocket server half, not `ws`.** Node has the client half only. What the relay needs is small (text
+  messages, no extensions, about 250 lines), and it is tested against raw bytes and against Node's and Chromium's
+  clients. Taking `ws` would have been the repo's first server dependency.
+- **Safe without choosing.** It listens to this computer only; `--lan` is the one switch. Requests under a foreign
+  name or from another website are refused. `null` origins are let in, because that is what a document opened from
+  a folder sends; a sandboxed frame sends the same, and could take up space but knows no room or token.
+- **A document's address is not overridden.** The room address stays in the file, so the server's page makes a copy
+  that points here instead of adding a setting to every app. Shipped shells work as they are.
+- **Memory goes to whoever uses little of it.** Each address has a share, a message has two minutes to be complete,
+  and when there is too much the connection holding the most is dropped. Dropping the one that spoke last let one
+  computer lock everyone else out with messages it never finished.
+- **The disk limit is where things are stored,** not where rooms are opened: past it an edit is answered with the
+  relay's own `storage-failed`, which clients keep and send again. A snapshot no larger than what it replaces is
+  still taken, because that is how a room gets smaller. Size makes no difference: only the relay's own small
+  bookkeeping is exempt, by its name. When space returns, whoever was refused is disconnected once, because a client
+  sends what is missing when it connects. New documents are also counted per computer (300 an hour), since each is
+  remembered for 30 days.
+- **A snapshot never goes out unless it holds every edit up to the number it is stored under.** The relay deletes
+  those edits, so anything the snapshot lacks is gone, acknowledged or not. A reconnect did that: `ready` was handled
+  while the edits before it were still being decrypted. Now (kernel and dash) a connection's frames are handled
+  strictly one after another; the number is never passed in but read from the copy's own count (`Bookmark.at`), which
+  moves only when a frame has been applied and none before it is missing; and nothing is sent during a replay. Edits
+  that wait for an earlier one travel in the snapshot and in saved files (`wait`, a new optional field). Not sending
+  is always safe. Rejected: holding every snapshot back while an edit waits. One refused edit whose author left would
+  stop them for good. `scripts/test-sync-acked.ts` holds this with random rooms.
+- **An edit is sent until it has a number of its own.** One the relay refused can still get into its author's snapshot.
+  The author then found it there on coming back and never sent it, nobody who was connected had it, and the next
+  person's snapshot, rightly holding every numbered edit, was without it. Rejected: no snapshots while an edit waits,
+  because in a full room a snapshot is what makes space.
+- **What a saved copy brings along is stored like an edit,** as one frame with the whole state, until that is
+  acknowledged. It used to travel only as a snapshot, which the relay neither acknowledges nor reports as ignored, and
+  the bookkeeping to guess whether it was stored (an empty edit frame first, then an edit sent after it) is gone.
+- **A reconnect sends only edits the room is not known to hold.** The relay replays only the end of its log, and all
+  else in the session's log was sent again each time, so a nearly full room filled itself. What it sent or
+  acknowledged on earlier connections counts too, until the room is made anew. If the room lacks an edit this copy
+  holds and the log does not have (it came in a snapshot or a file), the whole state is stored, as for a saved copy.
+  That is a comparison of what both hold, not a guess at what happened, so it covers a room that expired, was wiped or
+  was restored from an older backup. A state over the relay's frame limit cannot be stored; the person is told. In dash, the same catch-up is not
+  repeated within 10 s (the kernel had this): two copies answered each other without end over an edit missing for good.
+- **Dash sends edits as the kernel does:** one frame at a time, the next after the ack, and what is waiting shares
+  it, up to a size. One frame for a whole backlog was refused as too large, and all its edits were dropped with it;
+  one frame per edit ran into the relay's 200 frames in 10 s, which it drops without an answer.
+- **Disk space has a share per computer** (2 GB in 24 hours, none for loopback), because limits on requests
+  alone let one computer fill the disk in minutes. Refused like a full disk. Rejected: a reserve for rooms known
+  before, since whoever wants to fill the disk can make rooms first.
+- **Connections are counted per computer before they ask for anything,** and have 10 s to ask. A limit that starts
+  at the WebSocket let one computer hold every place with silent connections. Pictures have their own, larger
+  allowance: a deck with 250 of them used up the one for opening documents.
+- **A reconnect checks that the room is still the same one.** Numbers start over when a room is made anew, and
+  "everything after 20" then skipped what others wrote there. The clients (kernel and dash) ask for the last frame
+  they know as well; a lower count or another frame under its number means a new room, and they ask from the start.
+  Rejected: a room id from the relay, which the deployed relay and older ones do not send.
+- **A picture reference is not proof that the picture is there.** `blobs.<key>` said "uploaded once", so after a room
+  expired, its data was deleted or the document moved, nobody uploaded again and a copy older than the picture never
+  got it. A writer now asks for its pictures when it joins a room (one HEAD each the first time and
+  whenever the room may have been made anew or rolled back, one in all on a plain reconnect) and puts back what is missing, one at a time, with new pictures going first and one that fails not
+  holding up the rest; a copy that lacks one asks again, less and less often. This is in the
+  kernel session, because the public relay's 30-day expiry has the same hole. Rejected: dropping the references in
+  the copy tool, which would help one of the three cases and rewrite synced state.
+- **One picture that is there says nothing about the others in a new room.** Asking for a single known one after every
+  reconnect was wrong as soon as two people put pictures back: the one probed had come from someone else. The
+  transport already forgets what a room holds when it asks for all of it again, and now the pictures are forgotten
+  with it. Rejected: asking for every picture at every reconnect, which on a shaky line is hundreds of requests.
+- **Work is rationed per computer, not only messages.** A message costs what it makes the server do, copies to everyone
+  in the room included, and so does opening a room. Past 20,000 units a second (measured: a fifth to two fifths of the one thread) an
+  address waits; nothing is dropped, so an honest burst is late and not lost. 190 connections to one made-up room kept
+  the server busy for good with tiny frames. Rejected: fewer connections per address, because several people can share
+  one address, and 120 connections were already enough.
+- **Waiting is per message, and connections of one address take turns.** The first form waited until the address owed
+  nothing. With many people behind one address that never came: they went on being charged on arrival, and one message
+  got through per round. A message is charged when it is handled now, waits once for what is owed at its turn, and each
+  connection has one in the line. Nor does a connection hand over more than the relay takes (200 in 10 s): what had
+  waited came out at once, and the relay drops the rest without an answer. What arrived before a goodbye is still handled.
+- **The list of removed devices goes with the server's data.** It is only in the room, on the public relay too. The
+  docs say so. Keeping it in the owner's file and sending it again to a new room is a format change and is left for later.
+- **Downtime does not expire rooms.** Cloudflare is always on; a laptop is not. A room whose 30 days ran out while
+  the server was off gets another hour after the start, and opening its document renews it.
+
+## 2026-12-24 — bento/spaces: a remote change is drawn around the caret, and what the session writes is no undo step
+
+Repainting the page is still how a change from somebody else is shown. `changeEvents` is now `'remote'`, not
+`'page'`: `'page'` says that another page is in view, and everything bound to it (the side panel, presence) may
+start over, which a page that somebody is typing in must not.
+
+- **The element goes back, not only the caret** (`spaces/src/livecaret.ts`). The menu, the ghost text and the typing
+  run hold on to the element being typed in, so the old one is put into the new page with the new words in it. Painting
+  only the blocks that changed was rejected: numbering, footnotes, backlinks and rollups depend on other blocks.
+- **The caret follows its character**, found by comparing the text before and after. The merge's own positions
+  would be exact, but they count html and are not there for titles, cells and footnotes. In repeated letters the
+  caret can land by the wrong one of two equal letters; the words are still all there.
+- **An input method is waited for.** Touching its element cancels the word. Until it ends nothing is drawn, and
+  each input is merged into what the document says by then.
+- **Leaving a paragraph tidies only marks that were untidied there.** Two people doing it at once each rewrote the
+  same `<b>`, and a text merge keeps both insertions.
+- **`HostStore.record`** (optional) is for what the session writes for itself, today a blob's address. As a step to
+  undo, undo removed it and the next pass wrote it again, for ever. Undo in spaces keeps `blobs` for the same
+  reason it keeps `assets`. Slides and type have no `record` yet and still get a `commit`.
+- **Still last writer wins:** a table is one value, so two people typing in the same table at the same moment can
+  still lose a cell.

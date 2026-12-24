@@ -566,7 +566,7 @@ for (const app of [slides, dash]) {
     let l = join()
     ok(await until(() => names(l.store.doc) === names(a.store.doc), 3000) && names(a.store.doc) !== first, `two new sheets, in their places (${names(l.store.doc)})`)
     ok(names(third.store.doc) === names(a.store.doc), 'someone connected at the time has them too')
-    ok(JSON.stringify(sheets(l.store.doc).find((s) => s.id === 'n1')).includes('42'), 'with what was typed into one')
+    ok(await until(() => JSON.stringify(sheets(l.store.doc).find((s) => s.id === 'n1')).includes('42')), 'with what was typed into one')
     l.close()
     commit({ op: 'setSheet', id: 'n2', sheet: { ...sheets(a.store.doc).find((s) => s.id === 'n2')!, pivot: { rows: ['r'] } } })
     ok(await until(() => JSON.stringify(sheets(third.store.doc).find((s) => s.id === 'n2')?.pivot) === '{"rows":["r"]}', 3000), 'a changed setting of a sheet crosses')

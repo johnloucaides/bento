@@ -138,6 +138,11 @@ jobs:
         # instead of re-running it and failing over the gate; unlocking
         # replaces it with the real workbook.
         run: node scripts/test-dash-gate-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs dash
       - name: Large workbook edit, recovery and native save benchmark
         # A 33 MB generated workbook (150,000 rows) in the packaged shell: cell
         # edits, full recovery checkpoints, undo/redo and a bounded native save,

@@ -112,6 +112,8 @@ function prepend(el: HTMLElement, css: string) {
   el.setAttribute('style', own ? `${css};${own}` : css)
 }
 
+const RTL_FIRST = /^\P{L}*[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u
+
 /**
  * Turn the live render into inert markup: drop anything active, drop the
  * runtime's hooks, and (when `keepImages` is false) drop raster payloads whose
@@ -126,6 +128,10 @@ function staticize(root: HTMLElement, doc: BentoDoc, keepImages: boolean) {
       // strips every attribute) or our own code, so this is defence in depth.
       if (attr.name.startsWith('on') || DROP_ATTRS.includes(attr.name)) el.removeAttribute(attr.name)
     }
+    // dir="auto" is worked out again for every node the parser adds, so a file
+    // whose first page has thousands of lines took seconds to open: say the
+    // answer instead, which is the direction of the first letter
+    if (el.dir === 'auto' && el.childNodes.length > 1000) el.dir = RTL_FIRST.test(el.textContent ?? '') ? 'rtl' : 'ltr'
     const family = el.style?.fontFamily
     if (family && !family.includes(FONT_FALLBACK)) el.style.fontFamily = `${family},${FONT_FALLBACK}`
   }

@@ -174,6 +174,23 @@ H('unknown markup contributes text and no formatting');
   ok(back.text.includes('b') && back.text.includes('c'), 'the text inside unknown tags is kept');
 }
 
+H('a formula is its source, whatever it shows');
+{
+  const stands = (el: Element) => el.getAttribute('data-tex') ?? (el.tagName === 'SUP' ? '' : null);
+  const math = (from: number, to: number): Mark => ({ t: 'math', from, to });
+  const draw = (text: string, marks: Mark[], notes?: Map<number, string>) => toHtml(text, marks, notes,
+    marks.filter(m => m.t === 'math').map(m => ({ from: m.from, to: m.to, html: `<span data-tex="${text.slice(m.from, m.to)}">SHOWN</span>` })));
+  const trip = (text: string, marks: Mark[], notes?: Map<number, string>) => fromDom(parse(draw(text, marks, notes)) as unknown as Node, stands);
+  const back = trip('ax^2b', [math(1, 4), { t: 'b', from: 1, to: 5 }], new Map([[1, '<sup>9</sup>'], [4, '<sup>9</sup>']]));
+  ok(back.text === 'ax^2b' && J(back.marks) === J([math(1, 4), { t: 'b', from: 1, to: 5 }]), `it reads back as its source, its formatting with it (${J(back)})`);
+  ok(J(back.atoms.map(a => a.at)) === '[1,4]', 'and a marker each side of it stays on its side');
+  const two = trip('x^2y^2', [math(0, 3), math(3, 6)]);
+  ok(J(two.marks) === J([math(0, 3), math(3, 6)]), 'two side by side read back as two');
+  ok(!/x\^2|\^2/.test(draw('x^2', [math(0, 3), { t: 'ins', from: 1, to: 2 }], new Map([[2, '<sup>9</sup>']])).replace('data-tex="x^2"', '')), 'a mark or a marker inside it does not print its source');
+  ok(J(shift([math(1, 4)], 1, 0, 2, 6)) === J([math(3, 6)]), 'text put in just before it is not part of it');
+  ok(J(shift([math(1, 4)], 4, 0, 2, 6)) === J([math(1, 4)]), 'nor is text put in just behind it');
+}
+
 // ─────────────────────────────────────────────────── idempotence + stability
 H('stability — the properties the signature depends on');
 {

@@ -131,7 +131,7 @@
 //     `spec.update`, this panel is already idempotent.
 
 import { shift, type Mark } from './inline.ts';
-import { isNoteAtom } from './render.ts';
+import { offsetIn, rangeOf } from './points.ts';
 import { uid, type Block, type TypeDoc } from './model.ts';
 import { registerTool, registerPanel, registerKey, registerMenuItem, registerReady, type FeatureContext } from './features.ts';
 import { t } from './i18n.ts';
@@ -540,6 +540,32 @@ export function commentsOnEdit(doc: TypeDoc, blockId: string, prevText: string, 
   return true;
 }
 
+/** Where these threads are: what an undo step keeps of them beside a block. */
+export type Pins = Record<string, Pick<CommentThread, 'block' | 'from' | 'to' | 'orphan'>>;
+export function pinsOf(doc: TypeDoc, blockId: string, also: Pins = {}): Pins {
+  const out: Pins = {};
+  for (const th of asCommented(doc).comments ? readThreadsRaw(doc) : []) {
+    if (th.block === blockId || Object.hasOwn(also, th.id)) out[th.id] = { block: th.block, from: th.from, to: th.to, orphan: th.orphan };
+  }
+  return out;
+}
+
+/**
+ * Undo or redo gave a block back its earlier text: the threads in `pins` go back
+ * to where they were in it, attached again if the edit had detached them. One
+ * that came since goes where its words are. What people wrote in them stays.
+ */
+export function repin(doc: TypeDoc, blockId: string, prevText: string, nextText: string, pins: Pins): void {
+  commentsOnEdit(doc, blockId, prevText, nextText);
+  if (!Object.keys(pins).length || !asCommented(doc).comments) return;
+  writeThreads(doc, readThreadsRaw(doc).map(th => {
+    if (!Object.hasOwn(pins, th.id)) return th;
+    const { orphan, ...at } = pins[th.id], out: CommentThread = { ...th, ...at };
+    if (orphan) out.orphan = true; else delete out.orphan;
+    return out;
+  }));
+}
+
 export function commentsOnSplit(doc: TypeDoc, srcId: string, at: number, srcLen: number, tailId: string): boolean {
   const d = asCommented(doc);
   if (!d.comments) return false;
@@ -634,61 +660,12 @@ let layer: HTMLElement | null = null;
 let repaint: (() => void) | null = null;
 let refreshPanel: (() => void) | null = null;
 
-/**
- * The DOM point `at` characters into a rendered block — footnote atoms skipped,
- * exactly as editor.ts counts them. A comment's offsets are model offsets, and
- * the model does not know the marker is there.
- */
-function pointAt(block: HTMLElement, at: number): { node: Node; offset: number } | null {
-  let count = 0;
-  let last: { node: Node; offset: number } | null = null;
-  const walk = (n: Node): { node: Node; offset: number } | null => {
-    if (n.nodeType === 3) {
-      const len = n.nodeValue!.length;
-      if (count + len >= at) return { node: n, offset: at - count };
-      count += len;
-      last = { node: n, offset: len };
-      return null;
-    }
-    if (n.nodeType === 1 && isNoteAtom(n as Element)) return null;
-    for (const c of Array.from(n.childNodes)) { const r = walk(c); if (r) return r; }
-    return null;
-  };
-  for (const c of Array.from(block.childNodes)) { const r = walk(c); if (r) return r; }
-  return last;
-}
-
-/** Characters before (container, offset) in this block — the inverse of above. */
-function offsetIn(block: HTMLElement, container: Node, offset: number): number {
-  let count = 0, done = false;
-  const walk = (n: Node): void => {
-    if (done) return;
-    if (n === container && n.nodeType !== 3) {
-      for (let i = 0; i < offset && i < n.childNodes.length; i++) walk(n.childNodes[i]);
-      done = true; return;
-    }
-    if (n.nodeType === 3) {
-      if (n === container) { count += Math.min(offset, n.nodeValue!.length); done = true; return; }
-      count += n.nodeValue!.length; return;
-    }
-    if (n.nodeType === 1 && isNoteAtom(n as Element)) return;
-    for (const c of Array.from(n.childNodes)) { walk(c); if (done) return; }
-  };
-  for (const c of Array.from(block.childNodes)) { walk(c); if (done) break; }
-  return count;
-}
-
 const blockEl = (paper: HTMLElement, id: string) =>
   paper.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
 
 function rangeFor(paper: HTMLElement, th: CommentThread): Range | null {
   const el = blockEl(paper, th.block);
-  if (!el) return null;
-  const a = pointAt(el, th.from), b = pointAt(el, th.to);
-  if (!a || !b) return null;
-  const r = document.createRange();
-  try { r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset); } catch { return null; }
-  return r;
+  return el && rangeOf(el, th.from, th.to);
 }
 
 /**

@@ -196,8 +196,8 @@ H("changeEvents: a remote change must not say 'Edited'")
 {
   const s = space('events')
   const h = host(new SyncSession(s))
-  ok(h.changeEvents.join(',') === 'page',
-    `changeEvents is 'page' — EVERY remote change repaints, not just structural ones (got [${h.changeEvents}])`)
+  ok(h.changeEvents.join(',') === 'remote',
+    `changeEvents is 'remote' — EVERY remote change repaints, not just structural ones (got [${h.changeEvents}])`)
   ok(!h.changeEvents.includes('doc') && !h.structureEvents.includes('doc'),
     "and neither list contains 'doc', which is this app's \"you edited something\" signal")
   ok(h.structureEvents.join(',') === 'tree', `structureEvents is tree (got [${h.structureEvents}])`)
@@ -280,11 +280,11 @@ H('end to end: two tabs of one space converge')
   // bug two browser tabs found and this rig had not: the model held the new
   // sentence while the screen kept the old one.
   let repaints = 0
-  a.on('page', () => { repaints++ })
+  a.on('remote', () => { repaints++ })
   b.commit(() => { b.doc.pages[0].blocks[0].html = 'rewritten in B' })
   await settle()
   ok(a.doc.pages[0].blocks[0].html === 'rewritten in B', 'a remote text edit reaches the model')
-  ok(repaints > 0, `…and raises a repaint (page events ${repaints})`)
+  ok(repaints > 0, `…and raises a repaint (remote events ${repaints})`)
   ok(saidEdited === 0, `and tab A never said 'doc' — no "Edited" for a colleague's typing (got ${saidEdited})`)
   ok(dot === 1 && a.dirty === true, `but the unsaved dot moved (dirty events ${dot}, flag ${a.dirty})`)
 
@@ -521,6 +521,48 @@ H('Duplicate as a new space never syncs with its ancestor')
   ok(!room || room !== (a.doc.collab as { room?: string }).room,
     `the duplicate is in no room of the ancestor's (room ${room ?? 'none yet'})`)
   closeTab(sa); closeTab(sb); closeTab(sd)
+}
+
+// ---------------------------------------------------------------------------
+H('undoing a restore keeps the pictures a colleague can still bring back')
+{
+  // Undo puts back the pool the restore replaced. Swapped in exactly, it was a
+  // delete for the whole room: the colleague's own undo then brought back a
+  // picture's block and not its bytes.
+  const add = (s: AnyStore, k: string) => s.commit(() => {
+    ;(s.doc.assets ??= {})[k] = `data:image/png;base64,${k}`
+    s.doc.pages[0].blocks.push({ id: `i-${k}`, type: 'image', src: `asset:${k}` } as never)
+  })
+  const shows = (s: AnyStore, k: string) => !!s.block(`i-${k}`) && s.doc.assets?.[k] === `data:image/png;base64,${k}`
+  const type = (s: AnyStore) => s.runEdit('b1', () => { s.block('b1')!.html = 'typed by B' })
+  // the older version has a picture of its own, that the space has lost since
+  const older = space('undo-restore')
+  add(older, 'old')
+
+  for (const [name, k, act] of [
+    ['a picture added since the restore', 'new', (b: AnyStore) => add(b, 'new')],
+    ['a picture the restored version brought', 'old', () => {}],
+  ] as Array<[string, string, (b: AnyStore) => void]>) {
+    const a = space(`undo-restore-${k}`), b = space(`undo-restore-${k}`)
+    const sa = new SyncSession(a), sb = new SyncSession(b)
+    await settle()
+    add(a, 'mine')
+    await settle()
+    a.replaceDoc({ ...JSON.parse(JSON.stringify(older.doc)), docId: a.doc.docId }, 'back')
+    await settle()
+    act(b)
+    await settle()
+    ok(shows(a, k) && shows(b, k) && !a.block('i-mine'), `${name}: on both sides`)
+    type(b)
+    await settle()
+    a.undo()
+    await settle()
+    ok(shows(a, 'mine') && shows(b, 'mine') && !b.block(`i-${k}`), '…A undoes the restore: A\'s picture is back on both sides')
+    b.undo()
+    await settle()
+    ok(shows(b, k) && shows(a, k), '…B undoes their typing: the picture comes back with its bytes, on both sides')
+    closeTab(sa); closeTab(sb)
+  }
 }
 
 // ---------------------------------------------------------------------------

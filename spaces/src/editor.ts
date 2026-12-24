@@ -10,7 +10,7 @@
 
 import {
   type Block, type Page, type TableShape, type SpacesDoc, newBlock, newPage, effectiveParents, isRemote,
-  tableOf, writeTable, TABLE_MAX_COLS, TABLE_MAX_ROWS, linkCard, linkCardHtml, unresolvedOn,
+  tableOf, writeTable, setCell, evenRows, widest, tableDrawn, drawMore, type TableDrawn, TABLE_MAX_COLS, TABLE_MAX_ROWS, TABLE_DRAW_STEP, linkCard, linkCardHtml, unresolvedOn,
   parseDoc, uid,
 } from './model'
 import { CommentsUi, commentBadge } from './comments.ts'
@@ -43,7 +43,8 @@ import {
 import { planImport, type SourceFile } from './markdown'
 import { extractSpace, planGraft } from './portable'
 import { headingsOf } from './embed.ts'
-import { countOutsideTags, replaceOutsideTags } from './findreplace'
+import { asInline, blocksFromHtml, blocksFromText, isOneLine } from './paste.ts'
+import { countText, findInBlock, replaceInBlock, replaceText } from './findreplace'
 import { asksForAnswer, evaluate, format, pageContext } from './calc'
 import { t, locale, localeChoices, setLocale, applyDirection } from './i18n'
 import { openAbout, downloadMarkdown } from './about'
@@ -53,7 +54,7 @@ import { saveRows, type DocHost } from './doccmds.ts'
 import { openGraphView } from './graph.ts'
 import { pageToDeck, type DeckNote, type DeckNoteCode } from './todeck.ts'
 import {
-  redecorateTags, readInline, matchTags, pagesWithTag, tagList, keysUnder, ancestorsOf,
+  redecorateTags, matchTags, pagesWithTag, tagList, keysUnder, ancestorsOf,
   type TagEntry,
 } from './tags.ts'
 import {
@@ -84,10 +85,11 @@ import {
   SEAT_SEL, seatsIn, lineBoxes, caretBox, onEdgeLine, stepSeat, tableStep, nearestByX,
   placeCaretAtX, caretToStart, caretToEndOf, atEndOf,
 } from './caret'
+import { hostHtml, mergeTyped, seatNow, sitAgain } from './livecaret.ts'
 import { indentTarget, canOutdent } from './nesting'
 import { blockFormatRow } from './blockbar'
 import {
-  nameIndex, namesOf, mentionsOf, linkMention, type Mention,
+  nameIndex, nameKey, namesOf, mentionsOf, linkMention, type Mention,
 } from './mentions.ts'
 import {
   internAsset, prepareImage, humanBytes, IMAGE_EMBED_BUDGET, MEDIA_EMBED_BUDGET, blobToDataUri,
@@ -340,7 +342,14 @@ export class Editor {
       removeTableCol: (id, at) => this.removeTableCol(id, at),
     })
     this.store.on('tree', () => this.paintTree())
+    this.main.addEventListener('compositionstart', () => { this.composing = true })
+    this.main.addEventListener('compositionend', () => {
+      this.composing = false
+      // after the input event it may still send
+      setTimeout(() => { if (this.heldHtml !== null && !this.composing) this.paintRemote() })
+    })
     this.store.on('page', () => { this.paintPage(); this.paintTree() })
+    this.store.on('remote', () => this.paintRemote())
     this.store.on('doc', () => { this.status(t('Edited')); this.syncHistoryButtons(); this.syncDirty(); this.syncDesign() })
     // A REMOTE change moves the unsaved dot without claiming you made it —
     // 'doc' paints "Edited", 'dirty' paints only the dot. See store.setDirty.
@@ -1371,8 +1380,51 @@ export class Editor {
     m.menu.addEventListener('mouseleave', end)
   }
 
+  /** An input method is writing in the page. */
+  private composing = false
+  /** What its element said when the document last had all of it, while a change
+   *  from somebody else waits to be drawn. */
+  private heldHtml: string | null = null
+
+  /**
+   * Somebody else changed the document: draw it, and leave whoever is typing
+   * here where they are. An input method loses the word it is writing when its
+   * element is touched, so until it is done nothing is drawn, and what it writes
+   * is merged into what the document says by then (`typed`).
+   */
+  private paintRemote(): void {
+    const seat = seatNow(this.main)
+    if (seat && this.composing) { this.heldHtml ??= seat.html; return }
+    this.heldHtml = null
+    const { scrollTop, scrollLeft } = this.main
+    // a caret taken away is not a caret that left: no blur, no end of the run
+    let host: HTMLElement | null = null
+    this.painting = true
+    try {
+      this.paintPage()
+      this.painting = true // paintPage ends with it off
+      host = seat && sitAgain(this.main, seat)
+    } finally { this.painting = false }
+    if (host && this.ghostFor && this.ghostFor === host.dataset.edit) this.ghost(this.ghostFor, host)
+    this.main.scrollTop = scrollTop
+    this.main.scrollLeft = scrollLeft
+    this.paintTree()
+  }
+
+  /** What `host` holds now, as the document should have it: `said` is what the
+   *  document has. Different from the host only while a change is held back. */
+  private typed(host: HTMLElement, said: string | undefined): string {
+    const html = hostHtml(host)
+    if (this.heldHtml === null) return html
+    const merged = mergeTyped(this.heldHtml, html, said ?? '')
+    this.heldHtml = html
+    return merged
+  }
+
   private paintPage(): void {
     const s = this.store
+    this.heldHtml = null
+    this.composing = false
     const page = s.page
     const design = this.syncDesign()
     // the baseline `syncFootnotes` compares against — set here so switching
@@ -1387,6 +1439,8 @@ export class Editor {
     if (!page) { this.main.append(el('p', 'sp-empty', t('This space has no pages.'))); return }
 
     this.painting = true
+    this.tablesShort.clear()
+    let cells = 0
     const trail: string[] = []
     for (let p = page.parent; p; p = s.index.page.get(p)?.parent) {
       const owner = s.index.page.get(p)
@@ -1398,6 +1452,16 @@ export class Editor {
       editable: !s.readOnly && !this.reading,
       titleOf: (id) => s.index.page.get(id)?.title,
       allowRemote: (src) => this.allowedRemote.has(src),
+      tableDrawn: (id, shape) => {
+        // a page of big tables draws the first of them, and the top of the rest,
+        // beside those a reader has gone into or asked for
+        if (!this.tablesDrawn.has(id)) {
+          const { rows, cols } = tableDrawn(shape)
+          if (cells + rows * cols > TABLE_DRAW_STEP) this.tablesShort.add(id)
+          else cells += rows * cols
+        }
+        return this.tableWant(id)
+      },
       readerWidth: readerWidth(),
       // the same resolution the surface just took, preview included
       design,
@@ -2809,7 +2873,7 @@ export class Editor {
       const id = title.dataset.pageTitle!
       s.runEdit(`title:${id}`, () => {
         const p = s.index.page.get(id)
-        if (p) p.title = title.textContent ?? ''
+        if (p) p.title = this.heldHtml === null ? title.textContent ?? '' : textOf(this.typed(title, escText(p.title)))
       })
       this.paintTreeSoon()
     })
@@ -2824,14 +2888,16 @@ export class Editor {
       // that must never reach the model. It gets its own wiring.
       if (s.block(id)?.type === 'code') { this.wireCode(id, host); continue }
       host.dataset.ph = t('Type / for blocks, [[ to link a page')
+      let was: string | undefined // before the first key typed in it
       host.addEventListener('input', () => {
         if (this.painting) return
+        was ??= s.block(id)?.html
         delete host.dataset.empty
         s.runEdit(id, () => {
           const b = s.block(id)
           // readInline, NOT innerHTML: a render drew `#tag` chips into this
           // host and the model must never learn they happened (tags.ts).
-          if (b) b.html = readInline(host)
+          if (b) b.html = this.typed(host, b.html)
         })
         this.autoformat(id, host)
         this.ghost(id, host)
@@ -2841,7 +2907,12 @@ export class Editor {
         this.clearGhost()
         s.endRun()
         const b = s.block(id)
-        if (b && b.html !== undefined) {
+        // Only untidiness from HERE is tidied. Two people leaving a paragraph
+        // that came with a `<b>` both rewrote it, and the merge kept both: the
+        // words in it came twice.
+        const mine = was !== undefined && canonicalize(was) === was
+        was = undefined
+        if (b && b.html !== undefined && mine) {
           const clean = canonicalize(b.html)
           if (clean !== b.html) { b.html = clean; host.innerHTML = clean }
         }
@@ -2874,7 +2945,7 @@ export class Editor {
           if (this.painting) return
           s.runEdit(`fn:${label}`, () => {
             const table = (s.doc.footnotes ??= {})
-            table[label] = body.innerHTML
+            table[label] = this.typed(body, table[label])
           })
         })
         body.addEventListener('blur', () => {
@@ -2973,13 +3044,27 @@ export class Editor {
       })
     }
 
+    // "Show all" and "Show more": view state too, and on any table drawn here, an embed's included
+    view.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-table-all]')?.dataset.tableAll
+      if (!id) return
+      e.preventDefault()
+      const b = s.block(id)
+      if (!b) return
+      const shape = tableOf(b)
+      this.tablesDrawn.set(id, drawMore(shape, tableDrawn(shape, this.tableWant(id))))
+      this.paintPage()
+    })
+
     // an image can arrive by paste or by drop, not only through a menu
     view.addEventListener('paste', (e) => {
       const cur = this.blockAt(document.activeElement)
-      if (e.clipboardData?.files?.length) {
+      if (e.clipboardData?.files?.length && !this.pastesCells(e.clipboardData)) {
         e.preventDefault()
         void this.fileFromTransfer(e.clipboardData, cur?.id)
+        return
       }
+      this.pasteText(e)
     })
     view.addEventListener('dragover', (e) => {
       if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); view.classList.add('sp-filedrop') }
@@ -3189,7 +3274,7 @@ export class Editor {
     let composing = false
     const sync = (paint: boolean): void => {
       const text = host.textContent ?? ''
-      s.runEdit(id, () => { const b = s.block(id); if (b) b.html = escText(text) })
+      s.runEdit(id, () => { const b = s.block(id); if (b) b.html = this.typed(host, b.html) })
       if (!paint) return
       const at = caretIndexIn(host)
       if (paintCode(host, text, s.block(id)?.lang) && at !== null) caretToOffset(host, at)
@@ -3198,6 +3283,184 @@ export class Editor {
     host.addEventListener('compositionend', () => { composing = false; sync(true) })
     host.addEventListener('input', () => { if (!this.painting) sync(!composing) })
     host.addEventListener('blur', () => { if (!this.painting) s.endRun() })
+  }
+
+  // ---- paste --------------------------------------------------------------
+  private pasteHost(): HTMLElement | null {
+    return (document.activeElement as HTMLElement | null)
+      ?.closest<HTMLElement>('[data-edit],[data-cell],[data-edit-note],[data-page-title]') ?? null
+  }
+
+  /** A spreadsheet offers a PICTURE of the copied cells beside the cells. Is
+   *  this that, with somewhere to put them? A mail's picture is in a `<table>`
+   *  too, laid out with one, and there the picture is all there is. */
+  private pastesCells(dt: DataTransfer): boolean {
+    const html = dt.getData('text/html')
+    return /<table\b/i.test(html) && !!this.pasteHost()
+      && blocksFromHtml(html).some((b) => b.type === 'table' && (b.rows as string[][]).some((r) => r.some((c) => textOf(c).trim())))
+  }
+
+  /**
+   * Paste words, lines, lists and tables where the caret is.
+   *
+   * ONE LINE is left to the browser, as it always was. Anything with structure
+   * is taken here, because a contenteditable block can only hold it as `<div>`s
+   * and `<table>`s, which are not in the format: they were stripped at blur and
+   * the lines ran together (paste.ts). What each host can hold decides the
+   * rest: a page title one line, a code block plain text, a table cell and a
+   * footnote lines, a block of text more blocks after it.
+   */
+  private pasteText(e: ClipboardEvent): void {
+    const s = this.store
+    const dt = e.clipboardData
+    const host = this.pasteHost()
+    if (!dt || !host || s.readOnly || this.reading) return
+    const text = dt.getData('text/plain')
+    // an editor of source code copies coloured html; the text is the copy
+    const html = dt.types.includes('vscode-editor-data') ? '' : dt.getData('text/html')
+    const id = host.dataset.edit
+    const b = id === undefined ? undefined : s.block(id)
+
+    if (b?.type === 'code') {
+      if (!html) return
+      e.preventDefault()
+      this.pasteCode(b, host, (text || textOf(asInline(blocksFromHtml(html)).replace(/<br>/g, '\n'))).replace(/\r\n?/g, '\n'))
+      return
+    }
+    if (host.dataset.pageTitle !== undefined) {
+      if (!html && !/[\r\n]/.test(text)) return
+      e.preventDefault()
+      const words = text || textOf(asInline(blocksFromHtml(html)).replace(/<br>/g, ' '))
+      insertText(words.trim().replace(/\s*[\r\n]+\s*/g, ' '))
+      return
+    }
+
+    let blocks = html ? blocksFromHtml(html) : []
+    if (!blocks.length) blocks = blocksFromText(text, (title) => nameIndex(s.doc).byName.get(nameKey(title)))
+    if (!blocks.length) return
+    if (isOneLine(blocks)) {
+      if (!/<(?:table|[uo]l|li|pre|h[1-6]|blockquote)\b/i.test(html)) return
+      blocks[0].type = 'p'
+    }
+    e.preventDefault()
+
+    const cell = this.cellAt(host)
+    if (cell && blocks.length === 1 && blocks[0].type === 'table') { this.pasteCells(cell, blocks[0].rows as string[][]); return }
+    if (b) { this.pasteBlocks(b, host, blocks); return }
+    const [before, after] = splitAtCaret(host, true)
+    const joined = canonicalize(before + asInline(blocks) + after)
+    if (cell) {
+      this.editTable(cell.id, (t) => { setCell(t, cell.r, cell.c, joined); return { r: cell.r, c: cell.c } })
+      return
+    }
+    const label = host.dataset.editNote!
+    s.commit(() => { (s.doc.footnotes ??= {})[label] = joined })
+    this.paintPage()
+    afterPaint(() => {
+      const note = this.main.querySelector<HTMLElement>(`[data-edit-note="${CSS.escape(label)}"]`)
+      note?.focus()
+      if (note) caretToEnd(note)
+    })
+  }
+
+  /** Into source code: the characters, over whatever is selected. */
+  private pasteCode(b: Block, host: HTMLElement, text: string): void {
+    const r = getSelection()?.getRangeAt(0)
+    if (!r) return
+    const upTo = (node: Node, offset: number): number => {
+      const probe = document.createRange()
+      probe.selectNodeContents(host)
+      probe.setEnd(node, offset)
+      return probe.toString().length
+    }
+    const was = host.textContent ?? ''
+    const from = upTo(r.startContainer, r.startOffset)
+    const now = was.slice(0, from) + text + was.slice(upTo(r.endContainer, r.endOffset))
+    this.store.commit(() => { b.html = escText(now) }, { structure: false, scope: 'page' })
+    paintCode(host, now, b.lang)
+    caretToOffset(host, from + text.length)
+  }
+
+  /** A copied grid over a table's cells from the caret's on, growing the table
+   *  when it reaches past the edge. */
+  private pasteCells(at: { id: string; r: number; c: number }, grid: string[][]): void {
+    this.editTable(at.id, (t) => {
+      const w = Math.max(t.w, at.c + widest(grid))
+      while (t.cols.length < w) { t.cols.push(t.cols[t.cols.length - 1] ?? 1); t.colAlign.push('') }
+      while (t.rows.length < at.r + grid.length) t.rows.push([])
+      grid.forEach((row, r) => row.forEach((x, c) => setCell(t, at.r + r, at.c + c, x)))
+      evenRows(t.rows, w)
+      return { r: at.r, c: at.c }
+    })
+  }
+
+  /**
+   * Into a block of text: the first line joins the text before the caret, the
+   * text after it joins the last, and the rest are blocks between. One commit.
+   *
+   * New blocks follow `splitBlock`'s rules, being what ⏎ would have made: plain
+   * lines pasted in a list are items of it, and lines pasted in a callout go
+   * inside. They come after anything nested in the block, which stays its own.
+   */
+  private pasteBlocks(b: Block, host: HTMLElement, blocks: Block[]): void {
+    const s = this.store
+    const page = s.page
+    if (!page) return
+    let [before, after] = splitAtCaret(host, true)
+    // a space that ends the block is not drawn, so the caret cannot get past
+    // it: "start " + "Alpha" is still two words
+    if (/^\s+$/.test(after)) { before += after; after = '' }
+    const says = (html: string): boolean => !!textOf(html).trim()
+    const into = SPEC.get(b.type)?.container === 'always'
+    const listed = ['bullet', 'number', 'todo', 'quote'].includes(b.type)
+    const kids = new Set([b.id])
+    let end = page.blocks.indexOf(b) + 1
+    if (!into) while (end < page.blocks.length && kids.has(page.blocks[end].parent ?? '')) kids.add(page.blocks[end++].id)
+
+    const joins = blocks[0].type === 'p'
+    // an empty block the paste does not write in gives way to it
+    const gone = !joins && !SPEC.get(b.type)?.container && !says(before) && kids.size === 1 && !b.comments?.length
+    const rest = joins ? blocks.slice(1) : blocks
+    for (const x of rest) {
+      if (x.parent) continue
+      if (listed && x.type === 'p') { x.type = b.type; SPEC.get(x.type)?.init?.(x) }
+      if (into) x.parent = b.id
+      else if (b.parent) x.parent = b.parent
+    }
+    // the text after the caret, on the last line; its own line after a table
+    let last = rest[rest.length - 1] ?? b
+    const holds = SPEC.get(last.type)?.text === true && last.type !== 'code'
+    if (!holds && says(after)) {
+      last = newBlock('p', { html: '', ...(into ? { parent: b.id } : b.parent ? { parent: b.parent } : {}) })
+      rest.push(last)
+    }
+    let caret = 0
+
+    s.commit(() => {
+      b.html = joins ? canonicalize(before + blocks[0].html) : before
+      caret = textOf(last.html).length
+      if (holds || last.html === '') last.html = canonicalize((last.html ?? '') + after)
+      for (const x of rest) {
+        // a picture's bytes live in the pool, not in the block (assets.ts)
+        if (typeof x.src === 'string' && x.src.startsWith('data:')) {
+          const key = uid('a')
+          ;(s.doc.assets ??= {})[key] = x.src
+          x.src = `asset:${key}`
+        }
+        placeNewCard(page, x)
+        page.blocks.splice(end++, 0, x)
+      }
+      if (gone) page.blocks.splice(page.blocks.indexOf(b), 1)
+    }, { scope: 'page' })
+    this.paintPage()
+    if (last.type === 'table') { this.focusCell(last.id, 0, 0); return }
+    afterPaint(() => {
+      const h = this.main.querySelector<HTMLElement>(`[data-edit="${CSS.escape(last.id)}"]`)
+      if (!h) return
+      h.focus()
+      caretToOffset(h, caret)
+      h.scrollIntoView({ block: 'nearest' })
+    })
   }
 
   // ---- tables -------------------------------------------------------------
@@ -3218,13 +3481,54 @@ export class Editor {
     return { id: td.dataset.cell!, r: Number(td.dataset.r), c: Number(td.dataset.c), td }
   }
 
-  private focusCell(id: string, r: number, c: number): void {
+  /** Tables drawn past the caps this session, by block id (model.ts tableDrawn). */
+  private tablesDrawn = new Map<string, TableDrawn>()
+  /** Tables this paint drew only the top of, there being so many cells before
+   *  them on the page. */
+  private tablesShort = new Set<string>()
+  private tableWant(id: string): TableDrawn | undefined {
+    return this.tablesDrawn.get(id) ?? (this.tablesShort.has(id) ? { rows: SHORT_ROWS, cols: TABLE_MAX_COLS } : undefined)
+  }
+
+  /** Make sure a cell is one of those drawn. True when a repaint is owed. */
+  private revealCell(id: string, r: number, c: number): boolean {
+    const b = this.store.block(id)
+    if (!b) return false
+    const shape = tableOf(b)
+    const d = tableDrawn(shape, this.tableWant(id))
+    const inRows = (r >= d.top && r < d.top + d.rows) || (r === 0 && shape.header)
+    if (inRows && c < d.cols) {
+      // going to it is reason enough to draw it, on a page not painted yet too
+      // (the caps, not `d`: that is the size it has now, and it may grow)
+      if (r >= SHORT_ROWS && !this.tablesDrawn.has(id)) this.tablesDrawn.set(id, { rows: TABLE_MAX_ROWS, cols: TABLE_MAX_COLS })
+      return false
+    }
+    // THE ROWS MOVE, their number does not: drawing every row down to the last
+    // of 20,000 took nine seconds. The cell lands in the middle, so walking on
+    // from it in either direction does not repaint per row. Columns are drawn
+    // from the first, so for one very far along there are fewer rows of them.
+    const cols = Math.max(d.cols, (Math.floor(c / TABLE_MAX_COLS) + 1) * TABLE_MAX_COLS)
+    const most = Math.max(TABLE_DRAW_STEP, d.rows * d.cols)
+    const rows = Math.max(1, Math.min(Math.max(d.rows, TABLE_MAX_ROWS), Math.floor(most / cols)))
+    this.tablesDrawn.set(id, {
+      rows, cols, top: inRows && rows >= d.rows ? d.top : r - (rows >> 1),
+    })
+    return true
+  }
+
+  private focusCell(id: string, r: number, c: number, start = false): void {
+    if (this.revealCell(id, r, c)) {
+      // leave the cell first, so what was typed in it is settled
+      (document.activeElement as HTMLElement | null)?.blur()
+      this.paintPage()
+    }
     afterPaint(() => {
       const td = this.main.querySelector<HTMLElement>(
         `[data-cell="${CSS.escape(id)}"][data-r="${r}"][data-c="${c}"]`)
       if (!td) return
       td.focus()
-      caretToEnd(td)
+      if (start) caretToStart(td)
+      else caretToEnd(td)
     })
   }
 
@@ -3263,7 +3567,6 @@ export class Editor {
 
   addTableRow(id: string, at?: number): void {
     this.editTable(id, (t) => {
-      if (t.h >= TABLE_MAX_ROWS) return
       const r = at === undefined ? t.h : at + 1
       t.rows.splice(r, 0, Editor.blank(t.w))
       return { r, c: 0 }
@@ -3272,9 +3575,8 @@ export class Editor {
 
   addTableCol(id: string, at?: number): void {
     this.editTable(id, (t) => {
-      if (t.w >= TABLE_MAX_COLS) return
       const c = at === undefined ? t.w : at + 1
-      for (const row of t.rows) row.splice(c, 0, '')
+      for (const row of t.rows) if (c <= row.length) row.splice(c, 0, '')
       t.cols.splice(c, 0, t.cols[Math.min(c, t.cols.length - 1)] ?? 1)
       t.colAlign.splice(c, 0, '')
       return { r: 0, c }
@@ -3287,6 +3589,8 @@ export class Editor {
     this.editTable(id, (t) => {
       if (t.h <= 1) return
       t.rows.splice(Math.min(at, t.h - 1), 1)
+      // the one row that reached the last column may be the one that went
+      if (widest(t.rows) < t.w) setCell(t, 0, t.w - 1, '')
       return { r: Math.max(0, Math.min(at, t.rows.length - 1)), c: 0 }
     })
   }
@@ -3311,6 +3615,7 @@ export class Editor {
    */
   private wireTables(view: HTMLElement): void {
     const s = this.store
+    const gripped = new Map<Element, GrippedTable>()
 
     for (const td of view.querySelectorAll<HTMLElement>('[data-cell]')) {
       const id = td.dataset.cell!
@@ -3325,8 +3630,8 @@ export class Editor {
           const b = s.block(id)
           if (!b) return
           const t = tableOf(b)
-          if (!t.rows[r]) return
-          t.rows[r][c] = readInline(td)
+          if (r >= t.h || c >= t.w) return
+          setCell(t, r, c, this.typed(td, t.rows[r]?.[c]))
           writeTable(b, t)
         })
       })
@@ -3336,8 +3641,13 @@ export class Editor {
         const b = s.block(id)
         if (!b) return
         const t = tableOf(b)
-        const clean = canonicalize(t.rows[r]?.[c] ?? '')
-        if (clean === t.rows[r]?.[c]) return
+        // THE CELL MAY BE GONE: removing its row or column (or undoing the one
+        // that added it) repaints, and a repaint blurs the cell the caret was
+        // in. Written to anyway, one row grew a column nobody else had.
+        const was = t.rows[r]?.[c]
+        if (was === undefined) return
+        const clean = canonicalize(was)
+        if (clean === was) return
         t.rows[r][c] = clean
         writeTable(b, t)
         td.innerHTML = clean
@@ -3389,22 +3699,11 @@ export class Editor {
       // the language chip sit outside theirs for the same reason.
       const wrap = node.querySelector<HTMLElement>('.sp-tb-wrap')
       const table = node.querySelector<HTMLElement>('.sp-tb')
-      if (!wrap || !table || shape.w < 2) continue
+      const drawn = tableDrawn(shape, this.tableWant(id))
+      if (!wrap || !table || drawn.cols < 2) continue
       const grips: HTMLElement[] = []
-      // `offsetLeft` is measured against the WRAP (the nearest positioned
-      // ancestor), which is also what the grips are positioned in — so the two
-      // agree inside the horizontal scroller as well, and scroll together.
-      const place = () => {
-        const row = [...node.querySelectorAll<HTMLElement>('[data-cell][data-r="0"]')]
-        grips.forEach((g, c) => {
-          const td = row[c]
-          if (!td) return
-          // physical `left`, to match the physical `offsetLeft` it comes from
-          g.style.left = `${td.offsetLeft + td.offsetWidth - 3}px`
-          g.style.height = `${table.offsetHeight}px`
-        })
-      }
-      for (let c = 0; c < shape.w - 1; c++) {
+      const place = () => placeGrips([{ table, grips }])
+      for (let c = 0; c < drawn.cols - 1; c++) {
         const grip = document.createElement('button')
         grip.type = 'button'
         grip.className = 'sp-tb-grip'
@@ -3414,12 +3713,17 @@ export class Editor {
         grips.push(grip)
         wrap.append(grip)
       }
-      place()
-      // the column boundaries move when the window does, and a grip that is no
-      // longer over its boundary is worse than no grip
-      new ResizeObserver(place).observe(table)
+      gripped.set(table, { table, grips })
     }
+    placeGrips([...gripped.values()])
+    // the column boundaries move when the window does, and a grip that is no
+    // longer over its boundary is worse than no grip. (One observer, so that
+    // the tables which moved are placed together too.)
+    this.gripWatch?.disconnect()
+    this.gripWatch = new ResizeObserver((seen) => placeGrips(seen.map((e) => gripped.get(e.target)!)))
+    for (const table of gripped.keys()) this.gripWatch.observe(table)
   }
+  private gripWatch?: ResizeObserver
 
   /**
    * Drag a column boundary.
@@ -3440,7 +3744,8 @@ export class Editor {
     const shape = tableOf(b)
     const cols = [...table.querySelectorAll<HTMLElement>('col')]
     const width = table.getBoundingClientRect().width || 1
-    const total = shape.cols.reduce((s, n) => s + n, 0) || shape.w
+    // of the columns drawn: those are what share the table's width on screen
+    const total = shape.cols.slice(0, cols.length).reduce((s, n) => s + n, 0) || cols.length
     const startX = down.clientX
     const a0 = shape.cols[c], b0 = shape.cols[c + 1]
     // a column never shrinks past a width you could still grab
@@ -3463,7 +3768,17 @@ export class Editor {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       document.body.classList.remove('sp-col-resizing')
-      this.store.commit(() => { writeTable(b, shape) }, { structure: false })
+      // the widths only, onto the table as it is NOW: a drag can outlast a
+      // colleague's edit, and writing the shape read at its start undid it
+      const now = this.store.block(id)
+      if (!now) return
+      this.store.commit(() => {
+        const t = tableOf(now)
+        if (c + 1 >= t.w) return
+        t.cols[c] = shape.cols[c]
+        t.cols[c + 1] = shape.cols[c + 1]
+        writeTable(now, t)
+      }, { structure: false })
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -3981,6 +4296,18 @@ export class Editor {
       // START of the seat after — which is exactly what the caret would have
       // done had the page been one editable rather than many
       if (dir < 0 ? !atStart(host) : !atEndOf(host)) return false
+      // the next cell along, when its row is not drawn: draw it, then go
+      const t = inCell && this.store.block(inCell.id)
+      if (t) {
+        const { w, h } = tableOf(t)
+        const n = inCell!.r * w + inCell!.c + dir
+        const [r, c] = [Math.floor(n / w), ((n % w) + w) % w]
+        if (n >= 0 && n < w * h && !this.main.querySelector(`[data-cell="${CSS.escape(inCell!.id)}"][data-r="${r}"][data-c="${c}"]`)) {
+          e.preventDefault()
+          this.focusCell(inCell!.id, r, c, dir > 0)
+          return true
+        }
+      }
       const j = stepSeat(seats.length, i, dir)
       if (j < 0) return false
       e.preventDefault()
@@ -4007,7 +4334,10 @@ export class Editor {
         this.goalX = x
         const td = this.main.querySelector<HTMLElement>(
           `[data-cell="${CSS.escape(inCell.id)}"][data-r="${to.r}"][data-c="${to.c}"]`)
-        if (td) { placeCaretAtX(td, x, dir < 0 ? 'last' : 'first'); return true }
+        if (td) placeCaretAtX(td, x, dir < 0 ? 'last' : 'first')
+        // a row not drawn yet: draw it, then go
+        else this.focusCell(inCell.id, to.r, to.c)
+        return true
       }
       // off the top or the bottom of the grid: out of the table altogether,
       // past every one of its other cells
@@ -5679,7 +6009,7 @@ export class Editor {
     const plan = planGraft(s.doc, res.doc, { under })
     // THE security gate, in the same place the Markdown import puts it.
     for (const page of plan.pages) {
-      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html)
+      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html, b.type === 'code')
     }
     for (const [label, body] of Object.entries(plan.footnotes)) {
       plan.footnotes[label] = sanitizeInline(body)
@@ -5998,7 +6328,7 @@ export class Editor {
     // this is the app's real policy, with a real parser, run once over every
     // block before any of it reaches the document (see markdown.ts's header).
     for (const page of plan.pages) {
-      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html)
+      for (const b of page.blocks) if (b.html) b.html = sanitizeInline(b.html, b.type === 'code')
     }
     // A NOTE IS INLINE HTML OUT OF SOMEBODY ELSE'S FILE and goes through the
     // same gate as a block's, in the same pass, for the same reason.
@@ -6127,11 +6457,16 @@ export class Editor {
     // ONE ENTRY PER OCCURRENCE, not per block. The readout, the stepper and the
     // replace-all confirmation then all quote the same number — and it is the
     // number of things that will actually change, because it comes from the
-    // routine that changes them (countOutsideTags / replaceOutsideTags share
-    // mapTextChunks). Counting blocks meant "2 found" above a dialog offering
-    // to replace 2, which then replaced 4.
-    let hits: Array<{ pageId: string; blockId: string }> = []
+    // routine that changes them (findreplace.ts). Counting blocks meant
+    // "2 found" above a dialog offering to replace 2, which then replaced 4.
+    //
+    // `blockId: ''` is the page's title; `r`/`c` a table's cell. A `locked`
+    // hit is text drawn from somewhere else (a status, an embed): it is found
+    // and stepped to, and it is not in the number Replace asks about.
+    let hits: Array<{ pageId: string; blockId: string; r?: number; c?: number; locked?: boolean }> = []
     let at = -1
+
+    const titleOf = (id: string) => s.index.page.get(id)?.title
 
     const scan = () => {
       const needle = q.value
@@ -6139,9 +6474,11 @@ export class Editor {
       at = -1
       if (needle) {
         for (const p of s.doc.pages) {
+          // a daily page still titled by its key SHOWS a long date instead
+          const titled = isJournal(p) && p.title === p.journal ? 0 : countText(p.title ?? '', needle)
+          for (let i = 0; i < titled; i++) hits.push({ pageId: p.id, blockId: '' })
           for (const b of p.blocks) {
-            const n = countOutsideTags(b.html, needle)
-            for (let i = 0; i < n; i++) hits.push({ pageId: p.id, blockId: b.id })
+            for (const h of findInBlock(b, needle, titleOf)) hits.push({ pageId: p.id, blockId: b.id, ...h })
           }
         }
       }
@@ -6158,12 +6495,16 @@ export class Editor {
       // repaint happens to land. Doing it the other way round meant reveal ran
       // against whichever page the store had reached by the next frame, and
       // the fold stayed shut.
-      const opened = this.revealBlock(hit.pageId, hit.blockId)
+      const cell = hit.r !== undefined && hit.c !== undefined
+      const drew = cell && this.revealCell(hit.blockId, hit.r!, hit.c!)
+      const opened = this.revealBlock(hit.pageId, hit.blockId) || drew
       if (hit.pageId !== s.pageId) s.goToPage(hit.pageId)
       else if (opened) this.paintPage()
 
       afterPaint(() => {
-        const node = this.main.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(hit.blockId)}"]`)
+        const inside = cell ? ` .sp-tb-cell[data-r="${hit.r}"][data-c="${hit.c}"]` : ''
+        const node = this.main.querySelector<HTMLElement>(!hit.blockId ? '[data-page-title]'
+          : `[data-block-id="${CSS.escape(hit.blockId)}"]${inside}`)
         node?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         // two occurrences in one block are two stops: restart the flash, or
         // the second step looks like the stepper did nothing
@@ -6176,17 +6517,20 @@ export class Editor {
 
     const replaceAll = () => {
       const needle = q.value
-      if (!needle || !hits.length) return
-      if (!confirm(t('Replace {n} occurrence(s) across the whole space?', { n: hits.length }))) return
+      const n = hits.filter((h) => !h.locked).length
+      if (!needle || !hits.length || s.readOnly) return
+      if (!n) { this.status(t('That text comes from another page or field — change it there')); return }
+      if (!confirm(t('Replace {n} occurrence(s) across the whole space?', { n }))) return
       // ONE commit for the whole sweep: a replace-all a user has to undo forty
       // times is not undoable in any sense they care about
       s.commit(() => {
+        const renamed = new Set<string>()
         for (const p of s.doc.pages) {
-          for (const b of p.blocks) {
-            if (!countOutsideTags(b.html, needle)) continue
-            b.html = replaceOutsideTags(b.html!, needle, rep.value)
-          }
+          if (!p.title || (isJournal(p) && p.title === p.journal) || !countText(p.title, needle)) continue
+          p.title = replaceText(p.title, needle, rep.value)
+          renamed.add(p.id)
         }
+        for (const p of s.doc.pages) for (const b of p.blocks) replaceInBlock(b, needle, rep.value, titleOf, renamed)
       })
       this.repaint()
       scan()
@@ -6356,6 +6700,8 @@ export class Editor {
         editable: false, forceOpen: true, printing: true,
         titleOf: (id) => s.index.page.get(id)?.title,
         allowRemote: (src) => this.allowedRemote.has(src),
+        // paper has no "Show all": every row prints
+        tableDrawn: () => ({ rows: Infinity, cols: Infinity }),
       }))
     }
 
@@ -6867,6 +7213,36 @@ function markKey(e: KeyboardEvent, mod: boolean): MarkTag | null {
   return k === 'b' ? 'strong' : k === 'i' ? 'em' : k === 'u' ? 'u' : k === 'e' ? 'code' : null
 }
 
+/** Rows drawn of a table that comes after a page's worth of cells. */
+const SHORT_ROWS = 10
+
+interface GrippedTable { table: HTMLElement; grips: HTMLElement[] }
+
+/**
+ * Put each column grip over its boundary.
+ *
+ * EVERY MEASUREMENT BEFORE ANY WRITE, over all the tables at once: a style
+ * written between two reads has the browser lay the page out again for the next
+ * read, which for 3,000 columns, or 3,000 tables, was twenty seconds.
+ *
+ * `offsetLeft` is measured against the WRAP (the nearest positioned ancestor),
+ * which is also what the grips are positioned in, so the two agree inside the
+ * horizontal scroller as well, and scroll together. Physical `left`, to match.
+ */
+function placeGrips(tables: GrippedTable[]): void {
+  const at = tables.map(({ table, grips }) => {
+    const row = table.querySelector('tr')!.children as HTMLCollectionOf<HTMLElement>
+    const [top, height] = [table.offsetTop, table.offsetHeight]
+    return grips.map((g, c) => ({ g, top, height, right: row[c] ? row[c].offsetLeft + row[c].offsetWidth : null }))
+  })
+  for (const { g, top, height, right } of at.flat()) {
+    if (right === null) continue
+    g.style.left = `${right - 3}px`
+    g.style.top = `${top}px`
+    g.style.height = `${height}px`
+  }
+}
+
 // ---- small dom helpers ------------------------------------------------------
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag)
@@ -6969,6 +7345,7 @@ function deckNoteText(n: DeckNote): string {
     case 'callout-plain': return t('A callout kept its words and its kind, in a plain panel.')
     case 'canvas-flattened': return t('A canvas became a slide; the card sizes were chosen here.')
     case 'table-split': return t('A table was too tall for one slide and continues on the next.')
+    case 'table-long': return t('A table was too big to split; the rest of its rows are all on its last slide.')
     case 'view-derived': return t('A board became a table of the rows it stood for.')
     case 'unknown-block': return t('A block this build does not know became its text.')
     case 'empty-block': return t('A block with nothing in it was left out.')
@@ -7121,8 +7498,10 @@ function selectAll(host: HTMLElement): void {
   sel?.addRange(r)
 }
 
-/** Split a block's html at the caret, returning [before, after]. */
-function splitAtCaret(host: HTMLElement): [string, string] {
+/** Split a block's html at the caret, returning [before, after]. An html parser
+ *  drops the space a fragment STARTS with; `keepSpace` is for a caller that
+ *  joins `after` onto other words, which must not run together. */
+function splitAtCaret(host: HTMLElement, keepSpace = false): [string, string] {
   const sel = getSelection()
   if (!sel || !sel.rangeCount) return [host.innerHTML, '']
   const r = sel.getRangeAt(0)
@@ -7135,7 +7514,9 @@ function splitAtCaret(host: HTMLElement): [string, string] {
   before.setEnd(r.startContainer, r.startOffset)
   const head = before.cloneContents()
   const wrap = (f: DocumentFragment) => { const d = document.createElement('div'); d.append(f); return d.innerHTML }
-  return [sanitizeInline(wrap(head)), sanitizeInline(wrap(tail))]
+  const rest = wrap(tail)
+  const gap = keepSpace ? /^\s*/.exec(rest)![0] : ''
+  return [sanitizeInline(wrap(head)), gap + sanitizeInline(rest.slice(gap.length))]
 }
 
 /** Where the caret is, in viewport coordinates. */

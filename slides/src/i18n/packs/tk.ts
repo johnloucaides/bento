@@ -45,6 +45,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Türkmen'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Göçürilen zadyň bir bölegi goýulmady",
+  "That copy could not be pasted": "Göçürilen zat goýulmady",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Bu bir gezekde göçürmek üçin gaty köp. Her gezek az slaýd ýa-da element göçüriň.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "{total} nyşandan diňe ilkinji {n} nyşan goýuldy. Galanyny başga tekst gutusyna goýuň.",
+  "Part of this copy can’t be restored": "Bu nusganyň bir bölegini dikeldip bolmaýar",
+  "These parts are not valid and would be left out:": "Bu bölekler nädogry we goýberiler:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Wersiýa taryhy doly nusgany soňky 20 wersiýanyň arasynda, iň köp 30 gün saklaýar.",
+  "Version history keeps the complete copy until you save.": "Wersiýa taryhy doly nusgany siz ýatda saklaýançaňyz saklaýar.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Doly nusgany bu ýerde saklap bolmaýar. Galdyrylan bölekler ýiter.",
+  "Restore the rest": "Galanyny dikelt",
   "View": "Görnüş",
   "Current slide": "Häzirki slaýd",
   "Slide thumbnails": "Slaýdlaryň kiçi suratlary",

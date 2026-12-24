@@ -247,4 +247,8 @@ export const es: Catalog = {
   "Once saved, older versions of bento/draw open this drawing read-only and may draw its connectors differently.": "Una vez guardado, las versiones anteriores de bento/draw abren este dibujo en modo de solo lectura y pueden trazar sus conectores de otra forma.",
   "That drawing was made by a newer bento/draw, so it cannot replace this one here. Nothing was changed. Opened as its own file, it can be viewed.": "Ese dibujo se creó con una versión más reciente de bento/draw, por lo que no puede reemplazar este aquí. No se ha cambiado nada. Se puede ver abriéndolo como archivo propio.",
   "This is jlbento. Updates come from {site}.": "Esto es jlbento. Las actualizaciones vienen de {site}.",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "Este archivo es demasiado grande para abrirlo en este navegador: su documento ocupa unos {n} MB y el límite es de unos 536 MB. Todo sigue en el archivo.",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "Este documento ha crecido demasiado para guardarlo: un archivo de más de unos 536 MB no podría volver a abrirse. No se ha escrito nada, así que el archivo en disco sigue como estaba. Elimine o reduzca imágenes u otro contenido grande y vuelva a guardar.",
+  "Not saved": "No se ha guardado",
+  "Save an untouched copy…": "Guardar una copia intacta…",
 }

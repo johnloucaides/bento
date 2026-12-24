@@ -53,6 +53,11 @@ jobs:
         # undo/redo and a bounded native save, read back. Metrics are the
         # baseline for porting the slides performance work.
         run: node scripts/test-spaces-large-doc-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs spaces
       - name: A sealed space writes nothing readable (spaces, Chromium)
         # The build:sealtest shell booted identity-sealed through the shared
         # helper, plus a password space: no recovery snapshot or version in
@@ -76,6 +81,19 @@ jobs:
         # that refuses the recovery copy gets the notice once, held to read;
         # pt and de show slides' words. Planted in bento-spaces-autosave.
         run: node scripts/test-spaces-recovery-browser.mjs
+      - name: Big tables, structured pastes and replace keep every word, in Chromium
+        # Each used to lose content with nothing on screen: a table past 400
+        # rows or 32 columns was clipped by one keystroke, pasted lines ran
+        # together at blur, and Replace all rewrote entities. Typed, dragged
+        # and pasted in the packaged shell; judged by the file a save writes.
+        run: node scripts/test-spaces-content-browser.mjs
+      - name: Two people in one space lose no letters, and undo gets past a picture, in Chromium
+        # Another person's change drew the page again and took the caret with
+        # it, so the rest of a word was typed nowhere; and the session wrote an
+        # uploaded picture's address as a step to undo, again after every undo.
+        # Two profiles of the packaged document over the real relay code: text,
+        # bold, code, titles, cells, footnotes, an input method, random typing.
+        run: node scripts/test-spaces-together-browser.mjs
       - name: id.bento.page passkey association files never publish a placeholder
         # scripts/well-known.mjs fills /.well-known/apple-app-site-association
         # and assetlinks.json from site-src/id-host/well-known/ for the rp,
@@ -127,3 +145,8 @@ jobs:
         # its own app, asked about before it first runs in a browser.
         # The rig builds the workspace and runs the splice gate on it first.
         run: node scripts/test-spaces-workspace-browser.mjs
+      - name: A document synced through a server on this computer, in Chromium
+        # Here because it needs the slides and dash shells. The built server
+        # file, its page's "use this server" copy, and two windows opened as
+        # files that converge through it, with a picture and a restart.
+        run: node scripts/test-local-sync-browser.mjs

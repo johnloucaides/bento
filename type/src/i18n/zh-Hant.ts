@@ -514,4 +514,10 @@ export const zhHant: Catalog = {
   "The history you signed is missing from this document": "您簽署的歷程不在此文件中",
   "This is jlbento. Updates come from {site}.": "這是 jlbento。更新來自 {site}。",
   "This is a preview. The file format may still change, so keep important writing elsewhere too.": "這是預覽版。檔案格式仍可能變動，請將重要文稿同時保存在其他地方。",
+  "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此檔案太大，這個瀏覽器無法開啟：其中的文件約 {n} MB，上限約為 536 MB。所有內容仍在檔案中。",
+  "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文件已變得太大，無法儲存：超過約 536 MB 的檔案將無法再次開啟。未寫入任何內容，磁碟上的檔案維持原樣。請刪除或縮小圖片等較大的內容，然後重新儲存。",
+  "Not saved": "未儲存",
+  "This file could not be opened": "無法開啟此檔案",
+  "Nothing has been changed. Close this tab rather than saving over it.": "未做任何變更。請關閉此分頁，不要覆寫儲存。",
+  "Save an untouched copy…": "儲存原封不動的副本…",
 }

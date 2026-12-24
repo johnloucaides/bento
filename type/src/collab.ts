@@ -102,10 +102,12 @@ export const stamping = { now: (): void => {} };
 export function initCollab(store: Store, editor: Editor): void {
   const paper = document.getElementById('paper');
 
-  const session = new SyncSession(
+  let redraw = (): void => editor.redraw();
+  const session: SyncSession = new SyncSession(
     store,
     () => ({ block: editor.caret()?.id ?? '' }),
-    () => { editor.render(); repaint(); },
+    () => { redraw(); repaint(); },
+    () => { redraw = editor.hold(session.state); },
   );
 
   /** the sync server this document uses, '' for none */

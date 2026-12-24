@@ -198,10 +198,11 @@
 // Optional, not needed for correctness: a "Equation" entry in main.ts's block
 // style select, so display math is reachable from the same place as headings.
 
-import { registerKey, registerPanel, registerTool,
+import { registerKey, registerPanel, registerSettle, registerTool,
          type FeatureContext } from './features.ts';
 import { t } from './i18n.ts';
 import { spliceText, uid, type Block } from './model.ts';
+import { commentsOnEdit } from './comments.ts';
 import { renderMath, ZW } from './math/layout.ts';
 import type { Mark } from './inline.ts';
 
@@ -320,6 +321,7 @@ export function insertInlineMath(ctx: FeatureContext): void {
     const marks = (b.marks ?? []).filter(m => !isMathMark(m) || m.to <= from || m.from >= end);
     marks.push(mathMark(from, end));
     b.marks = marks.sort((x, y) => x.from - y.from);
+    commentsOnEdit(d, b.id, d.body[i].text, b.text);
     d.body[i] = b;
   }, { scope: { block: c.id } });
   ctx.refresh();
@@ -355,8 +357,9 @@ function setSource(ctx: FeatureContext, id: string, from: number, to: number, sr
     if (i < 0) return;
     const b = spliceText(d.body[i], from, to - from, src);
     const marks = (b.marks ?? []).filter(m => !isMathMark(m) || m.to <= from || m.from >= from + src.length);
-    marks.push(mathMark(from, from + src.length));
-    b.marks = marks.sort((x, y) => x.from - y.from);
+    if (src) marks.push(mathMark(from, from + src.length));
+    if (marks.length) b.marks = marks.sort((x, y) => x.from - y.from); else delete b.marks;
+    commentsOnEdit(d, id, d.body[i].text, b.text);
     d.body[i] = b;
   }, { scope: { block: id } });
   ctx.refresh();
@@ -441,6 +444,18 @@ registerPanel({
     // Held here rather than read back from the DOM so that a re-render between
     // keystrokes cannot make the panel write into the wrong block.
     let current: { id: string; from: number; to: number; display: boolean } | null = null;
+    /** Its source as the document last had it, to find it again after an edit moved it. */
+    let source = '';
+    /** `current` where it is now; null when that formula is gone. */
+    const again = (): typeof current => {
+      const b = current && ctx.store.block(current.id);
+      if (!current || !b) return null;
+      if (current.display) return (b.kind as string) === MATH_KIND ? { ...current, to: b.text.length } : null;
+      const from = current.from;
+      const [m] = (b.marks ?? []).filter(x => isMathMark(x) && b.text.slice(x.from, x.to) === source)
+        .sort((x, y) => Math.abs(x.from - from) - Math.abs(y.from - from));
+      return m ? { ...current, from: m.from, to: m.to } : null;
+    };
 
     const draw = () => {
       const src = area.value;
@@ -450,20 +465,24 @@ registerPanel({
     };
 
     area.addEventListener('input', draw);
+    let write: (() => void) | null = null;
+    const now = () => { const w = write; write = null; w?.(); };
+    registerSettle(now);
     area.addEventListener('change', () => {
-      if (!current) return;
-      const src = area.value;
-      if (current.display) {
+      const was = current, at = again(), src = area.value;
+      if (!at || src === source) return;
+      write = () => {
+        if (current === was) { current = { ...at, to: at.from + src.length }; source = src; }
+        if (!at.display) { setSource(ctx, at.id, at.from, at.to, src); return; }
         ctx.store.commit(d => {
-          const b = d.body.find(x => x.id === current!.id);
+          const b = d.body.find(x => x.id === at.id);
           if (b) b.text = src;
-        }, { scope: { block: current.id } });
-        current = { ...current, to: src.length };
+        }, { scope: { block: at.id } });
         ctx.refresh();
-      } else {
-        setSource(ctx, current.id, current.from, current.to, src);
-        current = { ...current, to: current.from + src.length };
-      }
+      };
+      // After the press that ends the edit has put the caret in the text: this
+      // draws the page again, and a click on what is gone puts it nowhere.
+      setTimeout(now);
     });
 
     (host as HTMLElement & { _sync?: () => void })._sync = () => {
@@ -471,7 +490,12 @@ registerPanel({
       help.textContent = t('Supported: \\frac \\sqrt ^ _ \\sum \\int \\left( \\right) Greek, matrices, cases.');
       const c = ctx.editor.caret();
       const blk = c ? ctx.store.block(c.id) : undefined;
-      if (blk && (blk.kind as string) === MATH_KIND) {
+      if (!c) {
+        // The caret left the text, for this very box as a rule: what is edited
+        // stays the formula it was in. Hiding the box here took it from under
+        // the click that was to edit it.
+        current = again();
+      } else if (blk && (blk.kind as string) === MATH_KIND) {
         current = { id: blk.id, from: 0, to: blk.text.length, display: true };
         if (document.activeElement !== area) area.value = blk.text;
         area.disabled = false;
@@ -493,6 +517,8 @@ registerPanel({
       // contract that contains no mathematics is just noise. A contextual panel
       // that is never absent stops being contextual.
       host.hidden = current === null;
+      const at = current && ctx.store.block(current.id);
+      if (at) source = at.text.slice(current!.from, current!.to);
       draw();
     };
     (host as HTMLElement & { _sync?: () => void })._sync!();

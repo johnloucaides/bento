@@ -79,12 +79,19 @@ anim, charts, i18n, sync), shared by every app.
   capped timeline). Editor debounces (2.5s) on `doc` events: writes a recovery
   snapshot (plain doc JSON, NOT the shell) + a throttled version, and — when a
   FSA handle exists — silently rewrites the real file (`writeUpdatedFile`, shows
-  a "Saved" tag). On boot `checkRecovery` compares the latest snapshot's
+  a "Saved" tag). On boot `checkRecovery` (`recoveryOffered`: parse and compare only, never the gate) compares the latest snapshot's
   `docContentKey` (content minus volatile modified/collab fields) to the loaded
   doc; a mismatch shows a Restore/Discard banner. Encrypted decks are NEVER
   snapshotted to IndexedDB (plaintext-to-disk) — their file write-back stays
   encrypted. readonly players skip autosave. Version history UI from File ▸
-  Version history…; restore = `store.replaceDoc` (undoable). Keyed by docId, so recovery
+  Version history…; restore = `store.replaceDoc` (undoable), through `restoregate.ts`:
+  every shape/URL/colour check, but NO size ceiling (`withOwnSizes` — the author's own
+  work must come back whole), and whatever is still refused is named and asked about
+  first (`lost`, `confirmPartialRestore`). `keepWhole` puts the complete copy in Version
+  history, or inside the recovery copy (`heldCopies`), before auto-save writes over it: every
+  recovery write goes through `backUp`, never `putRecovery` directly. Its answer goes stale (versions are
+  pruned): ask `keepWhole(snap, true)` before promising anything, and `release` a copy once it is answered. A check behind this gate must
+  be linear, its report included: it runs on a string of any length. Keyed by docId, so recovery
   needs a stable docId (saved files) — the fresh-each-load anonymous demo won't
   cross-reload-recover, by design.
 - `src/render.ts` — single model→DOM renderer shared by editor canvas, thumbnails, and
@@ -118,6 +125,11 @@ anim, charts, i18n, sync), shared by every app.
   authors edit the field, not the computed value. The starter deck's furniture +
   ghost numerals use `{{page:2}}` (they can't drift). Groundwork for the office
   suite's field/cross-reference system.
+- `src/editor/bigedit.ts` — an edit over more than 300 nodes of the open text box or cell runs on a
+  copy that is swapped in; `execCommand` there is quadratic. New code that edits the box through
+  the selection goes through it: `insertHtml`, `clearBig` before a typed insert, `execFormat` for a command.
+  Never put thousands of nodes under a `dir="auto"` element one at a time: `still` lifts the attribute.
+  From the first swap until the box closes, undo there is this module's (states of the html), never the browser's.
 - `src/editor/clipboard.ts` (v0.9.9) — system-clipboard copy/paste. Bento content
   is written as JSON tagged `__bento:"clip"` (kind elements|slides) with referenced
   assets/fonts embedded, so it round-trips across decks/tabs; asset-key collisions

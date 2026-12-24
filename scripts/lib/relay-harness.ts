@@ -11,6 +11,10 @@
 // BEFORE importing the worker — `Room` below is imported here for that reason
 // and re-exported.
 
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 // The DO returns a 101 for the WebSocket upgrade; undici's Response refuses any
 // status outside 200–599, so the rig supplies a shim before importing.
 class FakeResponse {
@@ -75,6 +79,43 @@ export const lastServer = (): Sock => lastPair!.server
  * that one handler, and that dispatch is exactly what is worth testing.
  */
 export function mkState() {
+  return localStore ? mkLocalState() : mkMapState()
+}
+
+// BENTO_RELAY_STORE=local puts the same rigs on the storage of the sync server
+// people run on their own computer (server/local-sync), a real SQLite file,
+// instead of a Map: what the relay's rules rest on has to hold there too.
+// scripts/test-local-sync.mjs runs both relay rigs that way. One room per
+// store, one message at a time as here; each call of the relay reads its own
+// writes before they are committed, which is the part worth proving.
+const localStore = process.env.BENTO_RELAY_STORE === 'local'
+  ? (await import('../../server/local-sync/src/store.mjs')).Store : null
+const localDbs: Array<[{ close(): void }, string]> = []
+function mkLocalState(): ReturnType<typeof mkMapState> {
+  const dir = mkdtempSync(join(tmpdir(), 'bento-relay-store-'))
+  const db = new localStore!(dir)
+  if (!localDbs.length) process.on('exit', () => { for (const [d, at] of localDbs) { try { d.close() } catch { /* closed */ } rmSync(at, { recursive: true, force: true }) } })
+  localDbs.push([db, dir])
+  const state = mkMapState()
+  const st = db.room('room')
+  const settle = async () => { st.end(true); void db.commit(st); db.flush(); st.begin() }
+  st.begin()
+  // half the reads go through layers not yet on disk, half through the disk
+  let n = 0
+  const real = st as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
+  for (const k of ['get', 'put', 'delete', 'list', 'deleteAll', 'setAlarm', 'deleteAlarm']) {
+    ;(state.storage as unknown as Record<string, unknown>)[k] = async (...a: unknown[]) => {
+      const out = await real[k](...a)
+      if (k === 'setAlarm') state.alarmAt = a[0] as number
+      if (k === 'deleteAlarm' || k === 'deleteAll') state.alarmAt = null
+      if (++n % 2) await settle()
+      return out
+    }
+  }
+  return state
+}
+
+function mkMapState() {
   const store = new Map<string, unknown>()
   const sockets: Sock[] = []
   const state = {

@@ -8,9 +8,9 @@ The format (`bento/dash`, version `1`) is additive and stable — every version
 below opens files from every earlier version, and unknown fields are preserved.
 There is no server, so a break here would be permanent.
 
-**dash has not been released.** No version below has been published on
-bento.page; the versions are tagged development milestones, and the README's
-status is the authority. The first published version will say so here.
+**0.3.1 is the first version of dash published by jlbento.** No version below has
+been published on bento.page; the versions before 0.3.1 are tagged development
+milestones.
 
 ## [Unreleased]
 
@@ -54,8 +54,72 @@ status is the authority. The first published version will say so here.
   that it was live and connected to nothing until the file was opened again.
 - **Security: another file can no longer choose this workbook's server.** Local
   files share one browser storage, and dash read a server address from it.
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
+- **"Save an untouched copy" gives back a file that works.** The copy offered
+  when a workbook could not be opened held the message instead of the app.
+- **A very large edit can be undone.** Deleting a wide column or a sheet of a
+  very large workbook used to clear the undo history, that edit included, and
+  the automatic save then wrote the file without the data. The latest step is
+  now always kept, whatever its size.
+- **CSV export writes what the sheet shows.** Formula columns were exported
+  blank, and a cell holding a formula exported the old value under it. Both now
+  write their results, and corrected cells write the correction.
+- **A paste larger than the sheet adds the rows it needs,** in the same undo
+  step. Rows a filter prevents it from adding, and columns that do not fit, are
+  counted in a message. Before, they were dropped without a word. A paste of
+  100,000 rows or more takes seconds; it used to freeze the tab, and could
+  paste nothing.
+- **Excel files keep text such as `_x000D_`.** It used to come back as a line
+  break after an export and an import.
+- **A placed table with a min or max total opens with any number of rows.**
+  Past about 125,000 rows the workbook could not start.
+- **A workbook that was open while its live session was made anew keeps up.**
+  After the session expired, or the sync server's data was deleted, a copy that
+  lost its connection for a moment could miss what others wrote meanwhile until
+  it was opened again. It now notices, fetches everything, and puts back what the
+  new session lacks and only this copy still has.
+- **Many changes at once reach everyone.** Changes made while the connection was
+  away, more than about 2 MB of them together, could be lost for everyone else when
+  it came back, and so could the last of about 200 quick changes, such as holding
+  undo. They now go out in parts, each one confirmed before the next.
+- **You are told when live sharing could not send something:** a change or a workbook
+  that is too large, a full session, or an edit to a row someone else just deleted.
+  Before, dash said nothing.
+- **Changes from others no longer go missing after a reconnect that was cut short.**
+  When a connection broke in the middle of catching up, everything one person had
+  written after that point could stay hidden in your copy until it was opened again
+  or somebody else was there to send it.
+- **Changes a full sync server refused are kept and sent again.** They stayed in
+  your copy and never reached anyone else. The same goes for changes made offline
+  in a saved copy: they now reach the server when you open it, also when nobody
+  had edited since the last time.
+- **A copy that reconnects no longer deletes what others wrote meanwhile.** A
+  workbook that came back after a lost connection, or was opened from a saved
+  copy, could store its own version on the sync server before it had read the
+  newest changes, and the server then dropped those. Anyone who opened the
+  workbook later did not see them.
+- **An edit the sync server refused is sent until it is really stored.** It could be
+  taken for stored when it was not, and be missing for others for good after you
+  closed the file.
+- **A reconnect sends only what the sync server lacks.** It used to send the
+  whole session's changes again each time, which could fill the room.
 
-## [0.3.0] — unreleased
+## [0.3.1] — 2026-12-20
+
+The first jlbento release (docs/jlbento-releases.md). It holds everything under
+0.3.0 below, which was never released on its own.
+
+- **Updates come from jlbento.** A file checks jlbento's own site and accepts
+  only a release signed with jlbento's key.
+
+## [0.3.0] — not released on its own
 
 The version that came out of watching somebody use 0.2.0.
 
@@ -95,22 +159,6 @@ The version that came out of watching somebody use 0.2.0.
   show #VALUE!. Now the cell stays open, the problem is shown under it, and Esc
   cancels. The formula bar does the same.
 - **CSV export no longer lets a cell run as a formula.** Text starting with `=`, `+`, `-`, `@`, a tab or a return is written with a leading `'`, so opening the CSV in Excel or Sheets shows it as text.
-- **A very large edit can be undone.** Deleting a wide column or a sheet of a
-  very large workbook used to clear the undo history, that edit included, and
-  the automatic save then wrote the file without the data. The latest step is
-  now always kept, whatever its size.
-- **CSV export writes what the sheet shows.** Formula columns were exported
-  blank, and a cell holding a formula exported the old value under it. Both now
-  write their results, and corrected cells write the correction.
-- **A paste larger than the sheet adds the rows it needs,** in the same undo
-  step. Rows a filter prevents it from adding, and columns that do not fit, are
-  counted in a message. Before, they were dropped without a word. A paste of
-  100,000 rows or more takes seconds; it used to freeze the tab, and could
-  paste nothing.
-- **Excel files keep text such as `_x000D_`.** It used to come back as a line
-  break after an export and an import.
-- **A placed table with a min or max total opens with any number of rows.**
-  Past about 125,000 rows the workbook could not start.
 - **Neutral title while sealed, matching the saved file's title.**
 - **A sealed workbook deletes this browser's earlier plaintext recovery copy and version history of itself** on open; other workbooks' copies are untouched.
 

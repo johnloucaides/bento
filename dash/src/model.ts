@@ -1006,8 +1006,16 @@ export function parseDoc(json: string): ParseResult {
  * Bytes this document would occupy in the file. `#bento-doc` is plaintext
  * forever (PLATFORM §2), so file size IS JSON size — there is no compression
  * between the model and the disk, which is why the budget can be checked here.
+ *
+ * Infinity for a document longer than a string can be. There is nothing to
+ * consent to there: the save itself refuses it, and says why (kernel save.ts).
  */
-export const docBytes = (doc: DashDoc): number => JSON.stringify(doc).length
+export const docBytes = (doc: DashDoc): number => {
+  try { return JSON.stringify(doc).length } catch (err) {
+    if (err instanceof RangeError) return Infinity
+    throw err
+  }
+}
 
 /** Total rows across every table sheet, from the run-length encoded ids. */
 export const rowCount = (doc: DashDoc): number =>

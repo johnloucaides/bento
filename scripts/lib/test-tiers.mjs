@@ -84,12 +84,15 @@ export const ENTRIES = [
   { rig: 'test-dash-large-doc-browser.mjs', tier: 'full', why: '33 MB workbook, 50 edits, save and read-back took 24 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-spaces-large-doc-browser.mjs', tier: 'full', why: '126 MB space, 50 edits, save and read-back took 35 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
   { rig: 'test-draw-large-doc-browser.mjs', tier: 'full', why: '21 MB drawing, 50 edits, save and read-back took 19 s locally; keep 1,000-edit endurance in the release sweep', sweepEnv: { BENTO_BENCH_EDITS: '1000' } },
+  { rig: 'test-unreadable-file-browser.mjs', tier: 'full', why: 'one run per app, 9 to 12 s each here: a 540 MB document is counted before its save is refused; the sweep also opens a real 541 MB file', sweepEnv: { BENTO_LARGE_OPEN: '1' } },
   { rig: 'test-slides-phase-memory-browser.mjs', tier: 'full', why: '30-edit operation-window RSS profiling qualified in CI 48984905117 (29.0 s); retain in release sweep' },
   { rig: 'test-slides-save-memory-browser.mjs', tier: 'full', why: '30-edit native save subphase and recovery overlap profiling qualified in CI 48992731998 (31.7 s)' },
   { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'full', why: 'corrected native-close and UI-ack scheduling comparison qualified in CI 49005551403 (60.2 s)' },
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },
   { rig: 'test-spaces-workspace-browser.mjs', tier: 'full', why: 'builds the workspace shell (about 30 s) and boots slides, dash and draw inside it in Chromium' },
+  { rig: 'test-spaces-content-browser.mjs', tier: 'full', why: 'about 25 s here: a 1,000-row table edited, dragged and drawn whole, sixteen pastes and replace, each in its own window with a save read back. The rules are in test-spaces-model.ts and test-spaces-undo.ts' },
+  { rig: 'test-spaces-together-browser.mjs', tier: 'full', why: 'about 50 s here: two profiles of the packaged space over the real relay code, with a change from the other person after each key. The text rules are in test-spaces-caret.ts, the undo rule in test-spaces-undo.ts' },
   { rig: 'test-spaces-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for spaces: boots and saves (4 s)' },
   { rig: 'test-dash-gate-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for dash: boots behind its gate (2 s)' },
   { rig: 'test-type-boot-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for type (3 s)' },
@@ -157,6 +160,8 @@ export const ENTRIES = [
   { rig: 'test-tray-releases.mjs', tier: 'full', why: '20 to 29 s in the quick check on the runner (5 s alone)' },
   // measured in #1007's quick check on the runner (2026-11-28)
   { rig: 'test-identity.ts', tier: 'full', why: '7.3 s in a kernel change\'s quick check on the runner (4 s alone): the identity agent contract over every host shape' },
+  { rig: 'test-sync-acked.ts', tier: 'full', why: 'about 50 s: 48 seeded rooms of real clients on slow, cut connections against the real relay, half of which lose their data; test-local-sync-clients.ts replays the sequences that once lost edits' },
+  { rig: 'test-local-sync-clients.ts', tier: 'full', why: 'about 2 min: real clients reconnect at their own pace after the server is killed or emptied, several times; test-local-sync.mjs holds the server itself in the quick check' },
   { rig: 'test-sync-vouch.ts', tier: 'full', alone: true, why: '36 s (the full-room re-send rows wait for silence, the edit-pacing rows add 5 s and the notice, hello and held-frame rows 7 s more; it was 5 s before them), and its row "a q-stamped op batch is applied" failed once under parallel load (7 of 7 alone): full, and alone in the release check' },
   // A released-surface invariant the quick check could not keep (2026-11-28): its hidden-tab
   // timing row ("the splash is gone within 50 ms of the mount") measured 5 to 12 ms in every

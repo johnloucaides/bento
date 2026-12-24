@@ -168,6 +168,18 @@ export interface DocShape {
    * `maps` instead (that one changes the wire shape).
    */
   readonly syncHistory: ReadonlySet<string>
+  /**
+   * Properties of a PARENT node that are lists of OFFSETS into its own text: which
+   * fields of an entry are offsets. Two fields are the ends of a stretch, one is
+   * a point. bento/type's marks and footnote anchors are these.
+   *
+   * Such a list is a whole-value register while the text merges token by token,
+   * so whichever list won was written without the other person's letters, and
+   * covered the wrong ones. With this, a `set` also says which token each offset
+   * is beside (`SetOp.at`), and every replica reads the winning list against the
+   * text it has now. Absent (slides, spaces), nothing changes, bytes included.
+   */
+  readonly offsets?: Readonly<Record<string, readonly [string] | readonly [string, string]>>
 }
 
 /** Derived, never authored: the volatile set is the same for every app apart
@@ -179,6 +191,7 @@ export const shape = (
   maps: readonly string[] = [],
   classes?: Readonly<Record<string, FieldClass>>,
   syncHistory: readonly string[] = [],
+  offsets?: DocShape['offsets'],
 ): DocShape => {
   // file-local, never synced — each replica keeps its own timeline. (When an app
   // passes `classes`, PR2 ALSO refuses any non-content / unknown doc key inbound
@@ -212,7 +225,7 @@ export const shape = (
     }
   }
   const out: DocShape = { parents, children, text, skipDoc, maps: new Set(['assets', 'blobs', ...maps]), syncHistory: new Set(syncHistory) }
-  return classes ? { ...out, classes } : out
+  return { ...out, ...(classes ? { classes } : {}), ...(offsets ? { offsets } : {}) }
 }
 
 /** Build the `syncHistory` list for `shape()` with a COMPILE-TIME guarantee
@@ -477,6 +490,8 @@ export interface SetOp extends OpBase {
   k: string
   /** undefined/absent = delete the key */
   v?: unknown
+  /** for a list of offsets (DocShape.offsets): where they are in the text's tokens. A build that does not know it uses `v` as it is. */
+  at?: Anchors
 }
 export interface InsOp extends OpBase {
   op: 'ins'
@@ -551,6 +566,16 @@ export interface TxtState {
   pd?: string[]
 }
 
+/**
+ * Offsets into a text, as places among its tokens: `sd` the text generation, `t`
+ * one entry per offset in list order, `<token id>:<characters into it>`. The
+ * start of a stretch is before its first character, everything else after the
+ * character in front of it ('^': the start of the text); null, no such place.
+ */
+export interface Anchors { sd: Reg; t: Array<string | null> }
+/** The winning value of an offset list as its author wrote it, and where that was. */
+export interface OffsetRec extends Anchors { r: Reg; v: unknown[] }
+
 export interface SyncStateJSON {
   /** sync format version (SYNC_V) — mismatched saved state is discarded */
   v: number
@@ -611,6 +636,12 @@ export interface SyncStateJSON {
   limbo: Record<string, SlideElement>
   /** see SyncEngine.untracked */
   untracked?: boolean
+  /** offset lists by register key (DocShape.offsets); absent when there are none */
+  off?: Record<string, OffsetRec>
+  /** Ops that arrived and are not in the document yet: they wait for another op.
+   *  A snapshot takes the place of the room's log and a saved file that of the copy,
+   *  so what waits has to travel in them, or it is gone. The session adds it. */
+  wait?: Op[]
 }
 
 export interface ApplyResult {
@@ -652,6 +683,10 @@ export class SyncEngine {
    * next save.
    */
   untracked = false
+  /** offset lists as written, with their anchors (DocShape.offsets) */
+  off: Record<string, OffsetRec> = {}
+  /** nodes whose offset lists must be read again against their text */
+  private touched = new Set<string>()
   // Both are keyed by REMOTE strings (node ids, actor ids) and never serialized,
   // so they are null-prototype: `??=` on a key like "constructor" must find
   // nothing, not Object.prototype.constructor. Defence in depth behind the
@@ -660,6 +695,8 @@ export class SyncEngine {
   private pending: Record<string, Op[]> = Object.create(null)
   /** out-of-order ops per actor awaiting their gap to fill */
   private gap: Record<string, Op[]> = Object.create(null)
+  /** what waited when the file was saved: adopt() takes it, which has the document */
+  private restored: Op[] | undefined
 
   /** The document shape. NO DEFAULT, deliberately: a default is how a spaces
    *  call site silently gets slides' shape and corrupts a room that then has
@@ -797,6 +834,8 @@ export class SyncEngine {
       stash: this.stash,
       limbo: this.limbo,
       ...(this.untracked ? { untracked: true } : {}),
+      // anchors mean nothing without the tokens they name
+      ...(opts.text === false || !Object.keys(this.off).length ? {} : { off: this.off }),
     }
   }
 
@@ -831,6 +870,8 @@ export class SyncEngine {
     s.stash = j.stash ?? {}
     s.limbo = j.limbo ?? {}
     s.untracked = j.untracked === true
+    s.off = pick(j.off, (_, o) => isOffsetRec(o))
+    s.restored = j.wait
     return s
   }
 
@@ -858,6 +899,9 @@ export class SyncEngine {
         if (!this.pos[k]) this.pos[k] = { p: sl.id, o: spreadKey(j, ne), r: [0, ''] }
       })
     })
+    this.takeWaiting(doc, this.restored, {}, { changed: false, structure: false })
+    this.restored = undefined
+    this.settle(doc)
   }
 
   // --- diffing (local mutations → ops) ------------------------------------
@@ -960,11 +1004,13 @@ export class SyncEngine {
     for (const [id, sl] of aSlides) {
       const prev = bSlides.get(id)
       if (!prev || prev === sl) continue
+      const first = ops.length
       const bp = prev as unknown as Record<string, unknown>
       const ap = sl as unknown as Record<string, unknown>
       for (const k of new Set([...Object.keys(bp), ...Object.keys(ap)])) {
         if (k === this.S.children || k === 'id') continue
         if (sameJSON(bp[k], ap[k])) continue
+        if (k === this.S.text) this.touched.add(id)
         // Text on a PARENT gets the same token RGA as text on a child. An app
         // whose text lives one level up (bento/type: a block IS the paragraph)
         // would otherwise get a last-writer-wins register here, and two people
@@ -972,7 +1018,7 @@ export class SyncEngine {
         if (k === this.S.text && opts.text && typeof bp[k] === 'string' && typeof ap[k] === 'string') {
           const t = this.diffText(id, bp[k] as string, ap[k] as string)
           if (t) {
-            push(t)
+            t.forEach(push)
             continue
           }
         }
@@ -980,6 +1026,7 @@ export class SyncEngine {
         this.regs[`${id} ${k}`] = [o.l, o.a]
         if (k === this.S.text) delete this.txt[id] // LWW reset wins over RGA state
       }
+      this.anchor(id, ap, ops.slice(first), push)
     }
     // slide order: minimal ord ops (keep the longest already-ordered run).
     // ALL ids participate — fresh inserts got keys above, but the reorder
@@ -1018,7 +1065,7 @@ export class SyncEngine {
           if (k === this.S.text && opts.text && typeof bp[this.S.text] === 'string' && typeof ap[this.S.text] === 'string') {
             const t = this.diffText(id, bp[this.S.text] as string, ap[this.S.text] as string)
             if (t) {
-              push(t)
+              t.forEach(push)
               continue
             }
           }
@@ -1040,8 +1087,104 @@ export class SyncEngine {
     // diff just created — drained AFTER diffing so comparisons stay stable
     for (const el of this.seededInDiff) this.drainPending(after, el)
     this.seededInDiff.length = 0
+    this.settle(after)
 
     return ops
+  }
+
+  /**
+   * Say where the offsets of one node's lists are, once its text is final. A
+   * list that did not change is sent again when the text did and its old anchors
+   * would now be read as other offsets than the ones it has here: a character
+   * replaced by another at the edge of a stretch, say.
+   */
+  private anchor(id: string, node: Record<string, unknown>, ops: Op[], push: <T extends Op>(o: T) => T) {
+    const edited = this.touched.has(id)
+    for (const [k, fields] of Object.entries(this.S.offsets ?? {})) {
+      const rk = `${id} ${k}`
+      let o = ops.find((x): x is SetOp => x.op === 'set' && x.k === k)
+      if (!o) {
+        const rec = this.offsetsOf(rk)
+        if (!edited || !rec || sameJSON(readOffsets(rec, fields, this.txt[id]), node[k])) continue
+        o = push<SetOp>({ ...this.stamp(), op: 'set', sl: id, k, v: clone(node[k]) })
+        this.regs[rk] = [o.l, o.a]
+      }
+      const text = node[this.S.text]
+      if (isStr(text)) {
+        const st = this.txt[id] ?? { sd: this.seedOf(id, text), toks: seedTokens(this.seedOf(id, text), text) }
+        const at = anchorsOf(o.v, fields, st, text)
+        if (at) o.at = at
+      }
+      this.keepOffsets(rk, o)
+      this.touched.add(id) // read here as everyone else will read it
+    }
+  }
+
+  /** What was written beside this register's value, while that value is the winner. */
+  private keepOffsets(rk: string, op: SetOp) {
+    const rec = { r: [op.l, op.a] as Reg, sd: op.at?.sd, t: op.at?.t, v: op.v } as OffsetRec
+    if (isOffsetRec(rec)) this.off[rk] = clone(rec)
+    else delete this.off[rk]
+  }
+  private offsetsOf(rk: string): OffsetRec | undefined {
+    const rec = Object.hasOwn(this.off, rk) ? this.off[rk] : undefined
+    const birth = this.births[rk.slice(0, rk.indexOf(' '))]
+    return rec && this.regs[rk] && cmpReg(rec.r, this.regs[rk]) === 0 && !(birth && regNewer(birth, rec.r)) ? rec : undefined
+  }
+
+  /**
+   * Read the offset lists of every touched node against the text it has now. A
+   * function of merged state alone (the winning list, its anchors, the tokens),
+   * so replicas that hold the same state show the same offsets.
+   */
+  private settle(doc: BentoDoc): boolean {
+    let changed = false
+    for (const id of this.touched) {
+      const node = this.S.offsets && this.findNode(doc, id)
+      if (!node) continue
+      for (const [k, fields] of Object.entries(this.S.offsets!)) {
+        const rec = this.offsetsOf(`${id} ${k}`)
+        if (!rec) continue
+        const v = readOffsets(rec, fields, this.txt[id])
+        if (sameJSON(v, node[k])) continue
+        if (v === undefined) delete node[k]
+        else node[k] = v
+        changed = true
+      }
+    }
+    this.touched.clear()
+    return changed
+  }
+
+  /**
+   * A place in a node's text, for `placeNow` to find again once other people's
+   * edits have been applied: behind the character in front of it, or, for the
+   * `start` of a stretch, in front of its first character. For an app to keep a
+   * caret on its words. Nothing of it is sent or saved.
+   */
+  keepPlace(id: string, text: string, at: number, start = false): { sd: Reg; t: string } | null {
+    const st = this.txt[id] ?? { sd: this.seedOf(id, text), toks: seedTokens(this.seedOf(id, text), text) }
+    const a = anchorsOf([{ at }], start ? ['at', 'at'] : ['at'], st, text)
+    return a?.t[0] ? { sd: a.sd, t: a.t[0] } : null
+  }
+
+  /** The offset of that place now; null when its character is gone, undefined when this text cannot say. */
+  placeNow(id: string, place: { sd: Reg; t: string }): number | null | undefined {
+    const st = this.txt[id]
+    if (!st || cmpReg(st.sd, place.sd) !== 0) return undefined
+    if (place.t === '^') return 0
+    const c = place.t.lastIndexOf(':'), tok = place.t.slice(0, c)
+    let n = 0
+    for (const t of st.toks) {
+      if (t.id === tok) return t.d ? null : n + Number(place.t.slice(c + 1))
+      if (!t.d) n += t.t.length
+    }
+    return undefined
+  }
+
+  /** The seed a text gets when it is first edited (see diffText). */
+  private seedOf(el: string, html: string): Reg {
+    return [Math.max(this.regs[`${el} ${this.S.text}`]?.[0] ?? 0, this.births[el]?.[0] ?? 0), contentHash(html)]
   }
 
   private seededInDiff: string[] = []
@@ -1117,8 +1260,15 @@ export class SyncEngine {
 
   // --- text RGA (M3) -------------------------------------------------------
 
-  /** local html edit → txt op (or null → caller falls back to set-html) */
-  private diffText(el: string, oldHtml: string, newHtml: string): TxtOp | null {
+  /**
+   * local html edit → txt op (or null → caller falls back to set-html).
+   *
+   * One op from the first change to the last. Where offsets are anchored to
+   * these tokens (DocShape.offsets) it is one op per change instead: what lies
+   * between two changes would otherwise be deleted and typed again, and the
+   * other person's formula in it would be left with no characters.
+   */
+  private diffText(el: string, oldHtml: string, newHtml: string): TxtOp[] | null {
     const had = !!this.txt[el]
     let st = this.txt[el]
     if (!st) {
@@ -1126,10 +1276,7 @@ export class SyncEngine {
       // hash). Concurrent first-editors of the same base derive the SAME
       // seed, so both their edits merge; after a set-html reset or a node
       // rebirth the lamport has grown, so fresh seeds out-rank stale ones.
-      const sd: Reg = [
-        Math.max(this.regs[`${el} ${this.S.text}`]?.[0] ?? 0, this.births[el]?.[0] ?? 0),
-        contentHash(oldHtml),
-      ]
+      const sd = this.seedOf(el, oldHtml)
       st = this.txt[el] = { sd, toks: seedTokens(sd, oldHtml) }
       this.seededInDiff.push(el)
     }
@@ -1148,24 +1295,28 @@ export class SyncEngine {
       sOld--
       sNew--
     }
-    const del = vis.slice(p, sOld).map((t) => t.id)
-    const insToks = newT.slice(p, sNew)
-    const op: TxtOp = {
-      a: this.actor, s: this.seq + 1, l: ++this.lamport, // its tokens use the clock, so it moves now
-      op: 'txt',
-      el,
-      sd: st.sd,
-      ...(had ? {} : { base: oldHtml }),
-      ...(del.length ? { del } : {}),
-      ...(insToks.length ? { ins: [{ at: p > 0 ? vis[p - 1].id : '^', toks: insToks }] } : {}),
-    }
-    applyTxtToState(st, op)
+    const hunks = this.S.offsets ? changesIn(oldT, newT, p, sOld, sNew) : [[p, sOld, p, sNew]]
+    const ops = hunks.map(([o0, o1, n0, n1], i) => {
+      const del = vis.slice(o0, o1).map((t) => t.id)
+      const insToks = newT.slice(n0, n1)
+      const op: TxtOp = {
+        a: this.actor, s: this.seq + 1 + i, l: ++this.lamport, // its tokens use the clock, so it moves now
+        op: 'txt',
+        el,
+        sd: st.sd,
+        ...(had || i ? {} : { base: oldHtml }),
+        ...(del.length ? { del } : {}),
+        ...(insToks.length ? { ins: [{ at: o0 > 0 ? vis[o0 - 1].id : '^', toks: insToks }] } : {}),
+      }
+      applyTxtToState(st, op)
+      return op
+    })
     if (materialize(st) !== newHtml) {
       delete this.txt[el]
       return null // self-heal: fall back to whole-value set
     }
-    this.vv[this.actor] = ++this.seq // only now is it sure to be sent
-    return op
+    this.vv[this.actor] = this.seq += ops.length // only now is it sure to be sent
+    return ops
   }
 
   // --- applying remote ops -------------------------------------------------
@@ -1173,6 +1324,7 @@ export class SyncEngine {
   apply(doc: BentoDoc, ops: Op[]): ApplyResult {
     const res: ApplyResult = { changed: false, structure: false }
     for (const op of ops) this.applyOne(doc, op, res)
+    if (this.settle(doc)) res.changed = true
     if (res.structure) this.rematerialize(doc)
     return res
   }
@@ -1251,6 +1403,7 @@ export class SyncEngine {
       }),
       txt: pick(st.txt, (id, t) => ok(id) && isObj(t) && isStamp(t.sd) && strs(t.pd) &&
         Array.isArray(t.toks) && t.toks.every((x: unknown) => isObj(x) && isStr(x.id) && isStr(x.t))),
+      off: pick(st.off, (rk, o) => ok(rk.slice(0, rk.indexOf(' '))) && isOffsetRec(o)),
     }]
   }
 
@@ -1273,11 +1426,34 @@ export class SyncEngine {
     }
     this.vv[op.a] = op.s
     this.applyEffect(doc, op, res)
-    const g = this.gap[op.a]
-    while (g && g.length && g[0].s === this.vv[op.a] + 1) {
+    this.drainGap(doc, op.a, res)
+  }
+
+  /** Apply what was waiting for the ops of actor `a` that are here now. */
+  private drainGap(doc: BentoDoc, a: string, res: ApplyResult) {
+    const g = this.gap[a]
+    while (g && g.length && g[0].s === this.vv[a] + 1) {
       const next = g.shift()!
-      this.vv[op.a] = next.s
+      this.vv[a] = next.s
       this.applyEffect(doc, next, res)
+    }
+  }
+
+  /** What waits here (see SyncStateJSON.wait). An op for something that was deleted
+   *  has nothing to wait for. */
+  waiting(): Op[] {
+    const gone = (id: string) => this.dead(id) || (id.includes(SEP) && this.dead(this.pos[id]?.p ?? keySlide(id)))
+    return [...Object.values(this.gap), ...Object.keys(this.pending).filter((id) => !gone(id)).map((id) => this.pending[id])]
+      .flat().filter((o) => !protoOp(o))
+  }
+
+  /** Take over what waited in another copy, or in the file. `had`: what this copy had seen of each
+   *  actor before; an op up to there is in the document already. */
+  private takeWaiting(doc: BentoDoc, wait: Op[] | undefined, had: Record<string, number>, res: ApplyResult): void {
+    for (const op of Array.isArray(wait) ? wait : []) {
+      if (!isOp(op) || op.a === this.actor || protoName(op.a)) continue
+      if (op.s > (this.vv[op.a] ?? 0)) this.applyOne(doc, op, res)
+      else if (op.s > (had[op.a] ?? 0)) this.applyEffect(doc, op, res) // counted there, and parked
     }
   }
 
@@ -1315,6 +1491,10 @@ export class SyncEngine {
       return
     }
     this.witness(op.l) // only an accepted op moves our clock
+    if (this.S.offsets) {
+      const node = op.op === 'set' ? op.el ?? op.sl : op.op === 'txt' ? op.el : op.id
+      if (node) this.touched.add(node)
+    }
     switch (op.op) {
       case 'set':
         this.applySet(doc, op, res)
@@ -1376,6 +1556,9 @@ export class SyncEngine {
     if (nodeId === DOC_NODE && this.ignoreInboundDocKey(this.docField(op.k))) return
     const rk = `${nodeId} ${op.k}`
     if (!newer(op.l, op.a, this.regs[rk])) return
+    // Kept wherever the register goes on. For an op that waits for its node the
+    // stamp does not match yet, so it is not read until the op is applied.
+    if (this.S.offsets && Object.hasOwn(this.S.offsets, op.k)) this.keepOffsets(rk, op)
     // birth gate: an ins is a whole-node assignment — sets older than the
     // node's (re)birth are superseded everywhere (register still advances)
     const birth = nodeId !== DOC_NODE ? this.births[nodeId] : undefined
@@ -1843,7 +2026,7 @@ export class SyncEngine {
     if (!Array.isArray(all)) return res
     const own = all.map((s) => (isObj(s) && this.S.children ? { ...s, [this.S.children]: 0 } : s))
     const kids = all.map((s) => isObj(s) && C(this.S, s as Slide))
-    if (hasProtoKey({ ...rstate, stash: 0, limbo: 0, txt: 0 }) || hasProtoKey({ ...rdoc, [this.S.parents]: 0 }, -1) ||
+    if (hasProtoKey({ ...rstate, stash: 0, limbo: 0, txt: 0, wait: 0 }) || hasProtoKey({ ...rdoc, [this.S.parents]: 0 }, -1) ||
       hasProtoKey([rstate.limbo, rstate.txt, own], -2) || hasProtoKey([rstate.stash, kids], -3)) return res
     const good = this.goodSnapshot(rdoc, rstate)
     if (!good) return res // before vv moves, so nothing counts as seen
@@ -1851,6 +2034,7 @@ export class SyncEngine {
     // Our clock also passes every accepted stamp up to CLOCK_FREE, so our next edit
     // is newer. (An honest snapshot's clock covers them.) One further ahead must
     // not: it stays in every later snapshot and would push us on at each merge.
+    const had = { ...this.vv }
     if (isClock(rstate.lamport)) this.witness(rstate.lamport)
     for (const r of [...[rstate.births, rstate.tombs, rstate.regs].flatMap((m) => Object.values(m)),
       ...Object.values(rstate.pos).map((e) => e.r), ...Object.values(rstate.txt ?? {}).map((t) => t.sd)])
@@ -1987,8 +2171,12 @@ export class SyncEngine {
       // The snapshot path writes doc fields too, so it obeys the same receive
       // rule as applySet: a key this peer knows as non-content never lands.
       if (nodeId === DOC_NODE && this.ignoreInboundDocKey(this.docField(key))) continue
+      const theirs = rstate.off && Object.hasOwn(rstate.off, rk) && cmpReg(rstate.off[rk].r, rr) === 0 ? rstate.off[rk] : undefined
+      if (theirs && this.regs[rk] && cmpReg(rr, this.regs[rk]) === 0 && !this.offsetsOf(rk)) this.off[rk] = clone(theirs)
       if (!regNewer(rr, this.regs[rk])) continue
       this.regs[rk] = clone(rr) // registers advance even for dead nodes
+      if (theirs) this.off[rk] = clone(theirs)
+      else delete this.off[rk]
       if (nodeId !== DOC_NODE) {
         const b = this.births[nodeId]
         if (b && !regNewer(rr, b)) continue // superseded by a whole-node assignment
@@ -2044,6 +2232,15 @@ export class SyncEngine {
       if (node && this.S.text in node) (node as unknown as Record<string, string>)[this.S.text] = materialize(this.txt[el])
       res.changed = true
     }
+    // The snapshot may be just what the waiting ops lacked. Nothing else would
+    // apply them: sent again, the first of them left its copy at the head of the
+    // queue, and everything behind it stayed there.
+    for (const a of this.gappedActors) this.drainGap(doc, a, res)
+    for (const id of Object.keys(this.pending)) this.drainPending(doc, id)
+    this.takeWaiting(doc, rstate.wait, had, res)
+    // Last, when the text of every node is final: what waited above may be text too.
+    for (const rk of Object.keys(this.off)) this.touched.add(rk.slice(0, rk.indexOf(' ')))
+    if (this.settle(doc)) res.changed = true
     if (res.structure) this.rematerialize(doc)
     return res
   }
@@ -2210,6 +2407,78 @@ function mergeToks(dst: TxtState, src: TxtState) {
   }
   if (pend.size) dst.pd = [...pend].sort()
   else delete dst.pd
+}
+
+// ---------------------------------------------------------------------------
+// offsets into a text (DocShape.offsets)
+// ---------------------------------------------------------------------------
+
+/**
+ * The separate changes between two token lists that are alike before `p` and
+ * from `oEnd` / `nEnd`: [from, to, from, to], old then new. Fewer than three
+ * tokens alike in a row are no gap between two changes, or a word written over
+ * another would be cut up at each letter they share. A long stretch that
+ * changed is one change: comparing it costs its length squared.
+ */
+function changesIn(a: string[], b: string[], p: number, oEnd: number, nEnd: number): number[][] {
+  const n = oEnd - p, m = nEnd - p
+  if (n < 3 || m < 3 || n * m > 1e6) return [[p, oEnd, p, nEnd]]
+  // longest common subsequence of what is left, from the end
+  const w = m + 1, len = new Uint16Array((n + 1) * w)
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    len[i * w + j] = a[p + i] === b[p + j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1])
+  const out: number[][] = []
+  let o0 = 0, n0 = 0, i = 0, j = 0
+  while (i < n && j < m) {
+    let run = 0
+    while (i + run < n && j + run < m && a[p + i + run] === b[p + j + run]) run++
+    if (run >= 3) { out.push([p + o0, p + i, p + n0, p + j]); o0 = i + run; n0 = j + run }
+    if (run) { i += run; j += run } else if (len[(i + 1) * w + j] >= len[i * w + j + 1]) i++
+    else j++
+  }
+  out.push([p + o0, oEnd, p + n0, nEnd])
+  return out.filter(([x, y, u, v]) => y > x || v > u)
+}
+
+type OffsetFields = readonly [string] | readonly [string, string]
+
+const isOffsetRec = (x: unknown): x is OffsetRec => isObj(x) && isStamp(x.r) && isStamp(x.sd) &&
+  Array.isArray(x.v) && x.v.every(isObj) && Array.isArray(x.t) && x.t.every((t) => t === null || isStr(t))
+
+/** Where each offset of the list is among the text's tokens; undefined for a value that is not such a list. */
+function anchorsOf(v: unknown, fields: OffsetFields, st: TxtState, text: string): Anchors | undefined {
+  if (!Array.isArray(v) || !v.length || !v.every(isObj) || materialize(st) !== text) return undefined
+  // for each character, its token and how far into it (a tag is one token)
+  const id: string[] = [], into: number[] = []
+  for (const t of st.toks) if (!t.d) for (let i = 0; i < t.t.length; i++) { id.push(t.id); into.push(i) }
+  const place = (x: unknown, start: boolean): string | null => {
+    if (!Number.isInteger(x) || (x as number) < 0 || (x as number) > text.length) return null
+    const at = x as number
+    if (start && at < text.length) return `${id[at]}:${into[at]}`
+    return at ? `${id[at - 1]}:${into[at - 1] + 1}` : '^'
+  }
+  return { sd: clone(st.sd), t: v.flatMap((e) => fields.map((f, n) => place((e as Record<string, unknown>)[f], !n && fields.length === 2))) }
+}
+
+/** The list with its offsets where their tokens are now. A stretch with nothing left of it goes. */
+function readOffsets(rec: OffsetRec, fields: OffsetFields, st: TxtState | undefined): unknown[] | undefined {
+  const v = clone(rec.v) as Array<Record<string, unknown>>
+  // no text of that generation: nobody has edited it, or it was replaced whole
+  if (!st || cmpReg(st.sd, rec.sd) !== 0 || rec.t.length !== v.length * fields.length) return v
+  const start = new Map<string, [number, boolean]>()
+  let n = 0
+  for (const t of st.toks) { start.set(t.id, [n, !t.d]); if (!t.d) n += t.t.length }
+  const now = (a: string | null): number | undefined => {
+    if (a === null) return undefined
+    if (a === '^') return 0
+    const c = a.lastIndexOf(':'), tok = start.get(a.slice(0, c)), into = Number(a.slice(c + 1))
+    return tok && Number.isInteger(into) ? tok[0] + (tok[1] ? into : 0) : undefined
+  }
+  const out = v.filter((e, i) => {
+    fields.forEach((f, j) => { e[f] = now(rec.t[i * fields.length + j]) ?? e[f] })
+    return fields.length === 1 || (e[fields[1]!] as number) > (e[fields[0]] as number)
+  })
+  return out.length ? out : undefined
 }
 
 // ---------------------------------------------------------------------------

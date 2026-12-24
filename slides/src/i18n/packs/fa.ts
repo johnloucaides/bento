@@ -25,6 +25,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'فارسی'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "بخشی از محتوای کپی‌شده چسبانده نشد",
+  "That copy could not be pasted": "محتوای کپی‌شده چسبانده نشد",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "این مقدار برای یک بار کپی زیاد است. هر بار اسلایدها یا موارد کمتری کپی کنید.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "فقط {n} نویسهٔ اول از {total} نویسه چسبانده شد. بقیه را در یک کادر متن دیگر بچسبانید.",
+  "Part of this copy can’t be restored": "بخشی از این نسخه قابل بازیابی نیست",
+  "These parts are not valid and would be left out:": "این بخش‌ها معتبر نیستند و کنار گذاشته می‌شوند:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "تاریخچهٔ نسخه‌ها نسخهٔ کامل را میان ۲۰ نسخهٔ آخر و حداکثر تا ۳۰ روز نگه می‌دارد.",
+  "Version history keeps the complete copy until you save.": "تاریخچهٔ نسخه‌ها نسخهٔ کامل را تا زمانی که ذخیره کنید نگه می‌دارد.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "نسخهٔ کامل را نمی‌توان اینجا نگه داشت. بخش‌های کنارگذاشته‌شده از دست می‌روند.",
+  "Restore the rest": "بازیابی بقیه",
   "View": "نما",
   "Current slide": "اسلاید فعلی",
   "Slide thumbnails": "تصاویر بندانگشتی اسلایدها",

@@ -210,6 +210,11 @@ jobs:
         # password; the same with only the blob import allowed; the ⌘S re-save
         # and the self-update re-splice open again.
         run: node scripts/test-slides-encrypted-open-browser.mjs
+      - name: A file that cannot be read never opens as the sample, and none is written
+        # A damaged document, or one past Chromium's longest string, opens as a
+        # refusal with nothing to save over it; a document grown past that
+        # length is refused before the open file is touched.
+        run: node scripts/test-unreadable-file-browser.mjs slides
       - name: The saved preview keeps pictures that fit in Chromium
         # An image used twice is held once (hoisted), a 62 KB image that fits
         # keeps tier 1, and a page whose assets exceed the budget takes the fast

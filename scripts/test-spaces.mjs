@@ -90,6 +90,11 @@ const RIGS = [
   { name: 'encrypted-browser', file: 'scripts/test-spaces-encrypted-browser.mjs' },
   // the older-copy warning and the recovery-off notice, in the built shell
   { name: 'recovery-browser', file: 'scripts/test-spaces-recovery-browser.mjs' },
+  // tables past the drawing caps, structured pastes, find and replace: edited
+  // in the built shell and read back from the file a save writes
+  { name: 'content-browser', file: 'scripts/test-spaces-content-browser.mjs' },
+  // two people typing in one space, over the real relay code
+  { name: 'together-browser', file: 'scripts/test-spaces-together-browser.mjs' },
   // a sealed space (identity seal or password) on the build:sealtest shell:
   // nothing readable in IndexedDB, no preview, neutral tab title, no notice
   { name: 'sealed-browser', file: 'scripts/test-spaces-sealed-browser.mjs' },

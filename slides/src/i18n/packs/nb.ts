@@ -23,6 +23,16 @@ import type { Catalog } from '../../i18n'
 export const label = 'Norsk bokmål'
 
 export const strings: Catalog = {
+  "Some of that copy could not be pasted": "Noe av det kopierte kunne ikke limes inn",
+  "That copy could not be pasted": "Det kopierte kunne ikke limes inn",
+  "That is too much to copy at once. Copy fewer slides or items at a time.": "Det er for mye å kopiere på én gang. Kopier færre lysbilder eller elementer om gangen.",
+  "Pasted only the first {n} of {total} characters. Paste the rest into another text box.": "Bare de første {n} av {total} tegn ble limt inn. Lim inn resten i en annen tekstboks.",
+  "Part of this copy can’t be restored": "En del av denne kopien kan ikke gjenopprettes",
+  "These parts are not valid and would be left out:": "Disse delene er ugyldige og ville blitt utelatt:",
+  "Version history keeps the complete copy among the last 20 versions, for up to 30 days.": "Versjonslogg beholder hele kopien blant de siste 20 versjonene, i opptil 30 dager.",
+  "Version history keeps the complete copy until you save.": "Versjonslogg beholder hele kopien til du lagrer.",
+  "The complete copy can’t be kept here. The parts left out will be lost.": "Hele kopien kan ikke beholdes her. Delene som utelates, går tapt.",
+  "Restore the rest": "Gjenopprett resten",
   "View": "Visning",
   "Current slide": "Gjeldende lysbilde",
   "Slide thumbnails": "Lysbildeminiatyrer",

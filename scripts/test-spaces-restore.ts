@@ -217,6 +217,103 @@ console.log('\n4. the assets trap: undo checkpoints omit the pool\n')
   s.undo()
   ok(s.doc.assets?.photo === PHOTO, 'undo of the first use too: bytes stay (unchanged from before the kernel took over)')
 }
+{
+  // A whole-document replace DOES change the pool, so its step has to hold the
+  // one it replaced: undoing a restore of a version from before a picture
+  // brought back the picture's reference and not its bytes, and the next save
+  // wrote that into the file.
+  const LATER = 'data:image/png;base64,' + 'TEFU'.repeat(64)
+  const OLD = 'data:image/png;base64,' + 'T0xE'.repeat(64)
+  const older = mk({ assets: { old: OLD, photo: PHOTO } })
+  older.pages[0].blocks[0].html = 'older text'
+  for (const [name, replace] of [
+    ['a version restore', (s: Store) => s.replaceDoc(clone(older), 'back')],
+    ['a crash recovery', (s: Store) => s.replaceDoc(clone(older), 'recover')],
+    ['a document without pictures', (s: Store) => { const d = clone(older); delete d.assets; s.replaceDoc(d, 'back') }],
+  ] as Array<[string, (s: Store) => void]>) {
+    const s = new Store(mk())
+    s.doc.assets!.later = LATER
+    s.commit(() => { s.doc.pages[0].blocks.push({ id: 'bl', type: 'image', src: 'asset:later' } as never) })
+    const before = { ...s.doc.assets }, pages = J(s.doc.pages)
+    const holds = (pool: object) => Object.entries(pool).every(([k, v]) => s.doc.assets?.[k] === v)
+    replace(s)
+    const after = { ...s.doc.assets }
+    ok(text(s.doc) === 'older text' && !s.doc.assets?.later, `${name}: its own pool is in place`)
+    // an edit on top, so the replace is not the newest step when it is undone
+    s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed after' })
+    s.undo()
+    ok(J(s.doc.assets ?? {}) === J(after), '…and undoing a later edit does not touch it')
+    s.undo()
+    ok(J(s.doc.pages) === pages && holds(before), '…undoing it brings back every picture with its bytes')
+    s.redo()
+    ok(text(s.doc) === 'older text' && holds(after), '…redo applies it again, pool and all')
+    s.undo()
+    ok(J(s.doc.pages) === pages && holds(before), '…and it can be undone again')
+    s.undo()
+    s.redo()
+    ok(s.doc.pages[0].blocks.some((b) => b.id === 'bl') && s.doc.assets?.later === LATER, '…with the picture still there for the steps before it')
+  }
+}
+{
+  // The pictures a replaced document held are no part of the 24 MB for text:
+  // counted there, a restore could be undone only until the next keystroke.
+  const s = new Store(mk())
+  s.doc.assets = { big: 'B'.repeat(30 * 1024 * 1024) }
+  s.replaceDoc(mk({ assets: {} }), 'back')
+  s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed after' })
+  s.undo()
+  s.undo()
+  ok((s.doc.assets?.big ?? '').length === 30 * 1024 * 1024, 'a restore over 30 MB of pictures is undone after typing too')
+}
+{
+  // The same for a workspace whose embedded deck alone is over the 24 MB: the
+  // restore says ⌘Z undoes it, so it has to.
+  const deck = 'd'.repeat(30 * 1024 * 1024)
+  const s = new Store(mk())
+  s.commit(() => { s.doc.pages[1].app = { id: 'slides', format: 'bento/slides', block: deck } as never })
+  s.commit(() => { s.doc.pages[0].blocks[0].html = 'newer text' })
+  s.replaceDoc(mk(), 'back')
+  s.undo()
+  ok(text(s.doc) === 'newer text' && s.doc.pages[1].app?.block === deck, 'a restore over a 30 MB embedded deck is undone')
+}
+{
+  // …but they are bounded: replacing 100 MB of pictures again and again does
+  // not hold every one of them for as long as the space is open.
+  const holding = (c: string) => { const d = mk(); d.assets = { big: c.repeat(100 * 1024 * 1024) }; return d }
+  const s = new Store(holding('0'))
+  for (const c of '1234') s.replaceDoc(holding(c), 'back')
+  let n = 0
+  while (s.canUndo) { s.undo(); n++ }
+  ok(n >= 1 && n <= 3, `four replaces of 100 MB of pictures keep ${n} steps, not all of them`)
+}
+{
+  // A hand-made file can have a pool that is not a table of strings. It opens,
+  // edits and saves, so replacing it must leave a document that still edits:
+  // this threw on every later edit, or half way through the replace.
+  for (const assets of [{ bad: null }, { ok: PHOTO, bad: 7 }, [PHOTO, null], 'abc', null] as unknown[]) {
+    for (const own of [undefined, assets]) {
+      const name = `assets ${J(assets).slice(0, 24)}, replaced by ${own === undefined ? 'none' : 'the same'}`
+      const s = new Store(mk({ assets: assets as never }))
+      const older = mk({ assets: own as never })
+      older.pages[0].blocks[0].html = 'older text'
+      let drew = 0
+      s.on('page', () => { drew++ })
+      let threw = ''
+      try {
+        s.replaceDoc(clone(older), 'back')
+        ok(text(s.doc) === 'older text' && drew === 1, `${name}: in place and drawn`)
+        s.commit(() => { s.doc.pages[0].blocks.push({ id: 'n1', type: 'p', html: 'next' }) })
+        s.runEdit('b1', () => { s.doc.pages[0].blocks[0].html = 'typed' })
+        ok(text(s.doc) === 'typed' && !!s.block('n1'), '…edits after it are in the document')
+        s.undo(); s.undo(); s.undo()
+        ok(text(s.doc) === 'live text' && J(s.doc.assets) === J(assets), '…undo walks back to the document before it, pool as it was')
+        s.redo()
+        ok(text(s.doc) === 'older text', '…and redo applies it again')
+      } catch (e) { threw = String(e) }
+      ok(threw === '', `…and nothing threw ${threw}`)
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n5. crash recovery goes RECOVER\n')
@@ -549,7 +646,7 @@ console.log('\n8. every entry point names its direction\n')
   ok(calls.length === 0, 'no app file calls replaceDoc directly (only restoregate.ts does)')
   ok(!/keepLiveIdentity|keepLiveHistory/.test(store + gate), 'no hand-rolled keep-live remains in store.ts or restoregate.ts')
   ok(/applyRestore\(this\.doc, JSON\.parse\(entry\.json\) as SpacesDoc, 'back', UNDO_RULES\)/.test(store), 'undo/redo: one applyRestore, \'back\', with the undo-only rules')
-  ok(/keepLive: \{ assets: 'live' \}/.test(store), '…whose only override is the assets pool')
+  ok(/keepLive: \{ assets: 'live', blobs: 'live' \}/.test(store), '…whose only override is the pools: pictures, and where they were uploaded')
   ok(/RECOVER_RULES: RestoreRules = \{\s*\.\.\.RESTORE_RULES,\s*wholeSnapshot: true,[\s\S]{0,800}?keepLiveWhenAbsent: \['trail'\],\s*\}/.test(store),
     'the recovery rules state wholeSnapshot: true and keepLiveWhenAbsent: [\'trail\'] in source')
   ok(/recover: \{ trail: trailRecover, revisions: revisionsRecover \}/.test(store), 'both recover hooks are bound in source')

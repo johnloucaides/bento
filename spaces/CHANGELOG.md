@@ -39,6 +39,95 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **Pictures come back after a live session has expired.** A copy that holds a
   picture the server no longer has now sends it again when it is opened.
 
+- **Typing while somebody else is in the space loses nothing.** Each change from
+  another person drew the page again and took the caret away, so the rest of
+  what you were typing went nowhere: in text, code, titles, table cells and
+  footnotes, and in the fields of the side panel. The caret, the selection, an
+  open menu and the scroll position now stay, and a word being written with an
+  input method is finished first.
+- **Undo gets past a picture in a shared space.** After a large picture was
+  uploaded for the other people, Undo stopped there: no press reached the edits
+  before it, and Redo was lost.
+- **Bold and other marked words no longer appear twice** when two people click
+  out of the same paragraph at the same moment.
+- A table's plain-text copy, for apps without tables, arrives with its cells.
+
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
+- **Big tables, pastes, undo and Replace no longer lose what you wrote.** Four
+  ways this app could drop words with nothing said, all fixed; the file format
+  is unchanged.
+
+  *Tables.* A table past 400 rows or 32 columns was cut down to that size by the
+  first character typed in it, and by export. Those numbers now limit only what
+  is DRAWN. The page says "Showing rows 1 to 400 of 1000." with a **Show all**
+  button. Going further down with Find or the keyboard moves the rows drawn,
+  printing draws everything, and every edit and export works on the whole table.
+  An older version still cuts such a table if you edit it there.
+  Removing the last column with the caret in it, or undoing one just added, no
+  longer leaves an empty column behind. A file whose table has one enormous row
+  and thousands of short ones opens, rather than taking the tab down.
+  In a table of hundreds of thousands of cells the button says **Show more**, and
+  adds about 100,000 of them each time. On a page of many big tables the later
+  ones start with their first ten rows and the same button. Exported as slides,
+  such a table is split over fewer of them, with every row kept and a note saying
+  that the last slide holds the rest.
+
+  *Paste.* Pasted lines, headings, lists, code and tables become blocks of those
+  kinds, in one undo step. Before, they ran together into one paragraph when you
+  clicked away, and a pasted table vanished. Text that is certainly markdown (a
+  table, a closed code fence, a link, `**bold**`) is read as markdown; in any
+  other text only the start of a line counts, and every character is kept. Cells
+  copied from a spreadsheet become a table, or fill the table you paste them in.
+  Pasting a single line works as it did.
+  Badly made html, in a paste or in a file, no longer holds the page up, nor
+  do copied tables, one or many, whose merged cells claim a thousand columns each.
+
+  *Undo.* The last change can always be undone. In a space whose text and
+  embedded apps passed 24 MB, Undo was greyed out for good. An embedded app's
+  own document is no longer copied into every step.
+
+  *Find & replace.* Both now work on the words you see, in page titles, table
+  cells and link cards too. Replacing `&` or `amp` used to damage every `&`,
+  `<` and `>` in the space, and a `<` in the new words became markup. A page
+  renamed this way is renamed on the cards and embeds that point at it.
+
+- **Undoing a restored version brings its pictures back.** Restoring an earlier
+  version, or a recovered copy, and then pressing Undo brought back the place of
+  every picture that version did not have, but not the picture. The next save
+  wrote the space without them. Replace from JSON did the same. Undo and Redo
+  now put back the pictures too, and in a space of more than 24 MB as well.
+- **A code block keeps how it starts.** Its first line lost its indent, and blank
+  lines above it were lost, on the page, when a version was restored and when
+  the block was next edited. Files that were only opened and saved kept them.
+- **A file too large to open is never replaced by the sample.** A file whose
+  document is over about 536 MB cannot be read by the browser. It used to open
+  as the built-in sample with no message, and saving then offered the sample
+  under the real file's name. Now it says the file is too large, opens nothing,
+  and offers an untouched copy.
+- **A save that could not be opened again is refused.** A document that has
+  grown past that size is not written: the file on disk stays as it was, and a
+  message says what to do.
+
+## [0.1.2] — 2026-12-21
+
+Released as the jlbento workspace only (docs/jlbento-workspace.md): this app
+with slides, dash and draw inside it.
+
+- **A file from an app the workspace does not bundle brings its own app.**
+
+## [0.1.1] — 2026-12-20
+
+The first jlbento release (docs/jlbento-releases.md).
+
+- **Updates come from jlbento.** A file checks jlbento's own site and accepts
+  only a release signed with jlbento's key.
 - **A timeline and a workload chart, as view layouts.** The one layout control
   cycles through two more shapes. `gantt` draws a bar per page from its start
   date to its due date, with today marked and overdue work outlined; `workload`
