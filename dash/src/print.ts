@@ -111,7 +111,7 @@ import {
   aggregate, NO_TOTAL, canvasAlign, canvasKey, canvasShown, canvasUsed, viewStatusText,
   type TotalSpec,
 } from './grid.ts'
-import { cellKey, recalcWorkbook, shownColumns, workbookSources } from './cellformula.ts'
+import { cellKey, recalcWorkbook, shownReader, workbookSources } from './cellformula.ts'
 import type {
   CanvasCell, CanvasSheet, Column, DashDoc, Sheet, TableSheet,
 } from './model.ts'
@@ -381,6 +381,7 @@ export function collectViews(
 
   // A dataset's columns as the grid shows them, cell formulas included.
   const computed = new Map<string, Map<string, Vec>>()
+  const read = shownReader(doc)
   for (const s of wanted) {
     if (s.kind !== 'table') continue
     const table = s as TableSheet
@@ -388,7 +389,7 @@ export function collectViews(
     // Never throws: a broken expression is an error VALUE in a cell, and a
     // printout is not the place to discover the engine can decline.
     try {
-      computed.set(s.id, shownColumns(doc, table))
+      computed.set(s.id, read(table))
     } catch { /* the column prints from its stored data, which is honest */ }
   }
 

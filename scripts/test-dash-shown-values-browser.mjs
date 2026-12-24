@@ -145,8 +145,8 @@ try {
     eq([await footer(p), await pivot(p)], [three + 100 - 5, three + 100 - 5], 'an error is left out of a total, as it is in a formula column')
 
     const at = Date.now()
-    await type(p, 6, 3, '=SUM(Amount)')
-    eq(await cell(p, 6, 3).innerText(), '#CYCLE!', 'a total of its own column says so')
+    await type(p, 6, 3, '=Amount*2')
+    eq(await cell(p, 6, 3).innerText(), '#CYCLE!', 'a formula that uses its own column row by row says so')
     ok(Date.now() - at < 4000, 'at once')
     await p.keyboard.press(`${MOD}+z`); await p.waitForTimeout(150)
     eq(await cell(p, 6, 3).innerText(), '6', 'and undo restores the number')
@@ -202,6 +202,25 @@ try {
     await p.locator('.dpf-filter-btn').click()
     await p.locator('.dpf-check input[data-k="t:key4"]').click(); await p.waitForTimeout(150)
     eq(await grand(p), 2 * (3 + 9 + 4), 'ticking a third keeps the one the list does not show')
+  })
+
+  await section('Find and an edit', async () => {
+    const p = await open(JSON.stringify({ ...DOC, views: [], sheets: [{
+      id: 's', name: 'S', kind: 'table', rids: [[1, 4]], nextRid: 5, steps: [], totals: { n: 'sum' }, cells: { 'a:4': { f: '=B4' } },
+      columns: [{ id: 'a', name: 'A', type: 'text' }, { id: 'b', name: 'B', type: 'text' }, { id: 'n', name: 'N', type: 'number' }],
+      data: { a: raw(['foo', 'foo', 'x', 'y']), b: raw(['q', 'r', 's', 'foo2']), n: raw([1, 2, 3, 4]) },
+    }] }))
+    const hits = () => p.evaluate(() => window.__find.results().map((h) => `${h.row}:${h.colId}=${h.text}`).sort())
+    await p.evaluate(() => window.__find.setQuery('foo'))
+    eq(await hits(), ['0:a=foo', '1:a=foo', '3:a=foo2', '3:b=foo2'], 'Find sees the plain cells and the result of a formula')
+    await p.locator('.dx-find-rt').click()
+    await p.locator('.dx-find-r').fill('bar')
+    await p.locator('.dx-find-ra').first().click()
+    await p.waitForTimeout(300)
+    eq(await hits(), [], 'after Replace all it lists nothing that has been replaced')
+    await p.evaluate(() => window.__find.setQuery('zed'))
+    await type(p, 3, 1, 'zed')
+    eq(await hits(), ['3:a=zed', '3:b=zed'], 'and an edit brings up the formula that shows it, too')
   })
   eq(errors, [], 'no page errors')
 } finally {
