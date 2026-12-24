@@ -4,6 +4,8 @@
 import type { Catalog } from '../i18n'
 
 export const it: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Questa modifica è troppo grande per essere condivisa dal vivo. È salvata in questa copia, ma gli altri non la vedranno. Le modifiche successive arrivano comunque.",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Il server di sincronizzazione non può accettare questa immagine: è troppo grande o non c’è più spazio. È salvata in questa copia, ma gli altri non la vedranno. Le modifiche successive arrivano comunque.",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "Questo documento non aveva chiavi di condivisione quando è stato aperto, quindi le copie distribuite prima non possono ritrovarsi con questa. Salvalo, poi invia a tutti una nuova copia.",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "Se questo documento è aperto anche in un’altra finestra, chiudi prima quella finestra. Salvare lì annullerebbe questa modifica.",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "Questa è una copia di sola lettura. Per seguire la sessione dal vivo, scegli il server usato dal proprietario.",
@@ -103,8 +105,6 @@ export const it: Catalog = {
   "Got it": "Ho capito",
   "What’s new →": "Novità →",
   "Read the release notes for v{v} (opens in a new tab)": "Leggi le note di rilascio della v{v} (si apre in una nuova scheda)",
-  "That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "Questa immagine è troppo grande per la condivisione dal vivo (circa 1 MB max). È salvata nella tua copia, ma i collaboratori non la vedranno, né vedranno le tue modifiche successive in questa sessione. Riapri la presentazione per continuare a condividere.",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.": "Questa modifica è troppo grande per la condivisione dal vivo (circa 1 MB max). È salvata nella tua copia, ma i collaboratori non la vedranno, né vedranno le tue modifiche successive in questa sessione. Riapri la presentazione per continuare a condividere.",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Questa sessione dal vivo è piena, quindi la tua ultima modifica non ha ancora raggiunto i collaboratori. Resta nella tua copia e verrà inviata di nuovo quando la sessione si riconnette.",
   "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "La sessione dal vivo non è riuscita a salvare la tua ultima modifica, quindi non ha ancora raggiunto i collaboratori. Resta nella tua copia e verrà inviata di nuovo quando la sessione si riconnette.",
   "Too many changes at once — live sync is catching up.": "Troppe modifiche insieme — la sincronizzazione dal vivo sta recuperando.",

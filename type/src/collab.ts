@@ -61,7 +61,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string): HTMLEl
 
 let toastEl: HTMLElement | null = null;
 let toastT: number | undefined;
-function toast(msg: string) {
+function toast(msg: string, ms = 2400) {
   if (!toastEl) {
     toastEl = el('div', 'tc-toast');
     document.body.appendChild(toastEl);
@@ -69,21 +69,22 @@ function toast(msg: string) {
   toastEl.textContent = msg;
   toastEl.classList.add('on');
   clearTimeout(toastT);
-  toastT = setTimeout(() => toastEl!.classList.remove('on'), 2400) as unknown as number;
+  toastT = setTimeout(() => toastEl!.classList.remove('on'), ms) as unknown as number;
 }
 
 function noticeText(n: SyncNotice): string {
   switch (n.code) {
     case 'too-large':
-      return n.media
-        ? 'That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.'
-        : 'That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.';
+      return t('That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.');
+    case 'picture-too-large':
+    case 'picture-room-full':
+      return t('The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.');
     case 'room-full':
-      return 'This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.';
+      return t('This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.');
     case 'storage-failed':
-      return 'The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.';
+      return t('The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.');
     case 'rate-limited':
-      return 'Too many changes at once — live sync is catching up.';
+      return t('Too many changes at once — live sync is catching up.');
   }
 }
 
@@ -234,7 +235,7 @@ export function initCollab(store: Store, editor: Editor): void {
     }
     known = now;
   });
-  session.onNotice((n) => toast(noticeText(n)));
+  session.onNotice((n) => toast(noticeText(n), 12_000)); // three sentences to read
 
   // ── the popover itself ────────────────────────────────────────────────
 

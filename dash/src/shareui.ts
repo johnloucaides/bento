@@ -125,9 +125,10 @@ export class ShareUi {
     b.classList.toggle('dx-share-wait', st === 'connecting')
     // THE WORD IS THE STATE, at every width — never a dot on its own.
     const lab = b.querySelector('.dx-share-lab')!
-    lab.textContent = st === 'live' || st === 'connecting' || st === 'viewer' ? t('Live') : t('Share')
+    const sending = st === 'live' && this.host.session.sending
+    lab.textContent = sending ? t('Sending…') : st === 'live' || st === 'connecting' || st === 'viewer' ? t('Live') : t('Share')
     b.querySelector('.dx-share-n')!.textContent = n > 0 ? String(n) : ''
-    b.title = this.buttonTitle(st, n)
+    b.title = sending ? t('Changes are on their way to the others. Keep this window open until they are through.') : this.buttonTitle(st, n)
     b.setAttribute('aria-label', `${lab.textContent} — ${b.title}`)
   }
 
@@ -402,5 +403,6 @@ export class ShareUi {
     this.watched = tr
     const prev = tr.onStatus
     tr.onStatus = (s) => { prev?.(s); this.sync() }
+    tr.onSending = () => this.sync()
   }
 }

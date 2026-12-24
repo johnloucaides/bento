@@ -22,7 +22,10 @@
 
 import type { Store, Patch } from '../store.ts'
 import type { DashDoc } from '../model.ts'
-import { DashSync, SYNC_V, DOC_NODE, LOCAL_ONLY_DOC_KEYS, committable, type Op, type SyncStateJSON } from './crdt.ts'
+import { DashSync, SYNC_V, DOC_NODE, LOCAL_ONLY_DOC_KEYS, committable, nodeSheet, rowNode, shNode, type Op, type SyncStateJSON } from './crdt.ts'
+import { packState, unpackState, type PackedState } from './packed.ts'
+import { serverOf } from '../../../kernel/src/sync/server.ts'
+import { RoomView, buildPiece, emptyState, outdated, planPieces } from './parts.ts'
 import { collabOf, copyCanWrite, mintCollab, type CollabBlock } from './online.ts'
 import { lsGet, lsJson } from '../../../kernel/src/storage.ts'
 
@@ -55,24 +58,31 @@ export type Frame = (HelloFrame | OpsFrame | NeedFrame | PresFrame | ByeFrame | 
 
 export interface Transport {
   readonly kind: string
-  send(frame: Frame): void
+  /** 'join' and 'need': an answer to someone's hello or need, which has no new edits.
+   *  'new': a snapshot with something in it that no op carries. */
+  send(frame: Frame, to?: 'join' | 'need' | 'new'): void
   close(): void
+  /** it still has to send some of this copy's snapshot */
+  readonly owes?: boolean
+  /** and is sending it: closing now leaves the others with a part */
+  readonly sending?: boolean
+  /** something that was too large to send may not be any more */
+  look?(): void
 }
 
-/** at most one notice in this time that edits were kept (refused()) */
-const KEPT_NOTICE_MS = 60_000
-
-/** Why the relay refused a frame. Only 'too-large' is PERMANENT for the frame
- *  that drew it: retrying can only reproduce the refusal. */
+/** Why the relay refused a frame. Only 'too-large' is the edit's own fault, and for
+ *  good: see `refused`. */
 export type RefusalCode = 'too-large' | 'storage-failed' | 'room-full' | 'rate-limited'
 
 export interface SyncNotice {
-  code: RefusalCode | 'patch-refused'
+  /** 'history-…': the edit history was too large for the file. Such a copy does not
+   *  merge with the others: what was edited in it may be replaced by theirs. */
+  code: RefusalCode | 'patch-refused' | 'history-not-saved' | 'history-missing' | 'still-arriving'
   /** true = the change will never reach collaborators; false = retrying */
   permanent: boolean
   /** how many ops (or patches) were abandoned */
   ops: number
-  /** the whole workbook was refused, not one edit */
+  /** a part of the workbook, not one change */
   snapshot?: boolean
 }
 
@@ -110,8 +120,11 @@ const tabActor = (): string => Math.random().toString(36).slice(2, 10)
 
 const HEARTBEAT_MS = 5000
 const PEER_TTL_MS = 13000
-/** the same request, or the same answer to it, goes out once in this time */
-const NEED_REPEAT_MS = 10_000
+/** The same request is answered once in this time: the answer to the first may still
+ *  be on its way. */
+const NEED_REPEAT_MS = 30_000
+/** An edit the relay cannot store now is tried again and again, and said once a minute. */
+const KEPT_NOTICE_MS = 60_000
 
 export class SyncSession {
   readonly actor: string
@@ -128,6 +141,8 @@ export class SyncSession {
   private peerListeners = new Set<() => void>()
   private noticeListeners = new Set<(n: SyncNotice) => void>()
   private makeExtraTransports: Array<(docId: string, onFrame: (f: Frame) => void) => Transport> = []
+  /** goes up with every edit in the log */
+  private logChanges = 0
   private forkPending = false
   /**
    * The relay may still lack what this copy has only as doc values and
@@ -149,6 +164,8 @@ export class SyncSession {
 
   /** The state did not fit in a frame: it would not the next time either. */
   private forkTooLarge = false
+  /** said that a part of the workbook does not fit: at every reconnect it still does not */
+  private saidTooLarge = false
 
   /** For the state as it is now: what to call when it is stored, or is too large to be. */
   snapshotCovers(): (tooLarge?: boolean) => void {
@@ -158,8 +175,11 @@ export class SyncSession {
       if (this.forkOwed === owed) this.forkOwed = 0
     }
   }
-  private lastKeptNotice = new Map<RefusalCode, number>()
-  private saidTooLarge = false
+
+  /** the document holds something the log does not: a window opened later gets it whole */
+  private carries = false
+  /** what the relay's room holds, from what it stored and replayed */
+  private room = new RoomView()
   private bornWithCollab = false
   private explicitShare = false
   /** the current sheet, for presence — view state, never in the document */
@@ -171,7 +191,10 @@ export class SyncSession {
     this.attach()
     this.tapStore()
     if (typeof window !== 'undefined') {
-      window.addEventListener('beforeunload', () => this.broadcast({ t: 'bye', a: this.actor }))
+      window.addEventListener('beforeunload', (e) => {
+        if (this.sending) { e.preventDefault(); e.returnValue = '' }
+        this.broadcast({ t: 'bye', a: this.actor })
+      })
     }
   }
 
@@ -191,13 +214,18 @@ export class SyncSession {
     this.explicitShare = true
   }
 
+  /** a large part of the workbook is on its way to the others */
+  get sending(): boolean {
+    return this.transports.some((t) => t.sending)
+  }
+
   /** This document is about to join a room it has not been in (another server).
    *  What it holds may exist there in nobody's log, so it introduces itself with
    *  its whole state, as a copy edited offline does. */
   rejoinAsFork() {
     this.forkPending = true
     this.forkOwed = ++this.forkCount
-    this.forkTooLarge = false // another server, another answer
+    this.forkTooLarge = this.saidTooLarge = false // another server, another answer
   }
 
   private attach() {
@@ -206,7 +234,9 @@ export class SyncSession {
     this.bornWithCollab = !!doc.collab
     this.explicitShare = false
     if (!doc.collab) void this.ensureCollab()
-    const saved = collabOf(doc)?.sync
+    const inFile = collabOf(doc)?.sync as SyncStateJSON | PackedState | { v: 'left-out' } | undefined
+    const saved = inFile?.v === 'packed' ? unpackState(inFile) : inFile
+    this.toldHistory = false
     if (saved && saved.v === SYNC_V) {
       // saved during/after a shared session: restore the CRDT state so our
       // offline edits carry real registers, relay replay dedups by version
@@ -219,12 +249,16 @@ export class SyncSession {
       this.state = new DashSync(this.actor)
       // a copy that cannot write has none by design, and sends nothing
       this.state.untracked = this.bornWithCollab && copyCanWrite(collabOf(doc)!)
+      if (inFile?.v === 'left-out' && this.state.untracked && serverOf(collabOf(doc)!.room)) this.emitNotice({ code: 'history-missing', permanent: true, ops: 0 })
     }
     this.attached = doc
-    this.forkTooLarge = false
+    this.forkTooLarge = this.saidTooLarge = false
     this.state.adopt(doc)
     this.log = []
     this.unstored.clear()
+    this.left = new Set()
+    this.carries = false
+    this.room = new RoomView()
     this.peersMap.clear()
     this.emitPeers()
     for (const tr of this.transports) tr.close()
@@ -323,6 +357,14 @@ export class SyncSession {
   private localPatches(patches: Patch[]): Patch[] {
     if (this.applying) return patches // remote application, not a local edit
     const doc = this.store.doc
+    // Its undo could only put back the part that is here, in place of the whole.
+    if (this.peersMap.size) {
+      const all = patches.length
+      patches = patches.filter((p) => !(p.op === 'setSheet' && !p.sheet && this.state.missing(p.id)))
+      if (patches.length < all) this.emitNotice({ code: 'still-arriving', permanent: true, ops: all - patches.length })
+      if (!patches.length) return patches
+    }
+    this.state.unsent = (id) => this.left.has(shNode(id))
     const added = new Map<string, Set<number>>()
     const list = patches.filter((p) => {
       if (!committable(doc, p, added)) return false
@@ -334,9 +376,11 @@ export class SyncSession {
     }
     if (!list.length) return list
     const ops = this.state.local(doc, list)
+    if (this.left.size && ops.some((o) => this.touchesLeft(o))) this.lookSoon()
     if (ops.length) {
       this.log.push(...ops)
       for (const o of ops) this.unstored.add(`${o.a}:${o.s}`)
+      this.logChanges++
       this.broadcast({ t: 'ops', a: this.actor, ops })
     }
     return list
@@ -345,17 +389,42 @@ export class SyncSession {
   /** after the store has applied a local commit: let parked remote ops land */
   private afterLocal() {
     this.state.settle(this.store.doc)
+    this.tellArriving()
     if (this.state.unsynced) {
       // a patch this engine cannot express as ops — ship the whole state
       // rather than let an edit the user believes landed reach nobody
       this.state.unsynced = false
-      this.shipSnapshot()
+      this.carries = true
+      this.forkOwed = ++this.forkCount // and at the next connection, if there is none
+      this.shipSnapshot('new')
     }
   }
 
-  private shipSnapshot() {
+  /** Rows, or whole sheets, that fitted no frame, so the others do not have them: an
+   *  edit to such a row says nothing to them. Once one changes, what the room lacks
+   *  is worked out again. */
+  private left = new Set<string>()
+  private lookTimer: ReturnType<typeof setTimeout> | null = null
+  private lookedAt = 0
+  private touchesLeft(o: Op): boolean {
+    const n = 'n' in o ? o.n : undefined, sh = 'sh' in o ? o.sh : n && n !== DOC_NODE ? nodeSheet(n) : undefined
+    if (sh === undefined) return this.left.has(DOC_NODE)
+    if (this.left.has(shNode(sh))) return true
+    const rids = o.op === 'cell' ? o.rids : o.op === 'ovr' ? o.keys.map((k) => Number(k.slice(k.indexOf(':') + 1))) : []
+    return rids.some((rid) => this.left.has(rowNode(sh, rid)))
+  }
+  private lookSoon() {
+    // it costs a walk through the whole workbook
+    this.lookTimer ??= setTimeout(() => {
+      this.lookTimer = null
+      this.lookedAt = Date.now()
+      for (const tr of this.transports) tr.look?.()
+    }, Math.max(300, this.lookedAt + 5000 - Date.now()))
+  }
+
+  private shipSnapshot(to?: 'new') {
     const s = this.snapshot()
-    this.broadcast({ t: 'snap', a: this.actor, doc: s.doc, state: s.state })
+    this.send({ t: 'snap', a: this.actor, doc: s.doc, state: s.state }, to)
   }
 
   /** register a factory for an additional transport (the online relay) */
@@ -368,6 +437,7 @@ export class SyncSession {
   }
 
   removeTransport(tr: Transport) {
+    if (tr.owes) { this.forkPending = true; this.forkOwed = ++this.forkCount } // the next connection sends the rest
     tr.close()
     this.transports = this.transports.filter((x) => x !== tr)
     this.makeExtraTransports = []
@@ -389,16 +459,15 @@ export class SyncSession {
         // tell them our vv so ops they minted before connecting flow back
         this.send({ t: 'p', a: this.actor, p: this.presence() })
         this.send({ t: 'need', a: this.actor, vv: this.state.vv })
-        this.answerNeed(f.a, f.vv)
+        this.answer(f, 'join')
         break
       }
       case 'ops':
         this.applyRemote(f.ops)
         break
-      case 'need': {
-        this.answerNeed(f.a, f.vv)
+      case 'need':
+        this.answer(f, 'need')
         break
-      }
       case 'p':
         this.touchPeer(f.a, f.p)
         break
@@ -412,15 +481,10 @@ export class SyncSession {
     }
   }
 
-  /**
-   * Send what a peer lacks, but not the same thing again soon (as the kernel does).
-   * When an edit is missing for good, because a full server refused it and its author
-   * left, each answer is followed by the same request. That went round without end,
-   * stored every answer in the room, and used up the relay's limit for real edits.
-   */
-  private answerNeed(peer: string, vv: Record<string, number>) {
-    const missing = this.state.missingFor(this.log, vv)
-    if (missing.length && this.isNew(`${peer} ${this.log.length} ${JSON.stringify(vv)}`)) this.send({ t: 'ops', a: this.actor, ops: missing })
+  /** The edits in our log that this version vector lacks. */
+  private answer(f: HelloFrame | NeedFrame, to: 'join' | 'need') {
+    const ops = this.state.missingFor(this.log, f.vv)
+    if (ops.length && this.isNew(`${f.a} ${this.logChanges} ${JSON.stringify(f.vv)}`)) this.send({ t: 'ops', a: this.actor, ops }, to)
   }
 
   private recent = new Map<string, number>()
@@ -433,11 +497,17 @@ export class SyncSession {
   }
 
   applyRemote(ops: Op[]) {
-    for (const op of ops) if (!this.log.some((o) => o.a === op.a && o.s === op.s)) this.log.push(op)
+    const logged = new Set(this.log.map((o) => `${o.a}:${o.s}`))
+    for (const op of ops) {
+      if (logged.has(`${op.a}:${op.s}`)) continue
+      logged.add(`${op.a}:${op.s}`)
+      this.logChanges += this.log.push(op)
+    }
     this.applying = true
     try {
       const res = this.state.apply(this.store.doc, ops)
       if (res.changed) this.afterRemoteChange()
+      this.tellArriving()
     } finally {
       this.applying = false
     }
@@ -515,7 +585,7 @@ export class SyncSession {
   }
 
   private touchPeer(actor: string, p: PresenceInfo) {
-    if (this.forkPending && this.localOnly() && !this.peersMap.has(actor)) this.shipSnapshot()
+    if ((this.forkPending || this.carries) && this.localOnly() && !this.peersMap.has(actor)) this.shipSnapshot()
     this.peersMap.set(actor, { ...p, actor, at: Date.now() })
     this.emitPeers()
   }
@@ -545,42 +615,65 @@ export class SyncSession {
     this.peerListeners.forEach((fn) => fn())
   }
 
+  /** What is still to come of some sheet has changed; maybe nothing else has. */
+  onArriving: (() => void) | null = null
+  private toldArriving = 0
+  private tellArriving() {
+    if (this.toldArriving === this.state.wantChanges) return
+    this.toldArriving = this.state.wantChanges
+    this.onArriving?.()
+  }
+
   // --- relay refusals -------------------------------------------------------
 
   onNotice(fn: (n: SyncNotice) => void): () => void {
     this.noticeListeners.add(fn)
+    for (const n of this.untold.splice(0)) fn(n)
     return () => this.noticeListeners.delete(fn)
   }
 
+  /** from before anyone listened */
+  private untold: SyncNotice[] = []
   private emitNotice(n: SyncNotice) {
+    if (!this.noticeListeners.size) this.untold.push(n)
     this.noticeListeners.forEach((fn) => fn(n))
   }
 
+  /** when each kind of refusal that keeps the edit was last told */
+  private lastKept = new Map<RefusalCode, number>()
+
   /**
-   * The relay refused a frame. A full room or failed storage is not the edit's
-   * fault: it stays in the log, and the next reconnect sends it again. Ops that are
-   * too large can never be delivered, so they leave the resend log — otherwise every peer `need`
-   * re-offers them, they are re-sent and re-refused forever. The price is real
-   * and cannot be undone: this document keeps the change, remote replicas
-   * never see it. So only the exact ops of the named frame are dropped, never
-   * a range, and never anything when the frame could not be identified.
+   * The relay refused a frame. An op that is too large will be refused for ever. It can
+   * neither stay in the log (every catch-up would send it again) nor just leave it: the
+   * others apply one person's ops in order, so everything this person did afterwards
+   * would wait for it. A `nop` takes its place, under its number, and the change stays
+   * here. A full room or failed storage is not the edit's fault: it stays in the log,
+   * and the next reconnect sends it.
    */
   refused(code: RefusalCode, ops: Op[] | null, opts?: { snapshot?: boolean }) {
-    const doomed = ops ?? []
-    if (doomed.length && code === 'too-large') {
-      const keys = new Set(doomed.map((o) => `${o.a}:${o.s}`))
-      this.log = this.log.filter((o) => !keys.has(`${o.a}:${o.s}`))
+    const doomed = (ops ?? []).filter((o) => o.op !== 'nop')
+    // once it is made small, the others need the row or the sheet itself
+    if (code === 'too-large') for (const o of doomed) {
+      if (o.op === 'ins') this.left.add(o.n)
+      else if (o.op === 'rins') for (const rid of o.rids) this.left.add(rowNode(o.sh, rid))
     }
-    // A large workbook is refused whole every time it is offered: say so once.
+    if (ops?.length && !doomed.length) return // it would refuse anything
+    if (code !== 'too-large') {
+      const now = Date.now(), last = this.lastKept.get(code)
+      if (last !== undefined && Math.abs(now - last) < KEPT_NOTICE_MS) return
+      this.lastKept.set(code, now)
+    } else if (doomed.length) {
+      const keys = new Set(doomed.map((o) => `${o.a}:${o.s}`))
+      const nops: Op[] = doomed.map(({ a, s, l }) => ({ a, s, l, op: 'nop' }))
+      this.log = [...this.log.filter((o) => !keys.has(`${o.a}:${o.s}`)), ...nops]
+      this.logChanges++
+      this.carries = true
+      this.send({ t: 'ops', a: this.actor, ops: nops })
+      if (!doomed.some((o) => o.a === this.actor)) return // another window's edit: that window says so
+    }
     if (opts?.snapshot && code === 'too-large') {
       if (this.saidTooLarge) return
       this.saidTooLarge = true
-    }
-    // a kept edit is refused again at each reconnect: say so once a minute
-    if (code !== 'too-large') {
-      const now = Date.now(), last = this.lastKeptNotice.get(code)
-      if (last !== undefined && Math.abs(now - last) < KEPT_NOTICE_MS) return
-      this.lastKeptNotice.set(code, now)
     }
     this.emitNotice({ code, permanent: code === 'too-large', ops: doomed.length, ...(opts?.snapshot ? { snapshot: true } : {}) })
   }
@@ -618,12 +711,52 @@ export class SyncSession {
     if (wait.length) state.wait = JSON.parse(JSON.stringify(wait)) as Op[]
   }
 
+  /** The relay stored this, or replayed it. */
+  held(f: Frame | { t: 'state'; doc: DashDoc; state: SyncStateJSON } | null) {
+    if (!f) this.room = new RoomView()
+    else if (f.t === 'ops') this.room.ops(f.ops)
+    else if (f.t === 'state' && f.state?.v === SYNC_V) this.room.state(f.state, f.doc, true)
+    else if (f.t === 'snap' && f.state?.v === SYNC_V) this.room.state(f.state, f.doc, true)
+  }
+
+  roomLacks(): boolean {
+    const got = planPieces(this.state, this.store.doc, this.room)
+    return got.plans.length > 0 || got.more || got.left.size > 0 || this.state.waiting().some((o) => !this.room.hasEdit(o))
+  }
+
+  /** The snapshot of a workbook too large for one frame, as frames that fit (parts.ts).
+   *  `whole`: everything, and `mark`, which then covers every edit before them. */
+  pieces(whole: boolean): { frames: Frame[]; mark?: { doc: DashDoc; state: SyncStateJSON }; left: number; more?: boolean } | null {
+    const S = this.state, doc = this.store.doc
+    whole &&= S.complete && !Object.keys(S.after).length
+    let got = planPieces(S, doc, whole ? null : this.room)
+    if (whole && got.left.size) { whole = false; got = planPieces(S, doc, this.room) } // only the room has it all
+    this.left = got.left
+    // Edits that wait here for another one are in no row or sheet yet.
+    const wait = S.waiting().filter((o) => !this.room.hasEdit(o))
+    const waiting = { t: 'snap', a: this.actor, doc: { docId: doc.docId, sheets: [] } as unknown as DashDoc, state: { ...emptyState(S, {}), wait } } as const
+    return {
+      frames: [...got.plans.map((plan) => ({
+        t: 'snap', a: this.actor, pv: SYNC_V,
+        stale: () => outdated(S, doc, plan),
+        toJSON(this: SnapFrame) { const p = buildPiece(S, doc, plan); Object.assign(this, p); return { t: 'snap', a: this.a, pv: SYNC_V, ...(whole ? { w: 1 } : {}), ...p } },
+      } as unknown as Frame)), ...(wait.length ? [{ ...waiting, pv: SYNC_V }] : [])],
+      left: got.left.size,
+      more: got.more,
+      ...(whole ? { mark: { doc: { docId: doc.docId, sheets: [] } as unknown as DashDoc, state: emptyState(S, S.vv) } } : {}),
+    }
+  }
+
   applySnapshot(rdoc: DashDoc, rstate: SyncStateJSON) {
     if (!rstate || rstate.v !== SYNC_V) return // pre-v1 / foreign room snapshot
     this.applying = true
     try {
       const res = this.state.mergeSnapshot(this.store.doc, rdoc, rstate)
-      if (res.changed) this.afterRemoteChange()
+      if (res.changed) {
+        this.carries = true // none of it is in the log
+        this.afterRemoteChange()
+      }
+      this.tellArriving()
     } finally {
       this.applying = false
     }
@@ -668,36 +801,40 @@ export class SyncSession {
    * Stamp the CRDT state into doc.collab.sync so the SAVED file can rejoin as
    * a true fork later. Called before every write (saving.ts stampSync).
    *
-   * The state is O(edits), but a long session with a big paste can still make
-   * it large, and it rides inside the FILE. Past the budget it is left out:
-   * the copy then rejoins as a fresh adopt, whose edits do not merge with
-   * copies made earlier, and the server dialog says so (`untracked`). A workbook
-   * that will not open is a worse outcome.
+   * The state is O(edits), and it rides inside the FILE. Past the budget it is
+   * written in runs (packed.ts), which makes a filled column or a paste a few
+   * hundred bytes. Past the second budget it is left out: the copy then rejoins as
+   * a fresh adopt, and what is edited in it does not merge with the other copies.
+   * The person is told, now and when the file is opened again. A workbook that will
+   * not open is a worse outcome.
    */
-  stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET) {
+  stampInto(doc: DashDoc, budget = SYNC_STAMP_BUDGET, packedBudget = SYNC_PACKED_BUDGET) {
     const c = doc.collab as CollabBlock | undefined
     // Always, also with sharing off: an edit saved without a state can never be merged.
     if (!c) return
     const state = this.state.toFile()
     this.addWaiting(state)
-    const bytes = JSON.stringify(state).length
-    if (bytes > budget) {
-      delete c.sync
-      console.warn(`[bento-sync] sync state is ${(bytes / 1024 / 1024).toFixed(1)} MB — not stamped into the file`)
-      return
-    }
-    c.sync = state
+    if (JSON.stringify(state).length <= budget) { c.sync = state; return }
+    const packed = packState(state)
+    const bytes = JSON.stringify(packed).length
+    if (bytes <= packedBudget) { c.sync = packed; return }
+    c.sync = { v: 'left-out' }
+    console.warn(`[bento-sync] sync state is ${(bytes / 1024 / 1024).toFixed(1)} MB — not stamped into the file`)
+    if (this.toldHistory || !serverOf(c.room) || !copyCanWrite(c)) return
+    this.toldHistory = true
+    this.emitNotice({ code: 'history-not-saved', permanent: true, ops: 0 })
   }
+  private toldHistory = false
 
   // --- plumbing -------------------------------------------------------------
 
-  private send(frame: Frame) {
+  private send(frame: Frame, to?: 'join' | 'need' | 'new') {
     const stamped = { ...frame, pv: SYNC_V }
     for (const tr of this.transports) {
       // Ops are sent from inside `store.commit`, BEFORE the document changes,
       // so a throw here (a frame too big to post) lost the user's own edit. The
       // ops stay in the log, and a peer that notices the gap asks for them.
-      try { tr.send(stamped) } catch (e) { console.warn(`[bento-sync] ${tr.kind} send failed`, e) }
+      try { tr.send(stamped, to) } catch (e) { console.warn(`[bento-sync] ${tr.kind} send failed`, e) }
     }
   }
 
@@ -712,3 +849,6 @@ export class SyncSession {
  * would make the format pay for a feature the file does not need to open.
  */
 export const SYNC_STAMP_BUDGET = 2 * 1024 * 1024
+/** In runs: some 400,000 cells that were each edited on their own, or millions that
+ *  were filled or pasted. */
+export const SYNC_PACKED_BUDGET = 8 * 1024 * 1024

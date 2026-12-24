@@ -1519,6 +1519,20 @@ The first jlbento release (docs/jlbento-releases.md).
   Start still sits on its Start day, and a journal entry still sits on its own
   date. The line above the grid states the order, for example "Dated by the
   journal date, then Due, Start."
+- **Large changes reach the others in a live session.** A very long text or a
+  large space that was changed offline used to be refused by the sync server,
+  sometimes without a word, and everything you changed after it stayed with you
+  too. They now go out in parts. One block that is too large even so stays in
+  your copy, spaces tells you, and your later changes still arrive.
+  Make it smaller and it arrives too, also after you saved and reopened the
+  space. Closing the window while parts are on their way asks first.
+- **The message says what happened.** A block too large to send was reported as
+  if it only took longer. A picture over 8 MB, or one the server has no space
+  for, is now reported too.
+- **Large pictures cross between two windows of one space** on the same
+  computer, also with no sync server.
+- **A full live session recovers,** and people who join no longer make everyone
+  send everything again.
 
 ## [0.1.0] — 2026-08-03
 

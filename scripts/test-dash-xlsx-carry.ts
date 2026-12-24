@@ -38,8 +38,8 @@
 
 import { readFileSync } from 'node:fs'
 import { writeZip } from '../dash/src/zip.ts'
-import { importXlsx, exportXlsx, installNames, liveFormula } from '../dash/src/xlsx.ts'
-import { readCell } from '../dash/src/store.ts'
+import { importXlsx, exportXlsx, importPatches, installNames, liveFormula } from '../dash/src/xlsx.ts'
+import { Store, readCell } from '../dash/src/store.ts'
 import { parseDoc, type DashDoc, type TableSheet } from '../dash/src/model.ts'
 import { readFrozen } from '../dash/src/rowcol.ts'
 
@@ -564,6 +564,17 @@ const over = (s: TableSheet, key: string): Record<string, unknown> =>
 
 console.log('\nBOTH import doors ask for names, and BOTH install them')
 {
+  const store = new Store({ format: 'bento/dash', version: 1, docId: 'x', title: 'T', sheets: [] } as unknown as DashDoc)
+  store.commit({ op: 'setTitle', title: 'Before' })
+  const sheets = store.doc.sheets.length
+  store.commit(importPatches(store.doc, [{ id: 'imp', name: 'imp', kind: 'canvas', cells: {} } as never], { Tax: { v: 0.2 } } as never))
+  ok(store.doc.sheets.length === sheets + 1 && store.doc.names?.Tax?.v === 0.2, 'an import puts its sheets and names in')
+  store.undo()
+  ok(store.doc.sheets.length === sheets && !store.doc.names?.Tax, 'one undo takes them out')
+  store.undo()
+  ok(store.doc.title !== 'Before', 'and what was done before the import can still be undone')
+}
+{
   // THE CALLER CHECK, and here it guards a contract rather than a feature.
   // `names: true` is opt-in because the gate TRUSTS the table: `liveFormula`
   // lets a formula go live when every bare word it mentions is a name the
@@ -586,8 +597,9 @@ console.log('\nBOTH import doors ask for names, and BOTH install them')
   for (const f of ['main.ts', 'dropopen.ts']) {
     const code = src(f)
     ok(/names:\s*true/.test(code), `${f} asks importXlsx to carry defined names`)
-    ok(code.includes('installNames('),
+    ok(/store\.commit\(importPatches\([^)]*r\.names\)\)/.test(code),
       `and ${f} INSTALLS them — asking without installing is finding 4 with extra steps`)
+    ok(!/doc\.sheets\.push\(/.test(code), `and ${f} puts no sheet in the document past the patches: nobody else would get it`)
   }
 }
 

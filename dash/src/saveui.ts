@@ -95,14 +95,14 @@ const clone = (doc: DashDoc): DashDoc => JSON.parse(JSON.stringify(doc)) as Dash
 
 let toastTimer: number | undefined
 
-export function toast(message: string): void {
+export function toast(message: string, ms = Math.max(3600, message.length * 50)): void {
   document.querySelector('.dxs-toast')?.remove()
   const el = document.createElement('div')
   el.className = 'dxs-toast'
   el.textContent = message
   document.body.appendChild(el)
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => el.remove(), Math.max(3600, message.length * 50)) // long enough to read
+  toastTimer = window.setTimeout(() => el.remove(), ms)
 }
 
 /**

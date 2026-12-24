@@ -100,6 +100,22 @@ pre-1.0.
 - **A large picture that could not be sent goes out later by itself,** without
   waiting for your next edit. A picture download that hangs is given up and tried
   again.
+- **Large changes reach the others in a live session.** A very long text, a slide
+  pasted with several of them, or a large deck that was changed offline used to
+  be refused by the sync server, sometimes without a word, and everything you
+  changed after it stayed with you too. They now go out in parts. One item that
+  is too large even so stays in your copy, slides tells you, and your later
+  changes still arrive. Make it smaller and it arrives too, also after you saved
+  and reopened the deck. Closing the window while parts are on their way asks
+  first.
+- **A picture the sync server can't take is reported.** That is one over 8 MB, or
+  any when the session has no space left. Before, the others saw an empty box and
+  you saw nothing. Pictures that were in the file already are not mentioned.
+- **Large pictures cross between two windows of one deck** on the same computer,
+  also with no sync server.
+- **A full live session recovers.** Very large decks filled the server's space for
+  a session and it never got any back. slides now clears what is no longer
+  needed, and people who join no longer make everyone send everything again.
 
 ## [1.3.3] — 2026-12-20
 

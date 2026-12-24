@@ -7,9 +7,21 @@
 import type { Catalog } from '../i18n.ts'
 
 export const ja: Catalog = {
+  "This sheet is still arriving, so it can’t be deleted yet. Delete it once it is complete.": "このシートはまだ受信中のため、削除できません。すべて届いてから削除してください。",
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "この変更は大きすぎてライブ共有できません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "この文書は開いたときに共有用の鍵を持っていなかったため、以前に渡したコピーはこの文書と合流できません。保存してから、全員に新しいコピーを送ってください。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "この文書を別のウィンドウでも開いている場合は、先にそのウィンドウを閉じてください。そちらで保存すると、この変更が元に戻ります。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "これは閲覧専用のコピーです。ライブセッションに追従するには、所有者が使っているサーバーを設定してください。",
+  "This workbook’s edit history is too large to save with it. If you edit this file while it is not live, the others’ versions may replace those edits when it reconnects.": "このブックの編集履歴は大きすぎて、一緒に保存できません。ライブでないときにこのファイルを編集すると、再接続時にその編集がほかの人の内容に置き換えられることがあります。",
+  "This file was saved without its edit history, which was too large. Edits made in it while it was not live may be replaced by the others’ versions. Keep a copy of the file until you have checked them.": "このファイルは、編集履歴が大きすぎたため、履歴なしで保存されました。ライブでない間に行った編集は、ほかの人の内容に置き換えられることがあります。確認が済むまで、ファイルのコピーを残しておいてください。",
+  "“{sheet}” is not complete here yet. Rows still to come: {n}. They arrive while whoever added them has this workbook open.": "「{sheet}」はここではまだ揃っていません。これから届く行: {n}。追加した人がこのブックを開いている間に届きます。",
+  "“{sheet}” is not complete here yet. Cells still to come: {n}. They arrive while whoever added them has this workbook open.": "「{sheet}」はここではまだ揃っていません。これから届くセル: {n}。追加した人がこのブックを開いている間に届きます。",
+  "“{sheet}” is not complete here. Rows too large to send live: {n}. Ask whoever added them for a new copy.": "「{sheet}」はここでは揃っていません。大きすぎてライブで送信できない行: {n}。追加した人に新しいコピーを頼んでください。",
+  "“{sheet}” is not complete here. Cells too large to send live: {n}. Ask whoever added them for a new copy.": "「{sheet}」はここでは揃っていません。大きすぎてライブで送信できないセル: {n}。追加した人に新しいコピーを頼んでください。",
+  "Sending…": "送信中…",
+  "Changes are on their way to the others. Keep this window open until they are through.": "変更をほかの人に送信しています。届くまでこのウィンドウを開いたままにしてください。",
   "Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.": "このブックの一部は大きすぎてライブで送信できないため、他の人には全部が届いていない可能性があります。新しいコピーを送ってください。",
   "Server": "サーバー",
   "No server set": "サーバー未設定",
@@ -1015,10 +1027,6 @@ export const ja: Catalog = {
   "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "このファイルは大きすぎて、このブラウザーでは開けません。ドキュメントは約 {n} MB で、上限は約 536 MB です。内容はすべてファイルに残っています。",
   "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "このドキュメントは大きくなりすぎたため保存できません。約 536 MB を超えるファイルは、もう一度開くことができません。何も書き込んでいないので、ディスク上のファイルは元のままです。画像などの大きな内容を削除または縮小してから、もう一度保存してください。",
   "Not saved": "保存されていません",
-  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "このブックは大きすぎて一度にライブ共有できません。変更はあなたのコピーに保存されていますが、いま参加した人はブック全体を受け取れない可能性があります。",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "この変更はライブ共有には大きすぎます（上限は約 1 MB）。自分のコピーには保存されますが、共同編集者にはこの変更も、このセッションでの以降の変更も表示されません。共有を続けるには、ブックを開き直してください。",
   "That change was not made: a collaborator has just deleted the row or column.": "この変更は行われませんでした。共同編集者が行または列を削除したところです。",
-  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
-  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "ライブセッションが最新の変更を保存できなかったため、まだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
   "Too many changes at once — live sync is catching up.": "変更が多すぎます — ライブ同期が追いついています。",
 }

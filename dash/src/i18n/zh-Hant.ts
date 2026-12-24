@@ -7,9 +7,21 @@
 import type { Catalog } from '../i18n.ts'
 
 export const zhHant: Catalog = {
+  "This sheet is still arriving, so it can’t be deleted yet. Delete it once it is complete.": "此工作表仍在接收中，暫時無法刪除。請在完整後再刪除。",
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此變更太大，無法即時共用。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "即時工作階段無法儲存你的最新變更，因此尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
   "This document had no sharing keys when it was opened, so copies handed out before cannot meet this one. Save it, then send everyone a new copy.": "此文件開啟時沒有共用金鑰，因此先前分發的副本無法與它會合。請先儲存，再傳送一份新副本給每個人。",
   "If this document is also open in another window, close that window first. Saving there would undo this change.": "如果此文件也在另一個視窗中開啟，請先關閉那個視窗。在那裡儲存會還原這次變更。",
   "This is a view-only copy. To follow the live session, set the server its owner uses.": "這是僅供檢視的副本。要跟隨即時工作階段，請設定其擁有者使用的伺服器。",
+  "This workbook’s edit history is too large to save with it. If you edit this file while it is not live, the others’ versions may replace those edits when it reconnects.": "此活頁簿的編輯歷程太大，無法隨檔案一起儲存。如果在非即時狀態下編輯此檔案，重新連線時這些編輯可能會被其他人的版本取代。",
+  "This file was saved without its edit history, which was too large. Edits made in it while it was not live may be replaced by the others’ versions. Keep a copy of the file until you have checked them.": "此檔案儲存時未包含編輯歷程，因為它太大了。在非即時狀態下所做的編輯可能會被其他人的版本取代。請保留一份檔案副本，直到您核對完畢。",
+  "“{sheet}” is not complete here yet. Rows still to come: {n}. They arrive while whoever added them has this workbook open.": "「{sheet}」在這裡尚未完整。尚未送達的列數：{n}。新增者開啟此活頁簿時，它們會陸續送達。",
+  "“{sheet}” is not complete here yet. Cells still to come: {n}. They arrive while whoever added them has this workbook open.": "「{sheet}」在這裡尚未完整。尚未送達的儲存格數：{n}。新增者開啟此活頁簿時，它們會陸續送達。",
+  "“{sheet}” is not complete here. Rows too large to send live: {n}. Ask whoever added them for a new copy.": "「{sheet}」在這裡並不完整。太大而無法即時傳送的列數：{n}。請向新增者索取一份新副本。",
+  "“{sheet}” is not complete here. Cells too large to send live: {n}. Ask whoever added them for a new copy.": "「{sheet}」在這裡並不完整。太大而無法即時傳送的儲存格數：{n}。請向新增者索取一份新副本。",
+  "Sending…": "正在傳送…",
+  "Changes are on their way to the others. Keep this window open until they are through.": "變更正在傳送給其他人。全部送達之前請保持此視窗開啟。",
   "Part of this workbook is too large to send live, so the others may not have all of it. Send them a new copy.": "此活頁簿的一部分太大，無法即時傳送，其他人可能沒有收到全部內容。請傳送一份新副本給他們。",
   "Server": "伺服器",
   "No server set": "未設定伺服器",
@@ -1015,10 +1027,6 @@ export const zhHant: Catalog = {
   "This file is too large for this browser to open: its document is about {n} MB, and the limit is about 536 MB. Everything is still in the file.": "此檔案太大，這個瀏覽器無法開啟：其中的文件約 {n} MB，上限約為 536 MB。所有內容仍在檔案中。",
   "This document has become too large to save: a file over about 536 MB could not be opened again. Nothing was written, so the file on disk is as it was. Remove or shrink pictures or other large content, then save again.": "此文件已變得太大，無法儲存：超過約 536 MB 的檔案將無法再次開啟。未寫入任何內容，磁碟上的檔案維持原樣。請刪除或縮小圖片等較大的內容，然後重新儲存。",
   "Not saved": "未儲存",
-  "This workbook is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole workbook.": "此活頁簿太大，無法一次即時共用。你的變更已儲存在你的副本中，但現在加入的協作者可能收不到完整的活頁簿。",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the workbook to keep sharing.": "此變更太大，無法即時共用（上限約 1 MB）。它已儲存在你的副本中，但協作者不會看到它，也不會看到你在本次工作階段中之後的變更。請重新開啟活頁簿以繼續共用。",
   "That change was not made: a collaborator has just deleted the row or column.": "此變更未生效：協作者剛剛刪除了此列或此欄。",
-  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
-  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "即時工作階段無法儲存你的最新變更，因此尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
   "Too many changes at once — live sync is catching up.": "變更太多 — 即時同步正在追趕。",
 }

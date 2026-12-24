@@ -7,10 +7,8 @@
 //   slides/node_modules/.bin/esbuild scripts/test-sync-vouch.ts --bundle --platform=node --format=esm \
 //     --outfile="$TMPDIR/test-sync-vouch.mjs" && node "$TMPDIR/test-sync-vouch.mjs"
 //
-// Bundled, not run directly: kernel/src/sync/online.ts uses constructor
-// parameter properties, which node's strip-only loader rejects — the reason
-// dash's twin avoids that syntax, and the reason no rig had ever driven the
-// kernel transport before this one. Same pattern as test-sanitize.ts.
+// Bundled, not run directly: it loads slides' store, whose imports name no file
+// extension. Same pattern as test-sanitize.ts.
 //
 // WHAT THIS PROVES, and why it exists as its own rig. The relay stamps a
 // fanned-out frame with exactly what it verified (scripts/test-relay-auth.ts
@@ -412,20 +410,20 @@ for (const [name, Transport] of [['kernel', KernelTransport], ['dash', DashTrans
     await w.connect()
     await wait(600)
     const first = await w.frames()
-    ok(first.length === 1 && first[0].join() === '1,2,3', `${label}: the waiting edits go once, in one frame (${JSON.stringify(first)})`)
+    ok(first.length === 2 && first.every((f) => f.join() === '1,2,3'), `${label}: the waiting edits go in one frame, and once more after a snapshot that makes room (${JSON.stringify(first)})`)
     ok(w.s.log.length === 3, `${label}: they stay in the log (${w.s.log.length})`)
     ok(w.notices.length === 1 && w.notices[0].code === 'room-full' && w.notices[0].permanent === false, `${label}: the notice says they are kept (${JSON.stringify(w.notices)})`)
     await wait(1200)
     // the transport opens any new socket itself, so look at the last one made
-    ok((await w.frames()).length === 1 && FakeSocket.last === w.sockets[0], `${label}: with nothing else happening, nothing more is sent and there is no reconnect`)
+    ok((await w.frames()).length === 2 && FakeSocket.last === w.sockets[0], `${label}: with nothing else happening, nothing more is sent and there is no reconnect`)
     // spaced out, so the transport cannot fold them into one frame by itself
     for (let i = 0; i < 20; i++) { need(w, 'new-copy', {}); await wait(100) }
     await wait(600)
-    ok((await w.frames()).length === 2, `${label}: the same request 20 times is answered once (${(await w.frames()).length - 1})`)
+    ok((await w.frames()).length === 3, `${label}: the same request 20 times is answered once (${(await w.frames()).length - 2})`)
     // an older copy asks again each time it gets something, with what it has by then
     for (let i = 1; i <= 20; i++) { need(w, 'old-copy', { other: i }); await wait(i % 5 ? 0 : 150) }
     await wait(700)
-    const asked = (await w.frames()).length - 2
+    const asked = (await w.frames()).length - 3
     ok(asked >= 1 && asked <= 20, `${label}: 20 different requests: at most one frame each (${asked})`)
     const after = (await w.frames()).length
     await wait(1500)
@@ -497,7 +495,7 @@ for (const [name, Transport] of [['kernel', KernelTransport], ['dash', DashTrans
     for (let i = 0; i < 20; i++) { hello('new-copy'); await wait(100) }
     await wait(600)
     const n = (await w.frames()).length - before
-    ok(before === 1 && n === 1, `${label}: the same hello 20 times is answered once (${n})`)
+    ok(before === 2 && n === 1, `${label}: the same hello 20 times is answered once (${n})`)
     const mid = (await w.frames()).length
     hello('other-copy')
     await wait(400)
@@ -509,12 +507,7 @@ for (const [name, Transport] of [['kernel', KernelTransport], ['dash', DashTrans
     w.edit('one')
     await w.connect()
     await wait(600)
-    ok(w.s.log.length === 0 && w.notices[0]?.code === 'too-large' && w.notices[0].permanent === true, `${label}: it leaves the log, and the notice says it won't be shared`)
-    for (let i = 0; i < 5; i++) need(w, 'new-copy', { other: i })
-    await wait(1200)
-    ok((await w.frames()).length === 1, `${label}: it is never sent again`)
-    // what its notice says: later changes in this session wait behind it for
-    // everyone else; a reopened deck (a new session) goes through
+    ok(w.s.log.length === 1 && (w.s.log[0] as unknown as { op: string }).op === 'nop' && w.notices.length === 1 && w.notices[0].code === 'too-large' && w.notices[0].permanent === true, `${label}: only its number stays in the log, and the notice says once that it won't be shared`)
     const { SyncState } = await import('../slides/src/sync/crdt.ts')
     const peer = new SyncState('peer') as unknown as { apply(d: unknown, o: unknown[]): void; gappedActors: string[] }
     const seen = newDoc() as unknown as { docId: string; title: string }
@@ -524,14 +517,10 @@ for (const [name, Transport] of [['kernel', KernelTransport], ['dash', DashTrans
     await wait(400)
     // every edit frame after the refused one, as the relay stored it
     const edits = async (x: typeof w) => (await Promise.all(x.sockets.flatMap((ws) => ws.sent).filter((t) => (JSON.parse(t) as { p?: number }).p === 1).map(open))).flatMap((f) => f.ops)
-    peer.apply(seen, (await edits(w)).filter((o) => o.s > 1))
-    ok(seen.title !== 'two' && peer.gappedActors.includes(w.s.actor), `${label}: a later change in the same session waits behind it`)
-    const again = await world('ack')
-    again.edit('three')
-    await again.connect()
-    await wait(400)
-    peer.apply(seen, await edits(again))
-    ok(seen.title === 'three', `${label}: a reopened deck's changes go through (${seen.title})`)
+    const later = (await edits(w)).slice(1) as unknown as Array<{ s: number; v?: string }>
+    ok(later.every((o) => o.v !== 'one'), `${label}: it is never sent again`)
+    peer.apply(seen, later)
+    ok(seen.title === 'two' && !peer.gappedActors.length, `${label}: later changes in the same session do not wait for it (${seen.title})`)
   }
   KernelTransport.ACK_WAIT_MS = ackWait
   FakeSocket.relay = null

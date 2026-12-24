@@ -596,7 +596,7 @@ const cell = (r: Replica, a1: string, sheet = 'c1'): CanvasCell | undefined => c
   ok(names(B) === 'new', `goes from the others (${names(B)})`)
   const seq = A.state.vv.A
   const ops = A.undo()
-  ok(names(A) === 'c1,c2,t1,big' && !ops.some((o) => JSON.stringify(o).length > 1_250_000) && A.state.untracked && A.state.unsynced, 'comes back here, is not sent as an op, and the dialog can say that copies differ')
+  ok(names(A) === 'c1,c2,t1,big' && !ops.some((o) => JSON.stringify(o).length > 1_250_000) && A.state.unsynced, 'comes back here, and is not sent as an op')
   ok(ops.map((o) => o.s).join() === ops.map((_, i) => seq + 1 + i).join(), 'and no number is left out, which the others would wait for')
   B.receive(ops)
   ok(names(B) === 'c1,c2,t1', `the others get back what fits (${names(B)})`)

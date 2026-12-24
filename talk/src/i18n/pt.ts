@@ -11,6 +11,10 @@
 import type { Catalog } from '../i18n.ts'
 
 export const pt: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Essa alteração é grande demais para compartilhar ao vivo. Ela está salva nesta cópia, mas os outros não a verão. As alterações seguintes continuam chegando a eles.",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "O servidor de sincronização não pode aceitar essa imagem: ela é grande demais ou não há mais espaço. Ela está salva nesta cópia, mas os outros não a verão. As alterações seguintes continuam chegando a eles.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Esta sessão ao vivo está cheia, então sua última alteração ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "A sessão ao vivo não conseguiu armazenar sua última alteração, então ela ainda não chegou aos colaboradores. Ela fica guardada na sua cópia e será enviada de novo quando a sessão se reconectar.",
   "(edited)": "(editado)",
   "1 reply": "1 resposta",
   "1 reply · last reply {time}": "1 resposta · última resposta {time}",
@@ -149,12 +153,10 @@ export const pt: Catalog = {
   "Talk JSON copied": "JSON da conversa copiado",
   "Talk replaced": "Conversa substituída",
   "Talk with other copies of this file in real time, end-to-end encrypted": "Converse em tempo real com outras cópias deste arquivo, com criptografia de ponta a ponta",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "Essa alteração é grande demais para compartilhar ao vivo (máx. cerca de 1 MB). Ela fica salva na sua cópia, mas os colaboradores não a verão.",
   "That is not a bento/talk document.": "Isso não é um documento do bento/talk.",
   "The browser did not allow copying.": "O navegador não permitiu copiar.",
   "The bytes of this file are not in this copy.": "O conteúdo deste arquivo não está nesta cópia.",
   "The conversation so far, with no way back in": "A conversa até aqui, sem como voltar a entrar",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "A sessão ao vivo não conseguiu armazenar essa alteração. Ela fica salva na sua cópia, mas os colaboradores não a verão.",
   "The live session refused a change. It’s saved in your copy.": "A sessão ao vivo recusou uma alteração. Ela fica salva na sua cópia.",
   "The next save writes this talk unencrypted: anyone who has the file can read it.": "O próximo salvamento grava esta conversa sem criptografia: qualquer pessoa que tenha o arquivo pode lê-la.",
   "The passwords do not match.": "As senhas não coincidem.",
@@ -173,7 +175,6 @@ export const pt: Catalog = {
   "This is a reading copy: the conversation as it was saved. Nothing you do here changes it.": "Esta é uma cópia de leitura: a conversa como foi salva. Nada do que você fizer aqui a altera.",
   "This is a view-only copy. It follows the talk live but cannot write to it.": "Esta é uma cópia somente para visualização. Ela acompanha a conversa ao vivo, mas não pode escrever nela.",
   "This is the latest version.": "Esta é a versão mais recente.",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "Esta sessão ao vivo ficou sem espaço. Sua alteração fica salva na sua cópia, mas os colaboradores não a verão.",
   "This talk is live. Every copy of this file that is open joins it, end-to-end encrypted: the relay passes sealed messages it cannot read.": "Esta conversa está ao vivo. Toda cópia aberta deste arquivo entra nela, com criptografia de ponta a ponta: o retransmissor repassa mensagens lacradas que ele não consegue ler.",
   "This talk is locked": "Esta conversa está bloqueada",
   "This talk is password-protected. Every save and every copy is written encrypted.": "Esta conversa é protegida por senha. Cada salvamento e cada cópia são gravados criptografados.",

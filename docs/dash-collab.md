@@ -262,11 +262,9 @@ alternative costs the numbers.
 
 ### 6.5 Row ORDER after an offline fork merge
 
-Two copies edited offline and merged by snapshot exchange (rather than by op
-log) reconcile their row order by a symmetric interleave — an element only one
-side has goes first, and a genuine conflict breaks on (birth stamp, rid). Both
-sides land on the same order; it is not necessarily the order either side
-intended. Op-based sessions are unaffected: they order by key.
+Rows that a snapshot brings are placed by their key, as an insert that arrives as an
+op is. (Until 2026-12 the two orders were interleaved instead; an older version still
+does that.)
 
 Two copies adopted at *different points* in a file's history disagree about
 which rows were baseline. Their baselines are merged (symmetrically) so both
@@ -281,17 +279,45 @@ entries in the sync state, and in `collab.sync` if the file is saved during the
 session. Bulk data arrives through IMPORT in practice, and import creates a
 whole SHEET, whose insert carries its rows wholesale for one op.
 
-The session refuses to stamp a sync state larger than `SYNC_STAMP_BUDGET`
-(2 MB) into the file. Such a copy rejoins as a fresh adopt: it loses two-way
-fork merge and loses nothing else.
+A sync state larger than `SYNC_STAMP_BUDGET` (2 MB) goes into the file in runs
+(`packed.ts`, `{v:'packed',…}`): neighbouring rows with one stamp take one entry.
+Older versions read that as no history. If it is larger than `SYNC_PACKED_BUDGET`
+(8 MB) even so, it is left out and the file says that (`{v:'left-out'}`). Such a
+copy rejoins as a fresh adopt, and **edits made in it offline are replaced** by
+the versions of the others wherever the room has an edit of the same cell. The
+person is told at the save (`history-not-saved`) and at the next opening
+(`history-missing`).
 
-### 6.7 Ops too large for the relay
+### 6.7 What does not fit a frame of the relay
 
-A sheet insert carries the whole sheet. Past the relay's frame ceiling it is
-refused, the session drops those exact ops from the resend log (or they loop
-forever), and the user is told. The local document keeps the change; peers
-never see it. Sharing a workbook whose import exceeds the frame budget means
-sending the file, not the ops.
+- **One gesture over many cells or rows** becomes several ops of about 350 KB with
+  one stamp.
+- **A new sheet over 1.2 MB** has no op. It gets its place and its stamp, and its
+  content travels in pieces of the snapshot (`parts.ts`). As inserted rows it would
+  cost a record per row for ever; this way it costs none.
+- **A workbook whose snapshot does not fit** travels in the same pieces: only what
+  the room lacks of it, worked out from the stamps of what the room replays. When
+  the room has grown past 32 MB, all of it, followed by an empty snapshot that lets
+  the relay drop everything older.
+- **One value over about 1.4 MB** cannot be sent. A `nop` takes the op's place, so
+  that later ones are not held up, and its author is told. A row or a cell too large
+  for a piece is left out of it, never the rows beside it.
+
+A piece is an ordinary snapshot of some rows, so older versions merge it. The row
+before and the row after each run come along: an older version places rows by their
+neighbours. A piece is read when it is sent, because edits go ahead of it and an
+edit to a row that is still on its way must be in the piece that brings the row. A
+spreadsheet cell that came with its sheet has no register, and nobody would take it
+from a second piece, so there it gets one, just after the sheet's insert.
+
+The first piece of a sheet that comes in several names all its rows or cells
+(`want`). A copy keeps the list in its state, takes off what arrives or is deleted,
+and `missing(sheet)` is what is left. It is saved with the file and sent to whoever
+joins. A snapshot from a copy that has a part of a sheet counts for the rows in it,
+not for the sheet, so its author sends the rest after a reopen.
+
+Rig: `scripts/test-dash-arriving-browser.mjs` (the built app) and
+`scripts/test-dash-sync-large.ts`, also against an older checkout in the room.
 
 ### 6.8 Packed columns do not participate
 
@@ -605,12 +631,9 @@ fast-reconnect, refusal handling, the memory-only replay bookmark, the
 BroadcastChannel same-machine transport, the hello/need/ops/p/bye/snap frames,
 and dormant-until-shared eligibility.
 
-**Ported, not imported:** `online.ts`. Slides' module reaches into slides'
-store, model and update modules, so importing it would pull the whole slides
-app into dash's bundle. PLATFORM §9 already names this: the collab engine and
-relay are "shared but NOT yet in kernel/", and genericizing them is its own
-project. When that project happens, these two files are the callers to
-reconcile.
+**The kernel's own:** the transport. `online.ts` here only says when a workbook joins
+which server. It was a port until 2026-12, and what the original had since learned about
+lost acks, full rooms and large documents never arrived in it.
 
 **Written for dash:** the engine (`crdt.ts`), the patch tap and snapshot policy
 (`session.ts`), and the Share popover with its People list (`shareui.ts`,

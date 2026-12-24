@@ -44,6 +44,7 @@
  * under two keys named by the DocShape below. Every app's model satisfies it.
  */
 import type { FieldClass, FieldsOfClass } from '../docfields.ts'
+import { OP_BYTES, utf8 } from './size.ts'
 
 type BentoDoc = object
 type Slide = { id: string }
@@ -331,6 +332,32 @@ export const SYNC_V = 2
  * Small assets stay inline: the round trip is not worth it for an icon.
  */
 export const BLOB_INLINE_MAX = 64 * 1024
+/** Does this asset travel as a blob? Raw SVG has no blob form: skipping it here left
+ *  it with nobody, so it is an op whatever its size. */
+export const goesAsBlob = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > BLOB_INLINE_MAX && v.startsWith('data:')
+
+/** Text that does not fit one op (OP_BYTES) is cut into pieces far smaller, which
+ *  share the ordinary edit frames. */
+const TEXT_OP_BYTES = 200_000
+const tooBigForOp = (v: unknown): boolean => {
+  const j = JSON.stringify(v)
+  return j !== undefined && j.length > OP_BYTES / 3 && utf8(j) > OP_BYTES
+}
+/** What a string may weigh in an op: a lone half of an emoji is written \udXXX. */
+const weigh = (t: string): number => 3 + (t.length === 1 && t < '\x7f' ? 1 : t.length * 6)
+/** The strings in runs that each fit one text op. */
+function runs(list: string[]): string[][] {
+  const out: string[][] = []
+  let size = TEXT_OP_BYTES
+  for (const t of list) {
+    const w = weigh(t)
+    if (size + w > TEXT_OP_BYTES) { out.push([]); size = 0 }
+    out[out.length - 1].push(t)
+    size += w
+  }
+  return out
+}
 
 /** composite element node key: slide id + separator + element id. U+001F
  * never appears in model ids (uid() emits [a-z0-9-]; generators use ASCII). */
@@ -542,7 +569,13 @@ export interface TxtOp extends OpBase {
   /** insertions: after-anchor token id ('^' = start) + tokens */
   ins?: Array<{ at: string; toks: string[] }>
 }
-export type Op = SetOp | InsOp | DelOp | OrdOp | TxtOp
+/** Stands for a change no relay takes at any size, under that change's number, so
+ *  that the sender's later ones do not wait for it. Every version so far steps over
+ *  an op it does not know. */
+export interface NopOp extends OpBase {
+  op: 'nop'
+}
+export type Op = SetOp | InsOp | DelOp | OrdOp | TxtOp | NopOp
 
 // ---------------------------------------------------------------------------
 // sync state (per document, serializable)
@@ -943,7 +976,7 @@ export class SyncEngine {
           // blob instead: the session uploads it and publishes a reference
           // under `blobs.<key>`, which IS small enough. Deletions still sync
           // (v === undefined), so removing an asset is never stranded.
-          if (k === 'assets' && typeof aa[ak] === 'string' && (aa[ak] as string).length > BLOB_INLINE_MAX) continue
+          if (k === 'assets' && goesAsBlob(aa[ak])) continue
           const o = push<SetOp>({ ...this.stamp(), op: 'set', k: `${k}.${ak}`, v: clone(aa[ak]) })
           this.regs[`${DOC_NODE} ${k}.${ak}`] = [o.l, o.a]
         }
@@ -986,7 +1019,12 @@ export class SyncEngine {
       if (bSlides.has(id)) continue
       const sl = aSlides.get(id)!
       const ord = this.keyAround(DOC_NODE, afterIds, i)
-      const o = push<InsOp>({ ...this.stamp(), op: 'ins', kind: 'slide', id, ord, node: clone(sl) })
+      // Too large for one op: the parent first, then each child, and long text
+      // last, in pieces. The others see the page fill up.
+      const big = tooBigForOp(sl)
+      const [node, text] = big ? this.withoutText(sl) : [clone(sl), '']
+      if (big) setC(this.S, node, [])
+      const o = push<InsOp>({ ...this.stamp(), op: 'ins', kind: 'slide', id, ord, node })
       this.births[id] = [o.l, o.a]
       this.pos[id] = { p: DOC_NODE, o: ord, r: [o.l, o.a] }
       delete this.txt[id]
@@ -994,11 +1032,13 @@ export class SyncEngine {
       const ne = C(this.S, sl).length
       C(this.S, sl).forEach((el, j) => {
         const k = elKey(id, el.id)
+        if (big) { this.mintElement(k, id, spreadKey(j, ne), el, push); return }
         this.births[k] = [o.l, o.a]
         this.pos[k] = { p: id, o: spreadKey(j, ne), r: [o.l, o.a] }
         delete this.txt[k] // rebirth voids stale text generations
         delete this.stash[k]
       })
+      if (text) this.fillText(id, text).forEach(push)
     }
     // kept slides: prop diffs
     for (const [id, sl] of aSlides) {
@@ -1022,9 +1062,11 @@ export class SyncEngine {
             continue
           }
         }
-        const o = push<SetOp>({ ...this.stamp(), op: 'set', sl: id, k, v: clone(ap[k]) })
+        const long = k === this.S.text && tooBigForOp(ap[k])
+        const o = push<SetOp>({ ...this.stamp(), op: 'set', sl: id, k, v: long ? '' : clone(ap[k]) })
         this.regs[`${id} ${k}`] = [o.l, o.a]
         if (k === this.S.text) delete this.txt[id] // LWW reset wins over RGA state
+        if (long) this.fillText(id, ap[k] as string).forEach(push)
       }
       this.anchor(id, ap, ops.slice(first), push)
     }
@@ -1049,11 +1091,7 @@ export class SyncEngine {
         if (this.births[id] && !this.dead(id) && this.pos[id]?.p === sl) continue // came with a fresh slide ins above
         const sib = C(this.S, aSlides.get(sl)!).map((e) => elKey(sl, e.id))
         const ord = this.keyAround(sl, sib, sib.indexOf(id))
-        const o = push<InsOp>({ ...this.stamp(), op: 'ins', kind: 'element', id, sl, ord, node: clone(el) })
-        this.births[id] = [o.l, o.a]
-        this.pos[id] = { p: sl, o: ord, r: [o.l, o.a] }
-        delete this.txt[id] // rebirth voids stale text generations
-        delete this.stash[id]
+        this.mintElement(id, sl, ord, el, push)
         continue
       }
       if (prev.el !== el || JSON.stringify(prev.el) !== JSON.stringify(el)) {
@@ -1069,9 +1107,11 @@ export class SyncEngine {
               continue
             }
           }
-          const o = push<SetOp>({ ...this.stamp(), op: 'set', sl, el: id, k, v: clone(ap[k]) })
+          const long = k === this.S.text && tooBigForOp(ap[k])
+          const o = push<SetOp>({ ...this.stamp(), op: 'set', sl, el: id, k, v: long ? '' : clone(ap[k]) })
           this.regs[`${id} ${k}`] = [o.l, o.a]
           if (k === this.S.text) delete this.txt[id] // LWW reset wins over RGA state
+          if (long) this.fillText(id, ap[k] as string).forEach(push)
         }
       }
       // no cross-slide move branch: the composite key IS (slide, id), so a
@@ -1189,6 +1229,77 @@ export class SyncEngine {
 
   private seededInDiff: string[] = []
 
+  /** One new element, in as many ops as its text needs. */
+  private mintElement(id: string, sl: string, ord: string, el: SlideElement, push: <T extends Op>(o: T) => T) {
+    const [node, text] = tooBigForOp(el) ? this.withoutText(el) : [clone(el), '']
+    const o = push<InsOp>({ ...this.stamp(), op: 'ins', kind: 'element', id, sl, ord, node })
+    this.births[id] = [o.l, o.a]
+    this.pos[id] = { p: sl, o: ord, r: [o.l, o.a] }
+    delete this.txt[id] // rebirth voids stale text generations
+    delete this.stash[id]
+    if (text) this.fillText(id, text).forEach(push)
+  }
+
+  /** A copy of the node with its text taken out, and that text. */
+  private withoutText<T extends object>(node: T): [T, string] {
+    const text = (node as Record<string, unknown>)[this.S.text]
+    return typeof text === 'string' ? [clone({ ...node, [this.S.text]: '' }), text] : [clone(node), '']
+  }
+
+  /** Text for a node whose text was just written as '': typed in, in pieces. The
+   *  seed is newer than that write, so no copy takes it for an older one. */
+  private fillText(id: string, text: string): TxtOp[] {
+    const sd: Reg = [this.lamport + 1, contentHash('')]
+    this.txt[id] = { sd, toks: [] }
+    const ops = this.textOps(id, sd, '', [], '^', tokenize(text))
+    this.vv[this.actor] = this.seq += ops.length
+    return ops
+  }
+
+  /** The text ops for one edit, applied to our own state. `base` seeds the text on
+   *  the others. One op when it fits; otherwise the base, the removals and the new
+   *  text follow each other, each piece after the last token of the one before. */
+  private textOps(el: string, sd: Reg, base: string | undefined, del: string[], at: string, toks: string[], made = 0): TxtOp[] {
+    let size = utf8(base ?? '')
+    for (const t of del) size += weigh(t)
+    for (const t of toks) size += weigh(t)
+    const steps: Array<Pick<TxtOp, 'base' | 'del'> & { toks?: string[] }> = size <= OP_BYTES
+      ? [{ base, del, toks }]
+      : [...(base === undefined ? [] : [{ base }]), ...runs(del).map((d) => ({ del: d })), ...runs(toks).map((t) => ({ toks: t }))]
+    return steps.map((x, i) => {
+      const op: TxtOp = {
+        a: this.actor, s: this.seq + 1 + made + i, l: ++this.lamport, // its tokens use the clock, so it moves now
+        op: 'txt',
+        el,
+        sd,
+        ...(x.base === undefined ? {} : { base: x.base }),
+        ...(x.del?.length ? { del: x.del } : {}),
+        ...(x.toks?.length ? { ins: [{ at, toks: x.toks }] } : {}),
+      }
+      if (x.toks?.length) at = `${op.l}.${op.a}.${x.toks.length - 1}`
+      applyTxtToState(this.txt[el], op)
+      return op
+    })
+  }
+
+  /** The op that gives the others the text this node's history starts from, so that
+   *  a history sent in pieces only ever adds to what they show. Null when that text
+   *  does not fit an op either. */
+  reseed(el: string): TxtOp | null {
+    const st = this.txt[el]
+    if (!st) return null
+    const base = st.toks.filter((t) => t.id.startsWith('s')).map((t) => t.t).join('')
+    if (tooBigForOp(base)) return null
+    return { ...this.stamp(), op: 'txt', el, sd: clone(st.sd), base }
+  }
+
+  /** The others were never given this node (see NopOp): the next diff that is told
+   *  it is new sends it whole. */
+  forgetNode(id: string) {
+    delete this.births[id]
+    delete this.pos[id]
+  }
+
   /** ord key for position i within the id list `ids` under parent `p`. */
   private keyAround(p: string, ids: string[], i: number): string {
     const ordOf = (id: string | undefined) =>
@@ -1261,10 +1372,10 @@ export class SyncEngine {
   // --- text RGA (M3) -------------------------------------------------------
 
   /**
-   * local html edit → txt op (or null → caller falls back to set-html).
+   * local html edit → txt ops (or null → caller falls back to set-html).
    *
-   * One op from the first change to the last. Where offsets are anchored to
-   * these tokens (DocShape.offsets) it is one op per change instead: what lies
+   * One edit from the first change to the last. Where offsets are anchored to
+   * these tokens (DocShape.offsets) it is one edit per change instead: what lies
    * between two changes would otherwise be deleted and typed again, and the
    * other person's formula in it would be left with no characters.
    */
@@ -1295,27 +1406,21 @@ export class SyncEngine {
       sOld--
       sNew--
     }
+    if (!had && tooBigForOp(oldHtml)) {
+      delete this.txt[el] // no op can carry the base: the whole text again, in pieces
+      return null
+    }
     const hunks = this.S.offsets ? changesIn(oldT, newT, p, sOld, sNew) : [[p, sOld, p, sNew]]
-    const ops = hunks.map(([o0, o1, n0, n1], i) => {
+    const ops: TxtOp[] = []
+    for (const [o0, o1, n0, n1] of hunks) {
       const del = vis.slice(o0, o1).map((t) => t.id)
-      const insToks = newT.slice(n0, n1)
-      const op: TxtOp = {
-        a: this.actor, s: this.seq + 1 + i, l: ++this.lamport, // its tokens use the clock, so it moves now
-        op: 'txt',
-        el,
-        sd: st.sd,
-        ...(had || i ? {} : { base: oldHtml }),
-        ...(del.length ? { del } : {}),
-        ...(insToks.length ? { ins: [{ at: o0 > 0 ? vis[o0 - 1].id : '^', toks: insToks }] } : {}),
-      }
-      applyTxtToState(st, op)
-      return op
-    })
+      ops.push(...this.textOps(el, st.sd, had || ops.length ? undefined : oldHtml, del, o0 > 0 ? vis[o0 - 1].id : '^', newT.slice(n0, n1), ops.length))
+    }
     if (materialize(st) !== newHtml) {
       delete this.txt[el]
       return null // self-heal: fall back to whole-value set
     }
-    this.vv[this.actor] = this.seq += ops.length // only now is it sure to be sent
+    this.vv[this.actor] = this.seq += ops.length // only now are they sure to be sent
     return ops
   }
 
@@ -1492,7 +1597,7 @@ export class SyncEngine {
     }
     this.witness(op.l) // only an accepted op moves our clock
     if (this.S.offsets) {
-      const node = op.op === 'set' ? op.el ?? op.sl : op.op === 'txt' ? op.el : op.id
+      const node = op.op === 'set' ? op.el ?? op.sl : op.op === 'txt' ? op.el : op.op === 'nop' ? undefined : op.id
       if (node) this.touched.add(node)
     }
     switch (op.op) {
@@ -1510,6 +1615,8 @@ export class SyncEngine {
         break
       case 'txt':
         this.applyTxt(doc, op, res)
+        break
+      case 'nop':
         break
     }
   }
@@ -2242,7 +2349,21 @@ export class SyncEngine {
     for (const rk of Object.keys(this.off)) this.touched.add(rk.slice(0, rk.indexOf(' ')))
     if (this.settle(doc)) res.changed = true
     if (res.structure) this.rematerialize(doc)
+    // Ops held back for a gap that this snapshot covers have nothing left to wait for.
+    for (const a of this.gappedActors) {
+      if (this.gap[a][0].s !== (this.vv[a] ?? 0) + 1) continue
+      const next = this.gap[a].shift()!
+      const more = this.apply(doc, [next])
+      res.changed ||= more.changed
+      res.structure ||= more.structure
+    }
     return res
+  }
+
+  /** Is everything that arrived also in the state? Not while an op waits for one
+   *  that is missing: a snapshot then does not cover what the relay holds. */
+  get complete(): boolean {
+    return !this.gappedActors.length && Object.keys(this.pending).every((id) => this.dead(id))
   }
 
   /** ops from our log that this version vector is missing (peer catch-up) */
@@ -2373,29 +2494,27 @@ function applyTxtToState(st: TxtState, op: TxtOp): boolean {
 
 /** same-seed token union for snapshot merges */
 function mergeToks(dst: TxtState, src: TxtState) {
-  const have = new Map(dst.toks.map((t, i) => [t.id, i]))
-  for (let i = 0; i < src.toks.length; i++) {
-    const t = src.toks[i]
-    const at = have.get(t.id)
-    if (at !== undefined) {
-      if (t.d) dst.toks[at].d = 1
+  // A linked list while merging: into an array, each added token cost the length of
+  // the text, and a long paragraph froze the window for minutes.
+  type Link = { t: TxtTok; next: Link | null }
+  const head = { next: null } as unknown as Link
+  const have = new Map<string, Link>()
+  let end = head
+  for (const t of dst.toks) { end = end.next = { t, next: null }; have.set(t.id, end) }
+  let at = head // the src token before this one: by now we have it (RGA order)
+  for (const t of src.toks) {
+    const mine = have.get(t.id)
+    if (mine) {
+      if (t.d) mine.t.d = 1
+      at = mine
       continue
     }
-    // insert after the nearest preceding src token we do have (RGA order)
-    let anchorIdx = -1
-    for (let k = i - 1; k >= 0; k--) {
-      const a = have.get(src.toks[k].id)
-      if (a !== undefined) {
-        anchorIdx = a
-        break
-      }
-    }
-    let idx = anchorIdx + 1
-    while (idx < dst.toks.length && tokCmp(dst.toks[idx].id, t.id) > 0) idx++
-    dst.toks.splice(idx, 0, { ...t })
-    have.clear()
-    dst.toks.forEach((x, j) => have.set(x.id, j))
+    while (at.next && tokCmp(at.next.t.id, t.id) > 0) at = at.next
+    at = at.next = { t: { ...t }, next: at.next }
+    have.set(t.id, at)
   }
+  dst.toks = []
+  for (let l = head.next; l; l = l.next) dst.toks.push(l.t)
   // union pending deletes, resolving any that now have their token
   const pend = new Set([...(dst.pd ?? []), ...(src.pd ?? [])])
   if (pend.size) {

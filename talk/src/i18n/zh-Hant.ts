@@ -8,6 +8,10 @@
 import type { Catalog } from '../i18n.ts'
 
 export const zhHant: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此變更太大，無法即時共用。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同步伺服器無法接收這張圖片：圖片太大，或空間已用完。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "即時工作階段無法儲存你的最新變更，因此尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
   "(edited)": "（已編輯）",
   "1 reply": "1 則回覆",
   "1 reply · last reply {time}": "1 則回覆 · 最後回覆 {time}",
@@ -146,12 +150,10 @@ export const zhHant: Catalog = {
   "Talk JSON copied": "已複製對話 JSON",
   "Talk replaced": "對話已取代",
   "Talk with other copies of this file in real time, end-to-end encrypted": "與此檔案的其他副本即時對話，端對端加密",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "此變更太大，無法即時共用（上限約 1 MB）。它已儲存在你的副本中，但協作者不會看到。",
   "That is not a bento/talk document.": "這不是 bento/talk 文件。",
   "The browser did not allow copying.": "瀏覽器不允許複製。",
   "The bytes of this file are not in this copy.": "此副本中沒有該檔案的內容。",
   "The conversation so far, with no way back in": "到目前為止的對話，之後無法再加入",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "即時工作階段無法儲存此變更。它已儲存在你的副本中，但協作者不會看到。",
   "The live session refused a change. It’s saved in your copy.": "即時工作階段拒絕了一項變更。它已儲存在你的副本中。",
   "The next save writes this talk unencrypted: anyone who has the file can read it.": "下次儲存會以未加密形式寫入此對話：任何擁有該檔案的人都能閱讀。",
   "The passwords do not match.": "兩次輸入的密碼不一致。",
@@ -170,7 +172,6 @@ export const zhHant: Catalog = {
   "This is a reading copy: the conversation as it was saved. Nothing you do here changes it.": "這是閱讀副本：儲存時的對話內容。你在這裡的任何操作都不會改變它。",
   "This is a view-only copy. It follows the talk live but cannot write to it.": "這是僅檢視副本。它即時跟隨對話，但無法發言。",
   "This is the latest version.": "這是最新版本。",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "此即時工作階段空間已滿。你的變更已儲存在你的副本中，但協作者不會看到。",
   "This talk is live. Every copy of this file that is open joins it, end-to-end encrypted: the relay passes sealed messages it cannot read.": "此對話正在即時進行。此檔案每個開啟的副本都會加入，全程端對端加密：中繼只傳遞它無法讀取的密封訊息。",
   "This talk is locked": "此對話已鎖定",
   "This talk is password-protected. Every save and every copy is written encrypted.": "此對話受密碼保護。每次儲存和每份副本都會以加密形式寫入。",

@@ -31,11 +31,10 @@ console.log('the wording\n')
 const fn = editor.slice(editor.indexOf('function syncNoticeText('), editor.indexOf('\n}\n', editor.indexOf('function syncNoticeText(')))
 const tooLarge = fn.slice(fn.indexOf("case 'too-large':"), fn.indexOf("case 'room-full':"))
 const iSnap = tooLarge.indexOf('n.snapshot')
-const iMedia = tooLarge.indexOf('n.media')
-ok(iSnap > 0 && iMedia > 0 && iSnap < iMedia, 'too-large branches on `snapshot` before `media`')
+ok(iSnap > 0 && iSnap < tooLarge.indexOf("t('That change is too large"), 'too-large branches on `snapshot` before the change')
 ok(/if \(n\.snapshot\) return t\('This deck is too large to share live in one piece\./.test(tooLarge), 'a refused snapshot is worded as the deck, not a change')
-ok(/n\.media\s*\?\s*t\('That image is too large/.test(tooLarge) && /: t\('That change is too large/.test(tooLarge), 'a change or an image too large on its own keeps its own wording')
-ok((tooLarge.match(/or your later changes in this session\. Reopen the deck to keep sharing\./g) ?? []).length === 2, 'and both say later changes in this session wait behind it, and how to go on')
+ok((fn.match(/Later changes still reach them\./g) ?? []).length === 2 && !/Reopen the deck/.test(fn), 'a change or a picture nobody else gets: later changes are not affected, and nothing has to be reopened')
+ok(/case 'picture-too-large':\s*case 'picture-room-full':\s*return t\('The sync server can’t take that picture/.test(fn), 'a picture the relay does not store is told')
 const session = read('kernel/src/sync/session.ts')
 ok(/snapshot\?: boolean/.test(session.slice(session.indexOf('export interface SyncNotice'))), 'the kernel notice carries `snapshot` (#509) — the type is the kernel\'s, not widened here')
 ok(/pendingBlobUploads\(\): number/.test(session), 'the kernel exposes pendingBlobUploads()')
@@ -61,7 +60,7 @@ ok(/k === 1 \? t\('1 picture still uploading…'\) : t\('\{n\} pictures still up
 ok(/if \(on && this\.session\) \{/.test(panel), 'only while sharing is on')
 
 console.log('\nthe strings\n')
-const keys = ['That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.', 'That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.', 'This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.', 'The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.',
+const keys = ['That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.', 'The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.', 'This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.', 'The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.',
   'This deck is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole deck.',
   '1 picture is still uploading; it will follow.', '{n} pictures are still uploading; they will follow.', '1 picture still uploading…', '{n} pictures still uploading…']
 for (const f of readdirSync(join(root, 'slides/src/i18n')).filter((f) => f.endsWith('.ts') && f !== 'packed.ts' && f !== 'index.ts')) {

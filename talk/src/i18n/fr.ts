@@ -8,6 +8,10 @@
 import type { Catalog } from '../i18n.ts'
 
 export const fr: Catalog = {
+  "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Cette modification est trop volumineuse pour être partagée en direct. Elle est enregistrée dans cette copie, mais les autres ne la verront pas. Les modifications suivantes leur parviennent toujours.",
+  "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Le serveur de synchronisation ne peut pas accepter cette image : elle est trop volumineuse, ou il n’y a plus de place. Elle est enregistrée dans cette copie, mais les autres ne la verront pas. Les modifications suivantes leur parviennent toujours.",
+  "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Cette session en direct est pleine : votre dernière modification n’a pas encore atteint les collaborateurs. Elle est conservée dans votre copie et sera renvoyée lorsque la session se reconnectera.",
+  "The live session couldn’t store your latest change, so it hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "La session en direct n’a pas pu enregistrer votre dernière modification : elle n’a pas encore atteint les collaborateurs. Elle est conservée dans votre copie et sera renvoyée lorsque la session se reconnectera.",
   "(edited)": "(modifié)",
   "1 reply": "1 réponse",
   "1 reply · last reply {time}": "1 réponse · dernière réponse {time}",
@@ -146,12 +150,10 @@ export const fr: Catalog = {
   "Talk JSON copied": "JSON de la discussion copié",
   "Talk replaced": "Discussion remplacée",
   "Talk with other copies of this file in real time, end-to-end encrypted": "Discutez en temps réel avec les autres copies de ce fichier, chiffré de bout en bout",
-  "That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it.": "Cette modification est trop volumineuse pour le partage en direct (environ 1 Mo max). Elle est enregistrée dans votre copie, mais les collaborateurs ne la verront pas.",
   "That is not a bento/talk document.": "Ce n’est pas un document bento/talk.",
   "The browser did not allow copying.": "Le navigateur n’a pas autorisé la copie.",
   "The bytes of this file are not in this copy.": "Le contenu de ce fichier n’est pas dans cette copie.",
   "The conversation so far, with no way back in": "La conversation jusqu’ici, sans moyen d’y revenir",
-  "The live session couldn’t store that change. It’s saved in your copy, but collaborators won’t see it.": "La session en direct n’a pas pu enregistrer cette modification. Elle est enregistrée dans votre copie, mais les collaborateurs ne la verront pas.",
   "The live session refused a change. It’s saved in your copy.": "La session en direct a refusé une modification. Elle est enregistrée dans votre copie.",
   "The next save writes this talk unencrypted: anyone who has the file can read it.": "Le prochain enregistrement écrit cette discussion sans chiffrement : toute personne qui possède le fichier peut la lire.",
   "The passwords do not match.": "Les mots de passe ne correspondent pas.",
@@ -170,7 +172,6 @@ export const fr: Catalog = {
   "This is a reading copy: the conversation as it was saved. Nothing you do here changes it.": "Ceci est une copie de lecture : la conversation telle qu’elle a été enregistrée. Rien de ce que vous faites ici ne la modifie.",
   "This is a view-only copy. It follows the talk live but cannot write to it.": "Ceci est une copie en consultation seule. Elle suit la discussion en direct mais ne peut pas y écrire.",
   "This is the latest version.": "C’est la dernière version.",
-  "This live session has run out of room. Your change is saved in your copy, but collaborators won’t see it.": "Cette session en direct n’a plus de place. Votre modification est enregistrée dans votre copie, mais les collaborateurs ne la verront pas.",
   "This talk is live. Every copy of this file that is open joins it, end-to-end encrypted: the relay passes sealed messages it cannot read.": "Cette discussion est en direct. Chaque copie ouverte de ce fichier la rejoint, chiffrée de bout en bout : le relais transmet des messages scellés qu’il ne peut pas lire.",
   "This talk is locked": "Cette discussion est verrouillée",
   "This talk is password-protected. Every save and every copy is written encrypted.": "Cette discussion est protégée par mot de passe. Chaque enregistrement et chaque copie sont écrits chiffrés.",

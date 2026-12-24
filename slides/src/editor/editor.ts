@@ -313,7 +313,7 @@ export class Editor {
       // pictures still uploading are informational here (see syncNoticeText)
       const pending = n.snapshot ? session.pendingBlobUploads() : 0
       if (pending > 0) text += ' ' + (pending === 1 ? t('1 picture is still uploading; it will follow.') : t('{n} pictures are still uploading; they will follow.', { n: pending }))
-      this.toast(text)
+      this.toast(text, undefined, 'sync')
     })
     this.canvas.onTextEditChange = (elId) => session.setEditing(elId)
     this.store.on('current', () => this.canvas.setRemotePeers(session.peers()))
@@ -5397,7 +5397,7 @@ export class Editor {
     setTimeout(() => {
       t.classList.remove('show')
       setTimeout(() => t.remove(), 300)
-    }, action ? 8000 : 2200)
+    }, kind === 'sync' ? 12_000 : action ? 8000 : 2200) // a loss takes three sentences
   }
 }
 
@@ -5431,18 +5431,16 @@ function syncNoticeText(n: import('../sync/session').SyncNotice): string {
   switch (n.code) {
     case 'too-large':
       // A refused whole-deck SNAPSHOT is not a change and not an image: after
-      // #509 the snapshot carries no inline pictures, so this means the deck's
-      // own text/tables/small assets exceed the relay's frame ceiling. Say so —
+      // #509 the snapshot carries no inline pictures, and a large deck's goes in
+      // pieces, so this means one element alone exceeds the relay's frame. Say so —
       // "that change" would blame an edit that is fine. The count of pictures
       // still uploading is informational (the transient offload window), not
       // the cause.
-      // One change too large on its own: it used a sequence number, so this
-      // session's later changes wait behind it for everyone else. A reopened deck
-      // starts a new session, whose changes go through.
       if (n.snapshot) return t('This deck is too large to share live in one piece. Your changes are saved in your copy, but a collaborator joining now may not receive the whole deck.')
-      return n.media
-        ? t('That image is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.')
-        : t('That change is too large to share live (about 1 MB max). It’s saved in your copy, but collaborators won’t see it, or your later changes in this session. Reopen the deck to keep sharing.')
+      return t('That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.')
+    case 'picture-too-large':
+    case 'picture-room-full':
+      return t('The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.')
     case 'room-full':
       return t('This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.')
     case 'storage-failed':

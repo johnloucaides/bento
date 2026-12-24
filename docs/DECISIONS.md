@@ -18714,7 +18714,7 @@ and its mutant rig.
   (`dash/src/saving.ts`), also with sharing off. Edits saved without history cannot be recovered by merging, so the state
   remembers that there are some (`untracked`) and the dialog says to send new copies. The same mark is set when content
   is replaced under the same id (a restored version, edited JSON), which mints no operations. A reopened workbook
-  introduces itself with a snapshot; one over the relay's frame limit is not sent, and dash says so.
+  introduces itself with a snapshot; one over the relay's frame limit goes in pieces (next entry).
 - **Every app stamps every save, whatever the sharing state.** The kernel made an exception for a document with a
   server, sharing off and no history. An edit saved in that state could never merge, and the others' older text won.
   `untracked` is in the kernel state too now, and all four dialogs say it. A view-only copy gets no history.
@@ -18906,3 +18906,38 @@ start over, which a page that somebody is typing in must not.
   reason it keeps `assets`. Slides and type have no `record` yet and still get a `commit`.
 - **Still last writer wins:** a table is one value, so two people typing in the same table at the same moment can
   still lose a cell.
+
+## 2026-12-23 — A change in a live session reaches the others, or its author is told; large ones go in pieces
+
+- **Pieces, not higher limits.** The relay is unchanged: frames of 1.9 MB, 96 MB for a room. A storage value there ends
+  near 2 MB, and relays people run themselves cannot be updated from here. Long texts and large gestures are split into
+  ops of the kinds every version knows. A snapshot over a frame goes as several ordinary ones, each of some nodes, and
+  stored as edits are: acknowledged, and replayed to whoever joins. Released copies merge them.
+- **A piece may add, never remove.** A record travels only with the value it dates, and no piece claims to cover anyone's
+  edits. Only the empty snapshot after them does, once every piece is stored; that is what lets the relay drop the rest.
+- **`nop` in place of an op nobody can take.** One person's ops apply in order, so leaving a gap held up everything that
+  person did afterwards, on every other copy. An op of a kind a version does not know does nothing there and is counted.
+- **Not all large documents can empty a full room.** The pieces need space beside what is there. The client starts at
+  32 MB for that reason; a room that an older version already filled takes one snapshot that fits a frame, or nothing.
+- **One copy clears the room, and says so.** With the whole document going in again, several doing it at once filled the
+  room for good. Each waits a random moment, and while others' pieces arrive (a later run of a long text says nothing
+  without the first, which a clear removes); of two that start together one stops. `{t:'clr',q}`, live only, tells the
+  others the room is small again; released copies ignore it. A newcomer's hello never starts a clear.
+- **The last sheet goes only once its replacement is there.** "Start from scratch" with a sheet that no frame can carry
+  left the others with no sheet at all. The deletion waits (`after`), and a sheet of which only a part is here cannot be
+  deleted while others are present: undo would put the part in place of the whole.
+- **dash uses the kernel's transport.** Its port had none of the kernel's later fixes. The socket is still refused in a
+  host's `--live` frame, because dash does not call `allowHostRelay()`.
+- **Pictures still go beside the document,** up to 8 MB each. The person who adds a larger one, or one the server has no
+  space for, is told; what was in the file when it was opened is no news and is not reported. Two windows on one
+  computer hand pictures to each other.
+- **One thing that does not fit stops only itself.** Before, one refused piece dropped all that came after it. What
+  stayed behind is worked out again when a copy joins, so that it goes out once it is small, also after a reopen.
+- **A part must not pass for the whole.** Pieces of a sheet arrive over seconds or minutes, and the author may leave. The
+  first piece names the rows to come (`want` in dash's state). It is kept in the file and dash shows it. While pieces
+  are waiting, closing the author's window asks first, in every app. Older versions ignore the list. slides, spaces, type
+  and talk have no such line for the others: what is missing there is whole slides or blocks.
+- **dash writes a long history in runs.** Over 2 MB of plain state, `collab.sync` is `{v:'packed',…}` up to 8 MB: a fill
+  of 45,000 cells takes a few hundred KB. Older dash versions read it as no history, which is what they got before. Over
+  8 MB it is left out and marked (`{v:'left-out'}`), and dash says so at the save and at the next opening, because edits
+  made offline in such a copy lose against the others'. Merging them is not promised.

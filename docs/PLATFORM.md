@@ -277,7 +277,8 @@ A new Bento app is on-platform when it:
       files, not a port: `src/sync/crdt.ts` declaring the app's `DocShape`,
       and `src/sync/session.ts` supplying a `SyncHost` (§9). Copying another
       app's session is the wrong move and was the actual history here —
-      bento/dash ported the transport, and the copy is still being unpicked.
+      bento/dash ported the transport, and until 2026-12 lost edits to bugs
+      that had been fixed in the original.
 - [ ] verifies signed updates per §6 with its own manifest path
 - [ ] exposes the AI round-trip surface per §7
 - [ ] uses the shared i18n runtime per §8
