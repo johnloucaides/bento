@@ -20,7 +20,9 @@ milestones.
   dashboard tiles, charts, filters, sorting, queries, joins, formula columns, print
   and the Excel file. They now use what the cell shows, and follow when the
   formula’s inputs change. A total typed into the column it totals, such
-  as `=SUM(Amount)` under Amount, adds up the rest of the column. A formula that
+  as `=SUM(Amount)` under Amount, adds up the rest of the column. That row is
+  still a row of your data, as in Excel: the totals row, pivots and charts count
+  it too, so leave it out with a filter, or use the totals row instead. A formula that
   uses its own column row by row, such as `=Amount*2`, shows `#CYCLE!`.
 - **Unticking one value in a pivot filter leaves out only that value.** The list
   shows the first 300 values of a column, and unticking one also dropped every
