@@ -28,6 +28,10 @@ milestones.
   add the field again.
 - **A value you ticked by searching stays in the filter** when you open the menu
   again and tick another.
+- **Large workbooks can be saved with a password.** One of 40 MB froze the
+  window for more than 4 seconds, and one of 200 MB closed it. The window now
+  keeps working during the save, which needs far less memory. The files are the
+  same as before, and older versions open them.
 
 ## [0.3.2] — 2026-12-24
 

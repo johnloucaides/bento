@@ -10,7 +10,7 @@
 import type { KernelDoc } from './doc.ts'
 import { appConfig } from './app.ts'
 import { sharedStorageOrigin } from './net.ts'
-import { preparePlainSaveBody, boundedSaveParts } from './save-body-parts.ts'
+import { preparePlainSaveBody, boundedSaveParts, SAVE_PART_CHARS } from './save-body-parts.ts'
 
 const DATA_BLOCK_ID = 'bento-doc'
 // Split so the literal never appears in the bundle (it would terminate the
@@ -677,12 +677,23 @@ export interface EncEnvelope {
  */
 const ENC_ITERATIONS = 600_000
 
-const eb64 = {
-  enc(bytes: Uint8Array): string {
+/** Bytes per btoa call: a multiple of 3, so the pieces join into the base64 of
+ *  the whole, and few enough to be passed as arguments. */
+const B64_BYTES = 24_576
+
+/** base64 in pieces of 256 Ki characters. (One string grown byte by byte kept an
+ *  object for every byte: 100 MB took 4 GB and froze the page for 12 s.) */
+function* base64Parts(bytes: Uint8Array): Generator<string> {
+  for (let i = 0; i < bytes.length;) {
     let s = ''
-    for (const b of bytes) s += String.fromCharCode(b)
-    return btoa(s)
-  },
+    for (let k = 0; k < 8 && i < bytes.length; k++, i += B64_BYTES)
+      s += btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + B64_BYTES) as unknown as number[]))
+    yield s
+  }
+}
+
+const eb64 = {
+  enc: (bytes: Uint8Array): string => [...base64Parts(bytes)].join(''),
   dec(s: string): Uint8Array {
     const b = atob(s)
     const out = new Uint8Array(b.length)
@@ -786,20 +797,59 @@ async function deriveKey(password: string, salt: Uint8Array, iterations: number)
     material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
 }
 
-async function encryptBody(json: string, password: string): Promise<string> {
+/** Let the page answer the person during long work: call it between pieces. Not
+ *  a timer, which a tab in the background gets once a second. */
+function breather(): () => Promise<void> | undefined {
+  let last = performance.now()
+  return () => {
+    if (performance.now() - last < 40) return undefined
+    return new Promise((done) => {
+      const c = new MessageChannel()
+      c.port1.onmessage = () => { c.port1.close(); last = performance.now(); done() }
+      c.port2.postMessage(0)
+    })
+  }
+}
+
+/** The document as the UTF-8 bytes to encrypt, never as one string. The document
+ *  is read before the first pause, so an edit meanwhile is not in it. */
+async function docBytes(doc: KernelDoc): Promise<Uint8Array> {
+  const body = preparePlainSaveBody(doc) ?? { parts: (json => () => boundedSaveParts(json))(JSON.stringify(doc)) }
+  const enc = new TextEncoder(), pause = breather()
+  const scratch = new Uint8Array(SAVE_PART_CHARS * 3)
+  let n = 0
+  for (const part of body.parts()) { n += enc.encodeInto(part, scratch).written; await pause() }
+  assertFits((n + 16) / 3 * 4) // refused before the memory is taken
+  const out = new Uint8Array(n)
+  let at = 0
+  for (const part of body.parts()) { at += enc.encodeInto(part, out.subarray(at)).written; await pause() }
+  return out
+}
+
+/** A bento/enc envelope as text in pieces: exactly JSON.stringify of it. */
+interface EnvelopeText { chars: number; parts(): Iterable<string> }
+
+function envelopeText(head: Omit<EncEnvelope, 'data'>, ct: Uint8Array): EnvelopeText {
+  const open = JSON.stringify({ ...head, data: '' }).slice(0, -2)
+  return {
+    chars: open.length + Math.ceil(ct.length / 3) * 4 + 2,
+    *parts() { yield open; yield* base64Parts(ct); yield '"}' },
+  }
+}
+
+async function encryptBody(doc: KernelDoc, password: string): Promise<EnvelopeText> {
   const salt = new Uint8Array(16)
   const iv = new Uint8Array(12)
   crypto.getRandomValues(salt)
   crypto.getRandomValues(iv)
-  const key = await deriveKey(password, salt, ENC_ITERATIONS)
-  const ct = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: iv as BufferSource }, key, new TextEncoder().encode(json))
-  assertFits(ct.byteLength / 3 * 4) // btoa past the limit is '', an envelope nothing opens
-  const env: EncEnvelope = {
-    format: 'bento/enc', v: 1, it: ENC_ITERATIONS,
-    salt: eb64.enc(salt), iv: eb64.enc(iv), data: eb64.enc(new Uint8Array(ct)),
-  }
-  return JSON.stringify(env)
+  const ct = await sealBytes(docBytes(doc), deriveKey(password, salt, ENC_ITERATIONS), iv)
+  return envelopeText({ format: 'bento/enc', v: 1, it: ENC_ITERATIONS, salt: eb64.enc(salt), iv: eb64.enc(iv) }, ct)
+}
+
+/** Takes the bytes as a promise so that nothing here keeps them once they are encrypted. */
+async function sealBytes(bytes: Promise<Uint8Array>, key: Promise<CryptoKey>, iv: Uint8Array): Promise<Uint8Array> {
+  const [data, k] = await Promise.all([bytes, key])
+  return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, k, data as BufferSource))
 }
 
 const BODY_INFO = new TextEncoder().encode('bento/body.v1')
@@ -817,19 +867,13 @@ const bodyKeyFor = (kdoc: CryptoKey, salt: Uint8Array) => crypto.subtle.deriveKe
  * fresh on every save as the password path's is, and `kdf` (ignored by old
  * shells) says which key opens it.
  */
-async function sealBody(json: string, kdoc: CryptoKey): Promise<string> {
+async function sealBody(doc: KernelDoc, kdoc: Promise<CryptoKey>): Promise<EnvelopeText> {
   const salt = new Uint8Array(16)
   const iv = new Uint8Array(12)
   crypto.getRandomValues(salt)
   crypto.getRandomValues(iv)
-  const ct = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: iv as BufferSource }, await bodyKeyFor(kdoc, salt), new TextEncoder().encode(json))
-  assertFits(ct.byteLength / 3 * 4)
-  const env: EncEnvelope = {
-    format: 'bento/enc', v: 1, kdf: 'hkdf-kdoc',
-    salt: eb64.enc(salt), iv: eb64.enc(iv), data: eb64.enc(new Uint8Array(ct)),
-  }
-  return JSON.stringify(env)
+  const ct = await sealBytes(docBytes(doc), kdoc.then((k) => bodyKeyFor(k, salt)), iv)
+  return envelopeText({ format: 'bento/enc', v: 1, kdf: 'hkdf-kdoc', salt: eb64.enc(salt), iv: eb64.enc(iv) }, ct)
 }
 
 /** Open an identity-sealed envelope with the raw document key; null if it isn't one or the key is wrong. */
@@ -868,13 +912,29 @@ export async function decryptEnvelope(env: EncEnvelope, password: string): Promi
  * it is DOM-free, so it is the seam a rig can drive the real write path with.
  */
 export async function encodeDocBody(doc: KernelDoc): Promise<string> {
-  if (encPassword) return encryptBody(JSON.stringify(doc), encPassword)
-  if (sealBodyKey) return sealBody(JSON.stringify(doc), await sealBodyKey)
+  const sealed = await sealedText(doc)
+  if (sealed) return joined(sealed.parts())
   return docText(doc)
 }
 
+/** The envelope around `doc`, under whatever seals this document; null when nothing does. */
+async function sealedText(doc: KernelDoc): Promise<EnvelopeText | null> {
+  const env = encPassword ? await encryptBody(doc, encPassword) : sealBodyKey ? await sealBody(doc, sealBodyKey) : null
+  if (env) assertFits(env.chars)
+  return env
+}
+
+async function joined(parts: Iterable<string>): Promise<string> {
+  const all: string[] = [], pause = breather()
+  for (const part of parts) { all.push(part); await pause() }
+  return all.join('')
+}
+
 export async function serializeDocInto(shell: Document, doc: KernelDoc, automatic = false): Promise<string> {
-  return refuseTooLarge(async () => serializeBody(shell, await encodeDocBody(doc), doc), automatic)
+  return refuseTooLarge(async () => {
+    const sealed = await prepareSealedHtml(shell, doc)
+    return sealed ? joined(sealed.parts()) : serializeBody(shell, await encodeDocBody(doc), doc)
+  }, automatic)
 }
 
 /** Encryption-aware serializeFile. */
@@ -883,26 +943,44 @@ export async function serializeAuto(doc: KernelDoc): Promise<string> {
   return serializeDocInto(pristine, doc)
 }
 
-/** Prepared multipart HTML for canonical plaintext documents only. Reuse the
- * ordinary shell serializer with a small unique body, then splice exactly
- * that script's content. Do not pass document bytes into outerHTML.
- * Unsupported shell layouts, ambiguous formats and seals use the existing
+/** Prepared multipart HTML: a canonical plaintext document, or the envelope of a
+ * sealed one. Reuse the ordinary shell serializer with a small unique body, then
+ * splice exactly that script's content. Do not pass document bytes into outerHTML.
+ * Unsupported shell layouts and ambiguous formats use the existing
  * full-string path. The returned Blob is a complete portable file. */
-interface PreparedPlainHtml {
+interface PreparedHtml {
   parts(): Iterable<string>
   guard(): void
 }
-type HtmlOutput = string | Blob | PreparedPlainHtml
+type HtmlOutput = string | Blob | PreparedHtml
 
-function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtml | null {
+function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedHtml | null {
   if (isBodySealed()) return null
   const revision = sealRevision
   const body = preparePlainSaveBody(doc)
   if (!body?.format || !/^bento\/[A-Za-z0-9_-]+$/.test(body.format) || body.format === 'bento/enc') return null
+  return spliceHtml(shell, doc, revision, { fitsIn: body.fitsIn, parts: body.escapedParts })
+}
+
+/** The same for a sealed document; null when nothing seals it. The bytes of the
+ *  envelope are all it holds: the text is made piece by piece as it is written. */
+async function prepareSealedHtml(shell: Document, doc: KernelDoc): Promise<PreparedHtml | null> {
+  while (isBodySealed()) {
+    const revision = sealRevision
+    const env = await sealedText(doc)
+    // a password set, changed or removed meanwhile: what counts is the one now
+    if (env && revision === sealRevision) return spliceHtml(shell, doc, revision, { fitsIn: (limit) => env.chars <= limit, parts: env.parts })
+  }
+  return null
+}
+
+/** `shell` around a body that comes in pieces, already escaped for the block. */
+function spliceHtml(shell: Document, doc: KernelDoc, revision: number, body: { fitsIn(limit: number): boolean; parts(): Iterable<string> }): PreparedHtml | null {
+  const sealed = isBodySealed()
   if (typeof crypto.randomUUID !== 'function') return null
   const marker = JSON.stringify({ format: 'bento/plain', marker: crypto.randomUUID() })
   const html = serializeBody(shell, marker, doc)
-  if (isBodySealed() || sealRevision !== revision) return null
+  if (isBodySealed() !== sealed || sealRevision !== revision) return null
   const slot = '\n' + marker + '\n'
   const start = html.indexOf(slot)
   if (start < 0 || html.lastIndexOf(slot) !== start) return null
@@ -913,7 +991,7 @@ function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtm
   // The parts are never one string here, but whoever opens the file makes them one.
   if (!body.fitsIn(MAX_FILE_CHARS - html.length)) throw new DocTooLargeError(tooLargeText())
   const guard = () => {
-    if (isBodySealed() || sealRevision !== revision) throw new Error('Seal changed during save')
+    if (isBodySealed() !== sealed || sealRevision !== revision) throw new Error('Seal changed during save')
   }
   return {
     guard,
@@ -921,7 +999,7 @@ function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtm
       guard()
       yield* boundedSaveParts(html.slice(0, start))
       yield '\n'
-      yield* body.escapedParts()
+      yield* body.parts()
       yield '\n'
       yield* boundedSaveParts(html.slice(start + slot.length))
       guard()
@@ -929,27 +1007,27 @@ function preparePlainHtmlInto(shell: Document, doc: KernelDoc): PreparedPlainHtm
   }
 }
 
-function plainHtmlBlob(prepared: PreparedPlainHtml): Blob {
-  const parts: BlobPart[] = []
-  for (const part of prepared.parts()) parts.push(new Blob([part]))
+async function htmlBlob(prepared: PreparedHtml): Promise<Blob> {
+  const parts: BlobPart[] = [], pause = breather()
+  for (const part of prepared.parts()) { parts.push(new Blob([part])); await pause() }
   prepared.guard()
   return new Blob(parts, { type: 'text/html' })
 }
 
 /** Compatibility path for downloads and unhosted non-native handles. */
-export function serializePlainBlobInto(shell: Document, doc: KernelDoc): Blob | null {
+export async function serializePlainBlobInto(shell: Document, doc: KernelDoc): Promise<Blob | null> {
   const prepared = preparePlainHtmlInto(shell, doc)
-  return prepared ? plainHtmlBlob(prepared) : null
+  return prepared ? htmlBlob(prepared) : null
 }
 
-const isPreparedHtml = (html: HtmlOutput): html is PreparedPlainHtml =>
+const isPreparedHtml = (html: HtmlOutput): html is PreparedHtml =>
   typeof html !== 'string' && !(html instanceof Blob)
 
 async function prepareSaveOutput(doc: KernelDoc, automatic = false): Promise<HtmlOutput> {
   if (!pristine) throw new Error('capturePristine() was not called at boot')
   const shell = pristine
   const prepared = (window as any).__bentoHost ? null
-    : await refuseTooLarge(async () => preparePlainHtmlInto(shell, doc), automatic)
+    : await refuseTooLarge(async () => await prepareSealedHtml(shell, doc) ?? preparePlainHtmlInto(shell, doc), automatic)
   return prepared ?? await serializeDocInto(shell, doc, automatic)
 }
 
@@ -1294,7 +1372,7 @@ async function writeHandle(handle: FsFileHandle, html: HtmlOutput, guard?: () =>
           await writable.write(new Blob([part]))
         }
       } else {
-        await writable.write(plainHtmlBlob(html))
+        await writable.write(await htmlBlob(html))
       }
       html.guard()
     } else {
@@ -1471,7 +1549,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       const isCopy = forcePicker
       const handle = await pickHandle(doc, '', undefined, isCopy ? 'copy' : 'in-place')
       if (handle === PICKER_BLOCKED) {
-        downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, suggestedFileName(doc))
+        downloadFile(isPreparedHtml(html) ? await htmlBlob(html) : html, suggestedFileName(doc))
         return 'downloaded'
       }
       if (!handle) return 'cancelled'
@@ -1496,7 +1574,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
     return 'saved'
   }
   guard?.()
-  downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, suggestedFileName(doc))
+  downloadFile(isPreparedHtml(html) ? await htmlBlob(html) : html, suggestedFileName(doc))
   return 'downloaded'
 }
 
@@ -1656,7 +1734,7 @@ async function writeHtmlOutputAs(
   const guard = isPreparedHtml(html) ? html.guard : undefined
   guard?.()
   if (!hasFsAccess()) {
-    downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
+    downloadFile(isPreparedHtml(html) ? await htmlBlob(html) : html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
     return true
   }
   // `share` is the right default — every caller but one is an export. The
@@ -1666,7 +1744,7 @@ async function writeHtmlOutputAs(
   // author gets a dialog for the one save that should never need one.
   const handle = await pickHandle(doc, opts.suffix, opts.suggestedName, opts.purpose ?? 'share')
   if (handle === PICKER_BLOCKED) {
-    downloadFile(isPreparedHtml(html) ? plainHtmlBlob(html) : html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
+    downloadFile(isPreparedHtml(html) ? await htmlBlob(html) : html, opts.suggestedName ?? suggestedFileName(doc, opts.suffix))
     return true
   }
   if (!handle) return false

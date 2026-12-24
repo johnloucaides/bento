@@ -87,6 +87,7 @@ export const ENTRIES = [
   { rig: 'test-unreadable-file-browser.mjs', tier: 'full', why: 'one run per app, 9 to 12 s each here: a 540 MB document is counted before its save is refused; the sweep also opens a real 541 MB file', sweepEnv: { BENTO_LARGE_OPEN: '1' } },
   { rig: 'test-slides-phase-memory-browser.mjs', tier: 'full', why: '30-edit operation-window RSS profiling qualified in CI 48984905117 (29.0 s); retain in release sweep' },
   { rig: 'test-slides-save-memory-browser.mjs', tier: 'full', why: '30-edit native save subphase and recovery overlap profiling qualified in CI 48992731998 (31.7 s)' },
+  { rig: 'test-slides-sealed-save-browser.mjs', tier: 'full', why: 'about 15 s: a 40 MB deck saved with a password, twice, and opened again' },
   { rig: 'test-slides-save-schedule-benchmark.mjs', tier: 'full', why: 'corrected native-close and UI-ack scheduling comparison qualified in CI 49005551403 (60.2 s)' },
   { rig: 'test-slides-upstream-benchmark.mjs', tier: 'full', why: 'exact pinned detached builds and matched 30-edit comparison qualified in CI 48984026973 (103.1 s)' },
   { rig: 'test-slides-save-browser.mjs', tier: 'fast', why: 'the quick check\'s headless load for slides: boots the built shell and saves (4 s)' },

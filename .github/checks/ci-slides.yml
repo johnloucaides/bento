@@ -210,6 +210,10 @@ jobs:
         # password; the same with only the blob import allowed; the ⌘S re-save
         # and the self-update re-splice open again.
         run: node scripts/test-slides-encrypted-open-browser.mjs
+      - name: A large deck is saved with a password in Chromium
+        # 40 MB: the page keeps answering, memory stays within bounds, a full
+        # disk leaves the file as it was and is told, and the file opens again.
+        run: node scripts/test-slides-sealed-save-browser.mjs
       - name: A file that cannot be read never opens as the sample, and none is written
         # A damaged document, or one past Chromium's longest string, opens as a
         # refusal with nothing to save over it; a document grown past that

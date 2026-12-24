@@ -122,24 +122,24 @@ if (!JSDOM) {
     ok(!save.suggestedFileName(doc()).toLowerCase().includes('secrettitle'),
        `[${appName}] encrypted filename does not carry the title`)
 
-    ok(save.serializePlainBlobInto(dom.window.document, doc()) === null, 'encrypted doc cannot use plaintext multipart output')
+    ok(await save.serializePlainBlobInto(dom.window.document, doc()) === null, 'encrypted doc cannot use plaintext multipart output')
     save.setEncryptionPassword(null)
   }
   const shell = new dom.window.DOMParser().parseFromString(
     '<!doctype html><html><head><title>old</title><scr' + 'ipt type="application/bento+json" id="bento-doc">OLDMARKER</scr' + 'ipt></head><body><div id="bento-splash"></div></body></html>', 'text/html')
   const canonical = { format: 'bento/slides', docId: 'multipart', title: TITLE_MARK,
     assets: { pic: 'A'.repeat(600_000) + '😀' + '</scr' + 'ipt>' }, body: BODY_MARK }
-  const blob = save.serializePlainBlobInto(shell, canonical)
+  const blob = await save.serializePlainBlobInto(shell, canonical)
   const expected = save.serializeWith(shell, canonical)
   ok(!!blob && await blob.text() === expected, 'multipart shell output equals ordinary complete HTML byte-for-byte')
   ok(!!blob && !(await blob.text()).includes('OLDMARKER'), 'multipart output replaces old body')
   const reordered = { title: TITLE_MARK, ...canonical }
-  const reorderedBlob = save.serializePlainBlobInto(shell, reordered)
+  const reorderedBlob = await save.serializePlainBlobInto(shell, reordered)
   ok(!!reorderedBlob && await reorderedBlob.text() === save.serializeWith(shell, reordered),
     'reordered format metadata still produces identical multipart output')
-  ok(save.serializePlainBlobInto(shell, { ...canonical, format: 'bento/enc' }) === null,
+  ok(await save.serializePlainBlobInto(shell, { ...canonical, format: 'bento/enc' }) === null,
     'envelope-like generated document never uses plaintext multipart path')
-  ok(save.serializePlainBlobInto(shell, { docId: 'ambiguous', title: 'ambiguous' }) === null,
+  ok(await save.serializePlainBlobInto(shell, { docId: 'ambiguous', title: 'ambiguous' }) === null,
     'ambiguous document format uses full-string fallback')
   // Drive the actual copy entry point, preserving the open file handle.
   const original = { name: 'original.bento.html', async createWritable() { throw Error('original must not be written') } }
