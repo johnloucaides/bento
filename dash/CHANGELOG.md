@@ -19,7 +19,9 @@ milestones.
   whole column still used the number that was there before: the totals row, pivots,
   dashboard tiles, charts, filters, sorting, queries, joins, formula columns, print
   and the Excel file. They now use what the cell shows, and follow when the
-  formula’s inputs change. A formula that totals its own column shows `#CYCLE!`.
+  formula’s inputs change. A total typed into the column it totals, such
+  as `=SUM(Amount)` under Amount, adds up the rest of the column. A formula that
+  uses its own column row by row, such as `=Amount*2`, shows `#CYCLE!`.
 - **Unticking one value in a pivot filter leaves out only that value.** The list
   shows the first 300 values of a column, and unticking one also dropped every
   value past them. The field now says "All but 1". Earlier versions of dash read

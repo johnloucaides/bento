@@ -44,7 +44,7 @@ import { mountFind, type FindUI, type Hit } from './find.ts'
 import { coerceInput, enteredForm, enteredNumber, isTextFormat, DATE_PATTERN } from './cellprops.ts'
 import { readEntryNumber } from './import.ts'
 import { viewerDecimal } from './format.ts'
-import { cellFormulaProblem, shownColumns } from './cellformula.ts'
+import { cellFormulaProblem, shownReader } from './cellformula.ts'
 // The data-validation stylesheet is imported HERE rather than in datavalid.ts,
 // because this is the file that emits the markup it styles and because
 // datavalid.ts is also read by xlsx.ts, whose rig runs in node with no css
@@ -577,6 +577,8 @@ export class Grid {
   private computedFrom: TableSheet | null = null
   /** the same map for datasets that are not on screen, until the next change */
   private offscreen = new Map<string, Map<string, Vec>>()
+  /** where both come from: one evaluation of the workbook's cell formulas */
+  private readShown: ReturnType<typeof shownReader> | null = null
   /** a spreadsheet's formula results, keyed by CANONICAL position (see
    *  cellformula.ts). A dataset's are already in `computed`. */
   private cellValues: ReadonlyMap<string, unknown> = EMPTY_CELLS
@@ -661,12 +663,18 @@ export class Grid {
     // honest. (find.ts claims the keystroke in the CAPTURE phase, exactly as
     // help.ts claims '?'; select.ts is still the one place that says what the
     // key MEANS.)
+    //
+    // What was derived from the document goes first: Find searches again as soon
+    // as it hears of an edit, and must not find what was there before it.
+    this.store.on('doc', () => {
+      this.computedFrom = null
+      this.offscreen.clear()
+      this.readShown = null
+    })
     this.finder = mountFind({
       store: this.store, grid: this, el: this.host, coerce: coerceForColumn,
     })
     this.store.on('doc', () => {
-      this.computedFrom = null
-      this.offscreen.clear()
       // The next edit ends the copy marks, as in every spreadsheet: what the
       // ants outline is "what a paste would bring", and an edit (a paste
       // included) is the moment that stops being a promise worth drawing.
@@ -1278,13 +1286,13 @@ export class Grid {
   shownFor(s: TableSheet): Map<string, Vec> {
     if (s.id === this.showingId()) {
       if (this.computedFrom !== s) {
-        this.computed = shownColumns(this.store.doc, s)
+        this.computed = (this.readShown ??= shownReader(this.store.doc))(s)
         this.computedFrom = s
       }
       return this.computed
     }
     let m = this.offscreen.get(s.id)
-    if (!m) { m = shownColumns(this.store.doc, s); this.offscreen.set(s.id, m) }
+    if (!m) { m = (this.readShown ??= shownReader(this.store.doc))(s); this.offscreen.set(s.id, m) }
     return m
   }
 

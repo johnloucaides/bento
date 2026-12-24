@@ -43,7 +43,7 @@
 
 import {
   cellKey, columnVectors, recalcCells, recalcSheetCells, recalcWorkbook,
-  rowMeaning, shownColumns, tableCellSource, workbookSources,
+  rowMeaning, shownReader, tableCellSource, workbookSources,
 } from '../dash/src/cellformula.ts'
 import { readFileSync } from 'node:fs'
 import { recalc, isErr, type Cell } from '../dash/src/formula.ts'
@@ -333,11 +333,11 @@ console.log('\nthe dataset grid actually recalculates through the workbook')
   // one week, which is why it gets its own check rather than a comment.
   const grid = readFileSync(new URL('../dash/src/grid.ts', import.meta.url), 'utf8')
   // (since the readouts were moved onto the shown values, through
-  // `shownColumns`, which is `recalcSheetCells` and nothing else for a dataset
+  // `shownReader`, which is `recalcSheetCells` and nothing else for a dataset
   // with formulas in cells — asserted on its result here)
   const two = table('Two', ['amount'], [[1]])
   put(two, 'amount', 1, '=Jan!A1+1')
-  ok(grid.includes('shownColumns(') && shownColumns(doc(canvas('Jan', { A1: 41 }), two), two).get('amount')?.[0] === 42,
+  ok(grid.includes('shownReader(') && shownReader(doc(canvas('Jan', { A1: 41 }), two))(two).get('amount')?.[0] === 42,
     'grid.ts recalculates the dataset kind through the workbook, so a cross-sheet reference resolves on screen')
   ok(!/\brecalcCells\(/.test(grid),
     'and the one-sheet recalc is gone from it entirely — leaving it is how the two kinds drift apart again')
