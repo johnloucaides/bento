@@ -348,6 +348,47 @@ class Replica {
   ok(A.fingerprint() === B.fingerprint(), 'gap run converged')
 }
 {
+  console.log('gap closed by a snapshot…')
+  const A = new Replica('A')
+  const B = new Replica('B')
+  A.mutate((d) => (d.title = 'one'))
+  const snap = JSON.parse(JSON.stringify({ doc: A.doc, state: A.state.toJSON() }))
+  const b2 = A.mutate((d) => (d.title = 'two'))
+  const b3 = A.mutate((d) => (d.title = 'three'))
+  const b4 = A.mutate((d) => (d.title = 'four'))
+  B.receive(b3) // a replay that was cut off, or decrypted out of order
+  B.receive(b2)
+  B.state.mergeSnapshot(B.doc, snap.doc, snap.state)
+  ok(B.doc.title === 'three' && !B.state.gappedActors.length, `what waited for it is applied: "${B.doc.title}"`)
+  B.receive(b2)
+  B.receive(b4)
+  ok(B.doc.title === 'four' && A.fingerprint() === B.fingerprint(), 'and sent again, nothing gets stuck')
+}
+{
+  // A snapshot takes the place of the room's log, so what waits must be in it.
+  console.log('an op that waits travels in a snapshot and in a saved file…')
+  const A = new Replica('A'), D = new Replica('D'), B = new Replica('B')
+  const early = A.mutate((d) => { d.slides[0].elements.push({ id: 'late', type: 'text', x: 0, y: 0, w: 9, h: 9, html: 'x' } as any) })
+  D.receive(early)
+  const onIt = D.mutate((d) => { d.slides[0].elements.find((e: any) => e.id === 'late')!.x = 77 })
+  const two = A.mutate((d) => (d.title = 'two'))
+  B.receive(onIt) // the box is not here yet
+  B.receive(two) // nor is the edit before this one
+  const snap = JSON.parse(JSON.stringify({ doc: B.doc, state: { ...B.state.toJSON(), wait: B.state.waiting() } }))
+  ok(snap.state.wait.length === onIt.length + two.length, `both wait (${snap.state.wait.length})`)
+  const C = new Replica('C') // joins from the snapshot
+  C.state.mergeSnapshot(C.doc, snap.doc, snap.state)
+  const E = new Replica('E') // opens the file
+  E.doc = JSON.parse(JSON.stringify(snap.doc))
+  E.state = SyncState.fromJSON('E', JSON.parse(JSON.stringify(snap.state)))
+  E.state.adopt(E.doc)
+  for (const [name, r] of [['snapshot', C], ['file', E]] as const) {
+    r.receive(early)
+    ok(r.doc.title === 'two' && (r.doc.slides[0].elements.find((e: any) => e.id === 'late') as any)?.x === 77, `${name}: when the earlier edit comes, both are there`)
+    ok(!r.state.waiting().length, `${name}: and nothing waits any more`)
+  }
+}
+{
   console.log('snapshot merge (file fork / late joiner)…')
   const A = new Replica('A')
   const B = new Replica('B')

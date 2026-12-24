@@ -40,6 +40,36 @@ milestones.
   break after an export and an import.
 - **A placed table with a min or max total opens with any number of rows.**
   Past about 125,000 rows the workbook could not start.
+- **A workbook that was open while its live session was made anew keeps up.**
+  After the session expired, or the sync server's data was deleted, a copy that
+  lost its connection for a moment could miss what others wrote meanwhile until
+  it was opened again. It now notices, fetches everything, and puts back what the
+  new session lacks and only this copy still has.
+- **Many changes at once reach everyone.** Changes made while the connection was
+  away, more than about 2 MB of them together, could be lost for everyone else when
+  it came back, and so could the last of about 200 quick changes, such as holding
+  undo. They now go out in parts, each one confirmed before the next.
+- **You are told when live sharing could not send something:** a change or a workbook
+  that is too large, a full session, or an edit to a row someone else just deleted.
+  Before, dash said nothing.
+- **Changes from others no longer go missing after a reconnect that was cut short.**
+  When a connection broke in the middle of catching up, everything one person had
+  written after that point could stay hidden in your copy until it was opened again
+  or somebody else was there to send it.
+- **Changes a full sync server refused are kept and sent again.** They stayed in
+  your copy and never reached anyone else. The same goes for changes made offline
+  in a saved copy: they now reach the server when you open it, also when nobody
+  had edited since the last time.
+- **A copy that reconnects no longer deletes what others wrote meanwhile.** A
+  workbook that came back after a lost connection, or was opened from a saved
+  copy, could store its own version on the sync server before it had read the
+  newest changes, and the server then dropped those. Anyone who opened the
+  workbook later did not see them.
+- **An edit the sync server refused is sent until it is really stored.** It could be
+  taken for stored when it was not, and be missing for others for good after you
+  closed the file.
+- **A reconnect sends only what the sync server lacks.** It used to send the
+  whole session's changes again each time, which could fill the room.
 
 ## [0.3.1] — 2026-12-20
 

@@ -400,6 +400,59 @@ console.log('\n=== two people type beside formulas ===');
     ok(JSON.stringify(D.doc.body[0].marks) === '[{"t":"b","from":0,"to":3}]' && (D.doc.body[1] as unknown as { align: string }).align === 'right',
       `malformed anchors ${JSON.stringify(at)}: the list as it was sent, and sync goes on`);
   }
+
+  // Edits that arrive before one they follow wait, and what waits travels in snapshots
+  // and saved files (SyncStateJSON.wait). They are applied when the missing one comes,
+  // in the middle of a merge or of opening a file, and the offsets of the winning list
+  // are to be read against the text that leaves, not the one from before.
+  const packed = (x: Replica) => { const j = clone(x.state.toJSON()), w = x.state.waiting?.(); if (w.length) j.wait = clone(w); return j; };
+  const take = (x: Replica, y: Replica) => { x.state.mergeSnapshot(x.doc as never, clone(y.doc) as never, packed(y)); x.shadow = JSON.stringify(x.doc); };
+  for (const way of ['the copy they wait in gets a snapshot', 'the snapshot brings them along']) {
+    const [A, B, C, E] = ['alice', 'bob', 'carol', 'eve'].map(n => new Replica(n, mk()));
+    const type = (x: Replica) => x.mutate(() => { x.doc.body[0] = spliceText(x.doc.body[0], 0, 0, 'Q'); });
+    // bob's list is the newer one, and knows nothing of alice's letters
+    const b = [type(B), type(B), type(B), type(B)].flat(), a = type(A), rest = type(A);
+    for (const o of [b, a, rest]) if (o !== a) C.receive(o);
+    E.receive(b); E.receive(a);
+    A.receive(b);
+    ok(C.state.waiting?.().length > 0, '(an edit waits for the one before it)');
+    const last = way.startsWith('the copy') ? C : E;
+    take(last, last === C ? E : C);
+    ok(same(last.doc, A.doc) && JSON.stringify(formulas(last.doc)) === JSON.stringify(formulas(mk())),
+      `${way}: applied in that merge, and the formulas are whole at once ${JSON.stringify(formulas(last.doc)[0])}`);
+  }
+
+  let differ = 0, broke = 0, waited = 0, seen = '';
+  for (let i = 0; i < N; i++) {
+    const r = mulberry32(i * 17 + 3), pk = (n: number) => Math.floor(r() * n);
+    const A = new Replica('alice', mk()), B = new Replica('bob', mk());
+    let C = new Replica('carol', mk());
+    const want = JSON.stringify(formulas(A.doc)), late: unknown[] = [];
+    for (let round = 0; round < 4; round++) {
+      const type = (x: Replica) => x.mutate(() => {
+        const b = x.doc.body[0], m = b.marks!.filter(q => q.t === 'math')[pk(3)];
+        x.doc.body[0] = spliceText(b, r() < 0.3 ? 0 : m.from, 0, 'Q');
+      });
+      const a = type(A), b = type(B);
+      A.receive(b); B.receive(a);
+      for (const o of [...a, ...b]) if (r() < 0.4) late.push(o); else C.receive([o]);
+      if (C.state.waiting?.().length) waited++;
+      if (r() < 0.3) {                                 // carol's copy is saved and opened again
+        const D = new Replica('carol', clone(C.doc));
+        D.state = TypeSync.fromJSON('carol', packed(C)) as TypeSync; D.state.adopt(D.doc as never); D.shadow = JSON.stringify(D.doc); C = D;
+      }
+    }
+    const D = new Replica('dave', mk());               // one who has what waits only from carol
+    take(D, C);
+    if (r() < 0.5) { D.receive(late); C.receive(late); } else { take(C, A); take(D, A); }
+    for (const x of [B, C, D]) {
+      if (!same(x.doc, A.doc)) { differ++; break; }
+      if (JSON.stringify(formulas(x.doc)) !== want) { broke++; seen ||= JSON.stringify(formulas(x.doc)); break; }
+    }
+  }
+  ok(waited > N / 2, `(edits waited in ${waited} rounds)`);
+  ok(differ === 0, `edits that waited, in a snapshot or a saved file, leave every copy alike (${differ} did not, of ${N})`);
+  ok(broke === 0, `and every formula whole (${broke} did not) ${seen}`);
 }
 
 
