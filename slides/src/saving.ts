@@ -48,6 +48,19 @@ export function createSaveQueue(store: Store): SaveQueue<BentoDoc> {
 }
 
 /**
+ * Run `swap`, which puts another deck and its file in place of this one, when
+ * every write ahead of it is done. A write reads the open file's handle only once
+ * its bytes are ready: changed under it, the old deck went into the new file.
+ *
+ * In the continuation of an empty task, not in the task: the queue skips a task
+ * whose deck was replaced while it waited. It runs before the next write starts.
+ */
+export async function afterPendingWrites<T>(queue: SaveQueue<BentoDoc>, swap: () => T): Promise<T> {
+  await queue.run(() => {}, async () => undefined)
+  return swap()
+}
+
+/**
  * Write the deck through the queue and acknowledge only its own revision.
  *
  * `prepare` runs when THIS write actually begins (after any write ahead of

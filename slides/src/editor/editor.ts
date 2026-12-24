@@ -40,7 +40,7 @@ import { walkSource, wouldPair } from './morph'
 // active password. Document-copy saves use the encryption-aware kernel writer.
 import { copy as copyDocumentValue } from '../../../kernel/src/documentvalue.ts'
 import { adoptFileHandle, canWriteInPlace, currentFileName, decryptEnvelope, embeddedDocBlock, fileBase, fileChangedOnDisk, hasFileHandle, hostCan, isBodySealed, isEncryptionActive, keepMineOverDisk, onFileChangedOnDisk, openedFileName, parseEnvelope, readDiskVersion, saveFile, setEncryptionPassword, suggestedFileName, writeDocumentRevision, writeDocumentCopy, type EncEnvelope } from '../save'
-import { createSaveQueue, saveRevision } from '../saving'
+import { afterPendingWrites, createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
 import { addVersion, checkpointRecovery, clearRecovery, clearVersions, fromHeld, getRecovery, heldIn, holds, HELD_MAX, listVersionSummaries, readVersion, onRecoveryOff, pruneOld, putRecoveryHolding, recoveryLooksOlder, recoveryOffered, toHeld, type Held, type Snapshot } from '../autosave'
@@ -3606,7 +3606,10 @@ export class Editor {
     if (!item || !/\.bento\.html$/i.test(named)) return false
     ev.preventDefault()
 
-    if (this.store.dirty && !confirm(t('Open {name}? Unsaved changes in this deck will be lost.', { name: named }))) return true
+    this.canvas.commitTextEdit()
+    const mayLose = () => !this.store.dirty || confirm(t('Open {name}? Unsaved changes in this deck will be lost.', { name: named }))
+    if (!mayLose()) return true
+    const agreed = this.store.revision
 
     // The handle is the prize; a plain File still opens, just without write-back.
     //
@@ -3649,9 +3652,21 @@ export class Editor {
     const neutralised = guardOpenedDoc(next)
     if (neutralised.length) console.info('[bento] opened file: neutralised', neutralised)
 
-    if (writable) adoptFileHandle(handle)
-    this.openedAs = named
-    this.store.replaceDoc(next)
+    const opened = await afterPendingWrites(this.saveQueue, () => {
+      // typed while the file was read or a save was on its way: not agreed to yet
+      this.canvas.commitTextEdit()
+      if (this.store.revision !== agreed && !mayLose()) return false
+      this.store.openDoc(next)
+      // The file and the password belong to the deck that was open. Kept, the next
+      // save would write this deck into that file, or lock this one with that
+      // password. (A file with a password was refused above.) After the swap, so
+      // that the title of a protected deck does not show in the tab meanwhile.
+      setEncryptionPassword(null)
+      adoptFileHandle(writable ? handle : null)
+      this.openedAs = named
+      return true
+    })
+    if (!opened) return true
     this.canvas.render()
     this.syncWindowTitle()
     this.flashSaved(hasFileHandle() ? t('Opened {name}', { name: named }) : t('Opened {name} — ⌘S will save a copy', { name: named }))
