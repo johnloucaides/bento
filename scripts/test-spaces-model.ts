@@ -473,7 +473,7 @@ for (const [label, input, err] of [
   ok(/const held = holdCheckpoint\(\)\s*const out = await saveRevision\(/.test(main) &&
     /const inOpenFile = out\.kind === 'written' && \(out\.result === 'saved' \|\| out\.result === 'saved-as'\) && out\.current\s*if \(held && !inOpenFile\) scheduleCheckpoint\(\)/.test(main),
     '⌘S holds the pending checkpoint and reschedules it unless the save landed in the open file, current')
-  ok(/if \(inOpenFile\) \{[\s\S]{0,600}?void clearRecovery\(out\.doc\.docId\)[\s\S]{0,300}?t\('Saved'\)/.test(main),
+  ok(/if \(inOpenFile\) \{[\s\S]{0,600}?void clearRecovery\(out\.doc\.docId\)[\s\S]{0,700}?t\('Saved'\)/.test(main),
     'a first save (saved-as) clears the recovery copy and says Saved, as an in-place save does')
 
   // and turning encryption ON must remove what was written before it

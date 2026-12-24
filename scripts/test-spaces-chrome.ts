@@ -324,7 +324,7 @@ async function browser(chrome: string, html: string): Promise<void> {
     ws.addEventListener('message', (e) => {
       const m = JSON.parse(String(e.data))
       // a native confirm()/alert() would freeze every later step; dismiss it
-      if (m.method === 'Page.javascriptDialogOpening') ws.send(JSON.stringify({ id: 1e6 + (++id), method: 'Page.handleJavaScriptDialog', params: { accept: false } }))
+      if (m.method === 'Page.javascriptDialogOpening') ws.send(JSON.stringify({ id: 1e6 + (++id), method: 'Page.handleJavaScriptDialog', params: { accept: m.params?.type === 'beforeunload' } })) // a reload leaves, as a person would
       if (m.id && pending.has(m.id)) { pending.get(m.id)!(m); pending.delete(m.id) }
     })
     const send = (method: string, params: Record<string, unknown> = {}): Promise<any> =>

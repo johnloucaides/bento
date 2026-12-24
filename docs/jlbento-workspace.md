@@ -16,14 +16,18 @@ and carries none of them.
   keeps its document as a page. It also takes a file from a Bento app the
   workspace does not bundle (a PEFA-SAR review, say): that file brings its
   own app (below).
-- Opening such a page runs that app on its document. Save inside the app as
-  usual (⌘S, or its autosave): the document is written into the workspace,
-  and the workspace shows it unsaved until you save the workspace.
+- Opening such a page runs that app on its document. Its work reaches the
+  workspace when the app saves (⌘S, or its autosave), and at the latest when
+  the workspace is saved: **Save** has every open app save first. The unsaved
+  dot counts work that is still inside a deck, workbook or drawing; an app that
+  came with a file is asked only when the workspace is saved or closed. If an
+  app does not save, the workspace says which one and stays unsaved.
 - **Save as standalone file** (top right of an app page) downloads the
   document as its own `.bento.html`, which opens in that app on its own.
 
 Switching pages keeps each opened app running, so nothing unsaved in it is
-lost by looking at another page. Closing the workspace closes them.
+lost by looking at another page. Closing the workspace closes them; it asks
+first while anything is unsaved.
 
 ## How it works
 
@@ -37,7 +41,11 @@ lost by looking at another page. Closing the workspace closes them.
   workspace's window, storage or file.
 - The app saves through `home/bridge.js`, the same host bridge the native
   hosts use, with the workspace as its transport (begin, read, write). No app
-  needed changing.
+  needed changing. A whole file crosses as a Blob (`blobs` in bridge.js), not
+  as JSON text: as text, one save of a 141 MB deck ran the tab out of memory.
+- The workspace asks an app whether it holds unsaved work by raising
+  `beforeunload` in its frame, which the app's own leave-page guard answers,
+  and has it save by pressing its ⌘S (`asker` in `workspace.ts`).
 - The bundled shells have every `<` and `"` replaced by private-use
   characters in the build (`spaces/vite.config.ts`) and restored at runtime,
   so the workspace file has exactly one `id="bento-doc"` (PLATFORM §2) and

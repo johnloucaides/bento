@@ -1335,7 +1335,8 @@ export function startPresentation(
     if (ev.key === 's' || ev.key === 'S') {
       ev.preventDefault()
       ev.stopPropagation()
-      openSpeaker()
+      // ⌘S is not the speaker key (jlbento workspace presses it to save)
+      if (!ev.metaKey && !ev.ctrlKey) openSpeaker()
       return
     }
     if (ev.key === 'f' || ev.key === 'F') {

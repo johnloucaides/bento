@@ -15,7 +15,7 @@ import { RELEASE_KEY_JWK, SYNC_HOST, releaseManifestUrl } from '../../kernel/src
 import { startTheme } from '../../kernel/src/theme.ts'
 import {
   capturePristine, readEmbeddedDoc, serializeFile, serializeAuto, registerPreview,
-  saveFile, parseEnvelope, canWriteInPlace, decryptEnvelope, setEncryptionPassword,
+  saveFile, parseEnvelope, canWriteInPlace, hasFileHandle, decryptEnvelope, setEncryptionPassword,
   writeUpdatedFileAs, suggestedFileName,
   isBodySealed, embeddedDocTooLarge, saveUntouchedCopy, onTooLargeToSave,
 } from '../../kernel/src/save.ts'
@@ -303,8 +303,9 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
   }
 
   editor.onSave = () => { void doSave() }
-  editor.onSaveAs = (suffix: string) => {
+  editor.onSaveAs = async (suffix: string) => {
     if (suffix === '__markdown') { downloadMarkdown(store); return }
+    await editor.gatherApps()
     store.endRun()
     // "Save a copy…" must leave you editing the ORIGINAL. That is what the
     // label promises, and the file you go on typing into should never silently
@@ -377,6 +378,12 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
   let lastVersionAt = 0
 
   async function doSave(): Promise<void> {
+    // What the open apps hold is saved into the workspace first. A file picker
+    // needs the click that asked for it to be recent, so a save that will open
+    // one waits less, and what an app hands over too late is saved after it.
+    const picks = canWriteInPlace() && !hasFileHandle()
+    if (editor.appsOpen()) editor.status(t('Saving…'), 20_000)
+    const late = (await editor.collectApps(picks ? 3000 : 20_000)).length > 0
     // Every write of THIS file goes through `saves` (the in-place self-update
     // too, below): the queue keeps two writes from overlapping on one handle,
     // and saving.ts clears the dot only if nothing changed while the bytes were
@@ -414,6 +421,9 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
       return
     }
     if (out.kind !== 'written') { editor.status(''); return }
+    if (late && picks && hasFileHandle()) return doSave()
+    // asked again: an app that was late may have been in time for the file
+    const left = late ? editor.unsavedApps() : []
     // A SAVE IS THE MOMENT WORTH KEEPING. The throttle below catches long
     // editing runs, but the point somebody chose to write the file is the
     // point they would most want back, so it is never throttled away. The
@@ -432,10 +442,12 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
       // "Saved" is doing real work here: on a browser without file-system
       // access this was a NEW download, and saying so is the difference
       // between understanding that and losing track of which copy is current
-      editor.status(canWriteInPlace() ? t('Saved') : t('Saved a new copy'))
+      if (left.length) editor.status('')
+      else editor.status(canWriteInPlace() ? t('Saved') : t('Saved a new copy'))
     } else {
       editor.status('')
     }
+    if (left.length) editor.notice(editor.appsLeft(left), 8000)
   }
 
   /**
@@ -446,6 +458,8 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
    * when that snapshot is still the document on screen.
    */
   editor.onUpdateInPlace = async (rel) => {
+    // the reload that follows an update closes every app
+    await editor.gatherApps()
     // stamped and recorded in prepare, beside the snapshot, exactly as ⌘S is
     const saved = await saves.run(() => { store.endRun(); stampSync(store, session); recordOnSave(store) },
       (snapshot) => applyUpdateInPlace(rel, snapshot))
@@ -536,6 +550,11 @@ function boot(doc: SpacesDoc, repaired: string[], frozen?: 'policy' | 'version')
     // password, and its snapshot would be the same plaintext on disk.
     if (isBodySealed()) return
     scheduleCheckpoint()
+  })
+  // Leaving with unsaved work asks first, as slides, dash, draw and type do.
+  // A space with a password needs it most: it keeps no recovery copy.
+  window.addEventListener('beforeunload', (e) => {
+    if (!store.readOnly && editor.unsaved()) e.preventDefault()
   })
   void pruneOld()
   void offerRecovery(doc, store, editor)
