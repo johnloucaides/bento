@@ -25,7 +25,7 @@ import type { CanvasCell, CanvasSheet, CellOverride, Column, ColumnType, Sheet, 
 import { appearanceCss } from './cellfmt.ts'
 import { colW } from './model.ts'
 import { readCell, type Patch, type Store } from './store.ts'
-import { recalc, isErr, type Vec } from './formula.ts'
+import { isErr, type Vec } from './formula.ts'
 import {
   Selection, keyToAction, applyMotion, contains, normalize, tsvFromRange, parseTsv,
   fillCells, type Box, type FillCell, type FillMode, type Range,
@@ -37,14 +37,14 @@ import { acceptsRef, refText, type Pos } from './pointref.ts'
 import { t } from './i18n.ts'
 import { resizeColumn, autoFitWidth, hiddenSet, readFrozen, insertRowsAt } from './rowcol.ts'
 import {
-  cellKey, isFormula, recalcSheetCells, recalcWorkbook, spillExtent, translateCellFormula,
+  cellKey, isFormula, recalcWorkbook, spillExtent, translateCellFormula,
   shiftSheetFormulas, shiftDefinedNames, workbookSources,
 } from './cellformula.ts'
 import { mountFind, type FindUI, type Hit } from './find.ts'
 import { coerceInput, enteredForm, enteredNumber, isTextFormat, DATE_PATTERN } from './cellprops.ts'
 import { readEntryNumber } from './import.ts'
 import { viewerDecimal } from './format.ts'
-import { cellFormulaProblem } from './cellformula.ts'
+import { cellFormulaProblem, shownColumns } from './cellformula.ts'
 // The data-validation stylesheet is imported HERE rather than in datavalid.ts,
 // because this is the file that emits the markup it styles and because
 // datavalid.ts is also read by xlsx.ts, whose rig runs in node with no css
@@ -566,12 +566,19 @@ export class Grid {
   private cvUsed = { rows: 0, cols: 0 }
   private cvDirty = true
   private sort: { col: string; dir: 'asc' | 'desc' } | null = null
-  /** formula columns, recomputed on every document change. Never stored: the
-   *  document holds the EXPRESSION, and the values are derived from it, so a
-   *  file cannot carry a number that disagrees with its own formula. */
+  /** The columns that SHOW something other than what they store: formula
+   *  columns, and columns in which a cell holds a formula of its own
+   *  (`shownColumns`). Every readout of this sheet reads a column through this
+   *  map first and its stored data second. Never stored: the document holds the
+   *  EXPRESSION, and the values are derived from it, so a file cannot carry a
+   *  number that disagrees with its own formula. */
   computed = new Map<string, Vec>()
-  cycles: string[] = []
-  /** per-cell formula results, keyed by CANONICAL position (see cellformula.ts) */
+  /** what `computed` was derived from; null means a document change since */
+  private computedFrom: TableSheet | null = null
+  /** the same map for datasets that are not on screen, until the next change */
+  private offscreen = new Map<string, Map<string, Vec>>()
+  /** a spreadsheet's formula results, keyed by CANONICAL position (see
+   *  cellformula.ts). A dataset's are already in `computed`. */
   private cellValues: ReadonlyMap<string, unknown> = EMPTY_CELLS
   /** the selection model — visible positions, never rids (see select.ts) */
   sel!: Selection
@@ -658,6 +665,8 @@ export class Grid {
       store: this.store, grid: this, el: this.host, coerce: coerceForColumn,
     })
     this.store.on('doc', () => {
+      this.computedFrom = null
+      this.offscreen.clear()
       // The next edit ends the copy marks, as in every spreadsheet: what the
       // ants outline is "what a paste would bring", and an edit (a paste
       // included) is the moment that stops being a promise worth drawing.
@@ -1226,8 +1235,10 @@ export class Grid {
     }
     const s = this.sheet
     const n = rowCount(s)
+    // Not the map the last paint left: a deleted row has moved every row under it.
+    const shown = this.shownFor(s)
     const get = (col: string, row: number): unknown => {
-      const comp = this.computed.get(col)
+      const comp = shown.get(col)
       return comp ? comp[row] : readCell(s.data[col], row)
     }
     // ROWS A PASTE JUST ADDED stay where they were pasted, below the rest.
@@ -1249,6 +1260,32 @@ export class Grid {
     // three kept describing the row it had left.
     this.announce()
     this.announceView()
+  }
+
+  /**
+   * A dataset's columns as the grid shows them (`shownColumns`), for this sheet
+   * or any other. Derived once per document change and not once per scroll: with
+   * formulas in cells it evaluates the workbook.
+   *
+   * A1 addressing counts `s.columns` (every column, hidden included) and the
+   * sheet's own row order — NOT the visible grid. Sorting and filtering are
+   * view state (store.view()), so a formula must not change meaning when a
+   * reader sorts: `=B4*1.2` names a cell in the document, and two people
+   * looking at the same file through different sorts have to see the same
+   * number. Hiding a column is document state but still editorial, and
+   * renumbering every reference behind it would be a silent rewrite.
+   */
+  shownFor(s: TableSheet): Map<string, Vec> {
+    if (s.id === this.showingId()) {
+      if (this.computedFrom !== s) {
+        this.computed = shownColumns(this.store.doc, s)
+        this.computedFrom = s
+      }
+      return this.computed
+    }
+    let m = this.offscreen.get(s.id)
+    if (!m) { m = shownColumns(this.store.doc, s); this.offscreen.set(s.id, m) }
+    return m
   }
 
   /** What the status bar should say about this sheet's view, right now. */
@@ -1450,34 +1487,7 @@ export class Grid {
     this.table.style.width = ''
     const s = this.sheet
     const all = rowCount(s)
-    if (s.columns.some((c) => c.formula)) {
-      // `now` is frozen from the document so TODAY() shows every reader the
-      // same date rather than each reader's own
-      const r = recalc(s, this.store.doc.modified)
-      this.computed = r.values
-      this.cycles = r.cycles
-    } else if (this.computed.size) { this.computed = new Map(); this.cycles = [] }
-
-    // Per-cell formulas, over CANONICAL positions.
-    //
-    // A1 addressing counts `s.columns` (every column, hidden included) and the
-    // sheet's own row order — NOT the visible grid. Sorting and filtering are
-    // view state (store.view()), so a formula must not change meaning when a
-    // reader sorts: `=B4*1.2` names a cell in the document, and two people
-    // looking at the same file through different sorts have to see the same
-    // number. Hiding a column is document state but still editorial, and
-    // renumbering every reference behind it would be a silent rewrite.
-    // THROUGH THE WORKBOOK, not this sheet alone. This line was the whole of
-    // the cross-sheet defect: `recalcWorkbook` has crossed sheets since the
-    // workbook graph landed, and `cvRefresh` calls it for the canvas kind —
-    // this call site handed the dataset kind the one-sheet `recalcCells`, so
-    // `=SUM(Jan!B1:B6)` answered #REF! on a dataset and resolved on a
-    // spreadsheet in the same workbook. Two call sites, never two kinds.
-    // `own` hands back this sheet's already-computed columns so a calculated
-    // column is not evaluated twice.
-    this.cellValues = this.hasCellFormulas()
-      ? recalcSheetCells(this.store.doc, s.id, (tb) => (tb.id === s.id ? this.computed : undefined)).values
-      : EMPTY_CELLS
+    this.shownFor(s)
 
     // Conditional formats are evaluated over the WHOLE column, not the painted
     // window: a colour scale needs the real min and max, and top-N needs every
@@ -1533,11 +1543,7 @@ export class Grid {
         cols(s).map((c, ci) => {
           const over = s.cells?.[`${c.id}:${rid}`]
           const comp = this.computed.get(c.id)
-          const fv = this.cellFormulaValue(r, c.id)
-          const v = fv !== undefined ? fv
-            : comp ? comp[r]
-              : over && 'v' in over ? over.v
-                : readCell(s.data[c.id], r)
+          const v = comp ? comp[r] : readCell(s.data[c.id], r)
           const note = over?.note ? ' dg-noted' : ''
           const bad = isErr(v) ? ' dg-err' : ''
           const inSel = this.sel.ranges().some((rg) => contains(rg, i, ci))
@@ -1634,10 +1640,11 @@ export class Grid {
     const hit = this.mistyped.get(c.id)
     if (hit !== undefined) return hit
     const d = this.sheet.data[c.id]
+    const comp = this.computed.get(c.id)
     let n = 0
-    if (d) {
+    if (d || comp) {
       const rows = rowCount(this.sheet)
-      for (let r = 0; r < rows; r++) if (mistypedWhy(c, readCell(d, r)) !== null) n++
+      for (let r = 0; r < rows; r++) if (mistypedWhy(c, comp ? comp[r] : readCell(d, r)) !== null) n++
     }
     this.mistyped.set(c.id, n)
     return n
@@ -1651,23 +1658,6 @@ export class Grid {
     const rid = ridForDataRow(s, row)
     const f = s.cells?.[`${c.id}:${rid}`]?.f
     return typeof f === 'string' && f !== '' ? f : undefined
-  }
-
-  private hasCellFormulas(): boolean {
-    const cells = this.sheet.cells
-    if (!cells) return false
-    for (const k in cells) if (typeof cells[k]?.f === 'string') return true
-    return false
-  }
-
-  
-  /** The computed value of a cell formula at a canonical position, if it has one. */
-  private cellFormulaValue(row: number, colId: string): unknown {
-    if (this.cellValues === EMPTY_CELLS) return undefined
-    const ci = this.sheet.columns.findIndex((c) => c.id === colId)
-    if (ci < 0) return undefined
-    const k = cellKey(row, ci)
-    return this.cellValues.has(k) ? this.cellValues.get(k) : undefined
   }
 
   /**
@@ -1888,10 +1878,6 @@ export class Grid {
     // index -1 — `undefined` dressed up as a value the sheet does not hold.
     if (rid < 0) return null
     const r = dataRow(s, rid)
-    const fv = this.cellFormulaValue(r, c.id)
-    if (fv !== undefined) return fv
-    const over = s.cells?.[`${c.id}:${rid}`]
-    if (over && 'v' in over) return over.v
     const comp = this.computed.get(c.id)
     return comp ? comp[r] : readCell(s.data[c.id], r)
   }
@@ -3414,7 +3400,7 @@ export class Grid {
         openListMenu({
           anchor: cell,
           options: listOptions(rule),
-          current: readCell(s.data[col.id], dataRow(s, rid)),
+          current: (this.computed.get(col.id) ?? { [dataRow(s, rid)]: readCell(s.data[col.id], dataRow(s, rid)) })[dataRow(s, rid)],
           onPick: (v) => {
             // Through `coerceForColumn`, exactly as a typed entry is: a list on
             // a number column stores numbers, or the dropdown would be the one

@@ -576,7 +576,7 @@ export interface PivotScan {
 // --- the engine ------------------------------------------------------------
 
 export interface PivotOpts {
-  /** formula columns the grid just recomputed, as chart.ts takes them: a pivot
+  /** the source's columns as the grid shows them, as chart.ts takes them: a pivot
    *  over a derived column must show the numbers on screen, not the empty
    *  storage underneath them */
   computed?: Map<string, unknown[]>
@@ -1263,7 +1263,8 @@ export function mountPivot(host: HTMLElement, res: PivotResult, opts: PivotViewO
       const tr = el('tr')
       tr.append(el('td', 'dxp-drill-n', String(r + 1)))
       for (const sc of sheet.columns) {
-        const v = opts.computed?.get(sc.id)?.[r] ?? readCell(sheet.data[sc.id], r)
+        const cv = opts.computed?.get(sc.id)
+        const v = cv ? cv[r] : readCell(sheet.data[sc.id], r)
         tr.append(el('td', '', formatValue(v, sc)))
       }
       body.append(tr)

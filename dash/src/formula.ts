@@ -316,6 +316,27 @@ export function dependencies(src: string): string[] {
   return [...out]
 }
 
+/**
+ * Does row r of this column formula read only row r of the columns it names?
+ *
+ * `Qty*Price` does; anything that looks down a column (SUM, a lookup, a rank)
+ * does not. Such a formula can be evaluated for one row on its own, which is
+ * what keeps `=C4` from depending on every row of a formula column C.
+ */
+export function rowLocal(src: string): boolean {
+  const walk = (n: Node): boolean => {
+    if (n.k === 'bin') return walk(n.l) && walk(n.r)
+    if (n.k === 'neg') return walk(n.e)
+    if (n.k !== 'call') return true
+    const f = n.name
+    if (SHAPED[f] || AGG[f] || RAW[f] || CONDITIONAL.has(f) || MULTI.has(f) || LOOKUPS.has(f)) return false
+    // the third argument of these two is a list of holidays, read whole
+    if (WORKDAYS.includes(f) && n.args.length > 2) return false
+    return n.args.every(walk)
+  }
+  return walk(parse(src))
+}
+
 // --- coercion ---------------------------------------------------------------
 
 // ═══ TEXT IN ARITHMETIC — the rule, which is Excel's ═══════════════════════

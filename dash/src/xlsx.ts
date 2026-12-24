@@ -2511,13 +2511,14 @@ function writeSheet(
         const body = live
           ? shiftRefsForInsert(src.replace(/^=/, ''), 'row', 0, 1)
           : src.replace(/^=/, '')
-        // A cached value if dash happens to hold one. It is NOT authoritative —
-        // dash computes a formula cell live and never writes the result back,
-        // so what is stored underneath may be stale — but `fullCalcOnLoad`
-        // means the first thing every consumer does is replace it. Emitting it
-        // is what lets an xlsx → dash round trip keep a formula column's TYPE
-        // instead of reading a column of empty cells as text.
-        const cached = over && 'v' in over ? over.v : readCell(sheet.data[col.id], r)
+        // The value beside the formula: what the grid shows, when the caller
+        // hands that in, else whatever is stored. `fullCalcOnLoad` means the
+        // first thing Excel does is replace it, but a reader that does not
+        // calculate takes it as it is. Emitting it is also what lets an
+        // xlsx → dash round trip keep a formula column's TYPE instead of
+        // reading a column of empty cells as text.
+        const cached = computed?.has(col.id) ? computed.get(col.id)![r]
+          : over && 'v' in over ? over.v : readCell(sheet.data[col.id], r)
         const cachedXml = cached === null || cached === undefined || cached === ''
           ? '' : cachedValue(cached, col.type)
         cells.push(`<c r="${ref}" s="${style}"><f>${escapeXml(body)}</f>${cachedXml}</c>`)

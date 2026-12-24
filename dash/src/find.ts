@@ -67,8 +67,8 @@ import './find.css'
 import { formatValue } from './format.ts'
 import { readCell, type Patch, type Store } from './store.ts'
 import type { CellOverride, Column, ColumnType, DashDoc, TableSheet } from './model.ts'
-import { recalc, isErr, type Vec } from './formula.ts'
-import { recalcCells, cellKey, type CellSource } from './cellformula.ts'
+import { isErr, type Vec } from './formula.ts'
+import { shownColumns } from './cellformula.ts'
 import { hiddenSet } from './rowcol.ts'
 import { colToLetters } from './a1.ts'
 import { keyToAction } from './select.ts'
@@ -299,10 +299,10 @@ export const hitRef = (h: Hit): string => `${colToLetters(h.col)}${h.row + 1}`
 /**
  * One code path for the sheet on screen and for every other sheet in the book.
  *
- * `computed` is the grid's already-recalculated formula columns for the sheet
- * it is showing; without it the columns are recalculated here. Doing it in two
- * different ways is how the sheet you are looking at and the sheet you are not
- * come to disagree about what a formula column contains.
+ * `computed` is the grid's `shownColumns` for this sheet; without it the same
+ * function is asked here. Doing it in two different ways is how the sheet you
+ * are looking at and the sheet you are not come to disagree about what a cell
+ * contains.
  */
 export function buildTarget(
   doc: DashDoc, sheet: TableSheet, order: number[] | null, computed?: Map<string, Vec>,
@@ -311,9 +311,7 @@ export function buildTarget(
   const visible = sheet.columns.filter((c) => !hidden.has(c.id))
   const rows = sheet.rids.reduce((a, [, c]) => a + c, 0)
 
-  const comp = computed ?? (sheet.columns.some((c) => c.formula)
-    ? recalc(sheet, doc.modified).values
-    : new Map<string, Vec>())
+  const comp = computed ?? shownColumns(doc, sheet)
 
   const rid = (row: number): number => {
     let i = 0
@@ -330,43 +328,6 @@ export function buildTarget(
     return typeof f === 'string' && f !== '' ? f : undefined
   }
 
-  // Per-cell formula results, over CANONICAL positions — the same addressing
-  // grid.ts uses, because A1 names the document and not one reader's view.
-  let cellValues: Map<string, unknown> = new Map()
-  const hasCellFormulas = (() => {
-    const cells = sheet.cells
-    if (!cells) return false
-    for (const k in cells) if (typeof cells[k]?.f === 'string') return true
-    return false
-  })()
-  if (hasCellFormulas) {
-    const src: CellSource = {
-      rows, cols: sheet.columns.length,
-      formulaAt: (r, c) => {
-        const col = sheet.columns[c]
-        return col ? source(col.id, r) : undefined
-      },
-      valueAt: (r, c) => {
-        const col = sheet.columns[c]
-        if (!col) return null
-        const o = over(col.id, r)
-        if (o && 'v' in o) return o.v as never
-        const v = comp.get(col.id)
-        return (v ? v[r] : readCell(sheet.data[col.id], r)) as never
-      },
-    }
-    const vecs = new Map<string, Vec>()
-    for (const c of sheet.columns) {
-      const v = comp.get(c.id)
-        ?? Array.from({ length: rows }, (_, i) => readCell(sheet.data[c.id], i) as never)
-      vecs.set(c.id, v); vecs.set(c.id.toLowerCase(), v)
-      vecs.set(c.name, v); vecs.set(c.name.toLowerCase(), v)
-    }
-    cellValues = recalcCells(src, doc.modified, vecs).values as Map<string, unknown>
-  }
-
-  const colIndex = new Map(sheet.columns.map((c, i) => [c.id, i]))
-
   return {
     sheetId: sheet.id,
     sheetName: sheet.name,
@@ -379,12 +340,6 @@ export function buildTarget(
     overrideAt: over,
     sourceAt: source,
     valueAt: (colId, row) => {
-      if (cellValues.size) {
-        const k = cellKey(row, colIndex.get(colId) ?? -1)
-        if (cellValues.has(k)) return cellValues.get(k)
-      }
-      const o = over(colId, row)
-      if (o && 'v' in o) return o.v
       const v = comp.get(colId)
       return v ? v[row] : readCell(sheet.data[colId], row)
     },
@@ -753,7 +708,7 @@ class FindBar implements FindUI {
     const here = this.grid.sheet
     const build = (sh: TableSheet): SearchTarget => buildTarget(
       doc, sh, this.store.order[sh.id] ?? null,
-      sh.id === here.id ? (this.grid.computed as Map<string, Vec>) : undefined,
+      this.grid.shownFor(sh),
     )
     if (this.scope === 'sheet') return [build(here)]
     // The sheet on screen goes FIRST, so Enter walks forward from where the

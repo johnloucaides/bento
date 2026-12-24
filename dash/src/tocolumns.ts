@@ -48,6 +48,7 @@
 import { coerce, cutField, encodeColumn, inferColumn, splitField, type Inference } from './import.ts'
 import type { CanvasCell, CanvasSheet, Column, ColumnType, Step, TableSheet } from './model.ts'
 import { readCell, type Patch } from './store.ts'
+import { isErr } from './formula.ts'
 import { PROVENANCE_OPS } from './steps.ts'
 
 /** How a value is cut. Exactly one of `by` and `widths` is meaningful. */
@@ -303,9 +304,12 @@ function ridList(sheet: TableSheet): number[] {
   return out
 }
 
-/** A column's stored values in canonical order, hand corrections included. */
-function columnValues(sheet: TableSheet, colId: string, rids: readonly number[]): unknown[] {
+/** A column's values in canonical order, as shown when the caller says how. */
+function columnValues(
+  sheet: TableSheet, colId: string, rids: readonly number[], shown?: readonly unknown[],
+): unknown[] {
   return rids.map((rid, r) => {
+    if (shown) return isErr(shown[r]) ? null : shown[r]
     const over = sheet.cells?.[`${colId}:${rid}`]
     if (over && 'v' in over) return over.v
     return readCell(sheet.data[colId], r)
@@ -343,7 +347,11 @@ export interface TableSplitOutcome {
  */
 export function planTableSplit(
   sheet: TableSheet, colId: string, spec: SplitSpec,
-  opts: { into?: ReadonlyArray<{ id: string; name: string }> } = {},
+  opts: {
+    into?: ReadonlyArray<{ id: string; name: string }>
+    /** the sheet's columns as the grid shows them (`shownColumns`) */
+    computed?: ReadonlyMap<string, readonly unknown[]>
+  } = {},
 ): TableSplitOutcome {
   const col = sheet.columns.find((c) => c.id === colId)
   if (!col) {
@@ -356,7 +364,7 @@ export function planTableSplit(
     return { patches: [], findings: [], collisions: [], into: [], steps: [], refusal: 'no-delimiter' }
   }
   const rids = ridList(sheet)
-  const raw = columnValues(sheet, colId, rids)
+  const raw = columnValues(sheet, colId, rids, opts.computed?.get(colId))
   const into = opts.into
     ? opts.into.map((t) => ({ id: t.id, name: t.name }))
     : proposedColumns(col.name, col.id, splitWidth(raw, spec))

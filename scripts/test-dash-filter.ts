@@ -479,5 +479,23 @@ ok(eq(order([{ col: 'amount', pred: { op: 'topN', n: 0 } }], []), []),
     'filtered AND sorted reports both facts, because both are true')
 }
 
+console.log('\nmany values left out of one column')
+{
+  // `buildOrder` keys these once instead of comparing each. It has to agree
+  // with `passes`, which is what says whether a box is ticked.
+  const V: unknown[] = [null, '', ' ', 0, 1, 10, '10', ' 10 ', '10.0', '1,000', 1000, true, 'TRUE', 'North', 'north ',
+    '2024-01-02', '2024-01-02T00:00', '9:05', '09:05', ' 9:05', '10:00', '5%', '1 unit', '#DIV/0!', NaN]
+  let differ = 0
+  for (const a of V) {
+    for (const b of V) {
+      const filters = [{ col: 'k', pred: { op: 'notEquals' as const, v: a } }, { col: 'k', pred: { op: 'notEquals' as const, v: b } }]
+      const got = buildOrder(V.length, (_c, r) => V[r], filters, [])
+      const want = V.map((_, r) => r).filter((r) => filters.every((f) => passes(V[r], f.pred)))
+      if (JSON.stringify(got) !== JSON.stringify(want)) differ++
+    }
+  }
+  ok(differ === 0, `leaves out what each one alone would (${V.length ** 2} pairs, ${differ} differ)`)
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures) process.exit(1)

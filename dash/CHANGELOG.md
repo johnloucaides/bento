@@ -14,6 +14,21 @@ milestones.
 
 ## [Unreleased]
 
+- **Totals, pivots, dashboards and filters count formulas typed into cells.** A
+  formula in a cell of a dataset showed its result, but everything that reads the
+  whole column still used the number that was there before: the totals row, pivots,
+  dashboard tiles, charts, filters, sorting, queries, joins, formula columns, print
+  and the Excel file. They now use what the cell shows, and follow when the
+  formula’s inputs change. A formula that totals its own column shows `#CYCLE!`.
+- **Unticking one value in a pivot filter leaves out only that value.** The list
+  shows the first 300 values of a column, and unticking one also dropped every
+  value past them. The field now says "All but 1". Earlier versions of dash read
+  the saved filter correctly and show it as "Custom". A filter saved by an earlier
+  version keeps its meaning: if yours lost values this way, tick "(Select all)" or
+  add the field again.
+- **A value you ticked by searching stays in the filter** when you open the menu
+  again and tick another.
+
 ## [0.3.2] — 2026-12-24
 
 - **You choose the sync server.** A new workbook no longer uses a server on its

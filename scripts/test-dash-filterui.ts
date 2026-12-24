@@ -535,6 +535,19 @@ console.log('\na column no checklist can show')
     'is the only thing a truncated list can express')
 }
 
+console.log('\na value found by searching stays ticked')
+{
+  // Ticked under a search, then the menu closed and opened: the value is past
+  // the cap, so the new menu has never listed it.
+  const { store, grid } = mount(wide(3000), 's1')
+  grid.setFilter('id', { col: 'id', pred: { op: 'isOneOf', set: new Set(['id-2999']) } })
+  ok(JSON.stringify(view(store)) === '[2999]', 'the value past the cap is the filter')
+  const el = open(store, grid, 'id')!
+  click(boxFor(el, 'id-7'))
+  ok(JSON.stringify(view(store)) === '[7,2999]',
+    `ticking a second value ADDS it (${JSON.stringify(view(store))}) — the first was written back as its key, which matches no row`)
+}
+
 // =========================================== 11. the other sheet kind
 
 console.log('\nthe sheet kind that has no columns')

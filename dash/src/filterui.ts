@@ -453,6 +453,10 @@ export function openColumnMenu(o: ColumnMenuOpts): HTMLElement | null {
   const fullKeys = new Set(full.values.map(matchKey))
   const known = new Map<string, unknown>()
   for (const v of full.values) known.set(matchKey(v), v)
+  // …and the values the live filter names, which need not be in the list: one
+  // that was ticked under a search sits past the cap. Without its original here
+  // the next tick wrote its KEY into the filter, which matches no row.
+  if (live?.op === 'isOneOf') for (const v of live.set) if (!known.has(matchKey(v))) known.set(matchKey(v), v)
   // Opening onto an existing checklist shows it as it is; opening onto anything
   // else (a condition, or no filter) shows everything ticked, because that is
   // what the column is currently showing.

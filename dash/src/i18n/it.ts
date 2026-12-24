@@ -1008,6 +1008,7 @@ export const it: Catalog = {
   "pivot table — a summary of another sheet": "tabella pivot: un riepilogo di un altro foglio",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} non ha un ordine, quindi una linea tra le sue categorie disegnerebbe una tendenza che non c’è. Disegnato a barre.",
   "{n} selected": "{n} selezionati",
+  "All but {n}": "Tutti tranne {n}",
   "{pattern}, from the column": "{pattern}, dalla colonna",
   "＋ Add series": "＋ Aggiungi serie",
   "Press Esc to cancel.": "Premi Esc per annullare.",

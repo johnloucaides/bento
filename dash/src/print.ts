@@ -104,14 +104,14 @@ import { formatValue, alignFor, TYPE_LABEL } from './format.ts'
 import { readCell, type Store } from './store.ts'
 import { hiddenSet, readFrozen } from './rowcol.ts'
 import { colToLetters } from './a1.ts'
-import { recalc, isErr, type Vec } from './formula.ts'
+import { isErr, type Vec } from './formula.ts'
 import { evaluateRules, type CellStyle } from './condfmt.ts'
 import { safeColor } from './color.ts'
 import {
   aggregate, NO_TOTAL, canvasAlign, canvasKey, canvasShown, canvasUsed, viewStatusText,
   type TotalSpec,
 } from './grid.ts'
-import { cellKey, recalcWorkbook, workbookSources } from './cellformula.ts'
+import { cellKey, recalcWorkbook, shownColumns, workbookSources } from './cellformula.ts'
 import type {
   CanvasCell, CanvasSheet, Column, DashDoc, Sheet, TableSheet,
 } from './model.ts'
@@ -335,9 +335,9 @@ export function planColumns(
 export interface SheetView {
   sheet: Sheet
   order?: number[] | null
-  /** the grid's formula columns, or freshly recalculated for an off-screen sheet */
+  /** a dataset's columns as shown: the grid's, or derived for an off-screen sheet */
   computed?: Map<string, Vec>
-  /** per-cell formula results, keyed `cellKey(canonicalRow, columnIndex)` */
+  /** a spreadsheet's formula results, keyed `cellKey(canonicalRow, columnIndex)` */
   cellValues?: ReadonlyMap<string, unknown>
   /** the status bar's own sentence about this view */
   status?: string
@@ -355,15 +355,9 @@ function expandRids(sheet: TableSheet): number[] {
 }
 
 const hasCellFormulas = (sheet: Sheet): boolean => {
-  if (sheet.kind === 'table') {
-    const cells = (sheet as TableSheet).cells
-    for (const k in cells) if (typeof cells[k]?.f === 'string' && cells[k]!.f !== '') return true
-    return false
-  }
-  if (sheet.kind === 'canvas') {
-    const cells = (sheet as CanvasSheet).cells
-    for (const k in cells) if (typeof cells[k]?.f === 'string' && cells[k]!.f !== '') return true
-  }
+  if (sheet.kind !== 'canvas') return false
+  const cells = (sheet as CanvasSheet).cells
+  for (const k in cells) if (typeof cells[k]?.f === 'string' && cells[k]!.f !== '') return true
   return false
 }
 
@@ -385,25 +379,24 @@ export function collectViews(
     (s.kind === 'table' || s.kind === 'canvas')
     && (scope === 'workbook' || s.id === shown?.id))
 
-  // Column formulas first: the cell-formula pass reads them for `=B4*Margin`.
+  // A dataset's columns as the grid shows them, cell formulas included.
   const computed = new Map<string, Map<string, Vec>>()
   for (const s of wanted) {
     if (s.kind !== 'table') continue
     const table = s as TableSheet
     if (shown && s.id === shown.id && shown.computed) { computed.set(s.id, shown.computed); continue }
-    if (!table.columns.some((c) => c.formula)) continue
     // Never throws: a broken expression is an error VALUE in a cell, and a
     // printout is not the place to discover the engine can decline.
     try {
-      computed.set(s.id, recalc(table, doc.modified).values)
+      computed.set(s.id, shownColumns(doc, table))
     } catch { /* the column prints from its stored data, which is honest */ }
   }
 
-  // Per-cell formulas are a WORKBOOK graph (`=Sales!C2`), so they are computed
-  // once for the file rather than once per sheet — the same call main.ts makes
-  // for the promote bridge.
+  // A spreadsheet's formulas are a WORKBOOK graph (`=Sales!C2`), so they are
+  // computed once for the file rather than once per sheet — the same call
+  // main.ts makes for the promote bridge.
   let cells: Map<string, { values: ReadonlyMap<string, unknown> }> | null = null
-  if ((doc.sheets ?? []).some(hasCellFormulas)) {
+  if (wanted.some(hasCellFormulas)) {
     try {
       cells = recalcWorkbook(
         workbookSources(doc, (tb) => computed.get(tb.id)),
@@ -580,13 +573,8 @@ function tableMarkup(
     }
   }
 
-  /** The grid's own precedence: cell formula, then column formula, then a hand
-   *  override, then the stored value (grid.ts `paint`). */
-  const valueAt = (c: Column, ci: number, r: number, rid: number): unknown => {
-    if (view.cellValues) {
-      const k = cellKey(r, ci)
-      if (view.cellValues.has(k)) return view.cellValues.get(k)
-    }
+  /** What the grid paints (grid.ts `paint`). */
+  const valueAt = (c: Column, r: number, rid: number): unknown => {
     const comp = view.computed?.get(c.id)
     if (comp) return comp[r]
     const over = sheet.cells?.[`${c.id}:${rid}`]
@@ -598,9 +586,6 @@ function tableMarkup(
   const multi = plan.blocks.length > 1
   plan.blocks.forEach((block) => {
     const columns = block.map((i) => vis[i])
-    // The ABSOLUTE index in `sheet.columns`, which is what a cell formula's
-    // position is counted in — hidden columns included (grid.ts says why).
-    const absolute = block.map((i) => sheet.columns.indexOf(vis[i]))
     const width = m.gutter + columns.reduce((w, c) => w + Math.round(colW(c) * m.scale), 0)
 
     const parts: string[] = []
@@ -633,7 +618,7 @@ function tableMarkup(
       const cells: string[] = []
       for (let k = 0; k < columns.length; k++) {
         const c = columns[k]
-        const v = valueAt(c, absolute[k], r, rid)
+        const v = valueAt(c, r, rid)
         const cf = styles.get(c.id)?.[r] ?? null
         const over = sheet.cells?.[`${c.id}:${rid}`]
         const st = `text-align:${alignFor(c.type)};${cellStyle(cf)}`

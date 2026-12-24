@@ -53,7 +53,8 @@ import { formatValue, alignFor, TYPE_LABEL } from './format.ts'
 import { readCell } from './store.ts'
 import { hiddenSet } from './rowcol.ts'
 import { colToLetters } from './a1.ts'
-import { recalc, isErr, type Vec } from './formula.ts'
+import { isErr, type Vec } from './formula.ts'
+import { shownColumns } from './cellformula.ts'
 import { FORMAT } from './model.ts'
 import { safeColor } from './color.ts'
 import type {
@@ -187,24 +188,41 @@ function firstRids(sheet: TableSheet, n: number): number[] {
   return out
 }
 
-/** Formula columns, computed, when that is cheap enough to be free. Never
- *  throws: a preview is a nicety and a broken expression is not its business. */
-function computeFormulas(sheet: TableSheet): Map<string, Vec> | null {
-  if (!sheet.columns.some((c) => c.formula)) return null
+/** Does a cell of this column hold a formula of its own? */
+const cellFormulasIn = (sheet: TableSheet): Set<string> => {
+  const out = new Set<string>()
+  for (const k in sheet.cells ?? {}) {
+    const f = sheet.cells![k]?.f
+    if (typeof f === 'string' && f.trim() !== '') out.add(k.slice(0, k.indexOf(':')))
+  }
+  return out
+}
+
+/** The columns as the grid shows them, when that is cheap enough to be free.
+ *  Never throws: a preview is a nicety and a broken expression is not its
+ *  business. */
+function computeFormulas(doc: DashDoc, sheet: TableSheet): Map<string, Vec> | null {
   if (rowsOf(sheet) > RECALC_ROWS) return null
+  // A formula in a cell is evaluated through the whole workbook, so it is the
+  // workbook's formulas that have to be few and not only this sheet's rows.
+  if (cellFormulasIn(sheet).size) {
+    let left = RECALC_ROWS
+    for (const s of doc.sheets) {
+      if (s.kind !== 'table' && s.kind !== 'canvas') continue
+      for (const k in s.cells ?? {}) if (typeof s.cells![k]?.f === 'string' && --left < 0) return null
+    }
+  }
   try {
-    return recalc(sheet).values
+    return shownColumns(doc, sheet)
   } catch {
     return null
   }
 }
 
 /**
- * One cell, in the grid's own precedence order (grid.ts `valueAt`): a computed
- * column beats a hand override, which beats the stored value. Per-cell formulas
- * (`cells["<col>:<rid>"].f`) are deliberately NOT evaluated — they need the
- * whole cell-formula graph, and an unevaluated one draws blank, which is the
- * honest answer under rule (1).
+ * One cell, as the grid paints it — or blank when it is a formula that was not
+ * evaluated. The number stored UNDER a cell formula is an old one, so drawing
+ * it would be wrong; blank is the honest answer under rule (1).
  */
 function cellValue(
   sheet: TableSheet, col: Column, rid: number, row: number, computed: Map<string, Vec> | null,
@@ -212,6 +230,7 @@ function cellValue(
   const comp = computed?.get(col.id)
   if (comp) return comp[row] ?? null
   const over = sheet.cells?.[`${col.id}:${rid}`]
+  if (!computed && typeof over?.f === 'string' && over.f.trim() !== '') return null
   if (over && 'v' in over) return over.v
   return readCell(sheet.data[col.id], row)
 }
@@ -241,11 +260,14 @@ function totalsRow(
   if (!totals) return null
   const n = rowsOf(sheet)
   if (n > TOTALS_SCAN_ROWS) return null
+  const unread = computed ? new Set<string>() : cellFormulasIn(sheet)
 
   return columns.map((col) => {
     const spec = totals[col.id]
     if (!spec) return { label: '', value: '' }
     if (typeof spec !== 'string') return { label: 'ƒ', value: '' }
+    // Not evaluated above: a total over the numbers stored under them is wrong.
+    if (unread.has(col.id) || (!computed && col.formula)) return { label: AGG_LABEL[spec] ?? spec.toUpperCase(), value: '' }
     const comp = computed?.get(col.id)
     const data = sheet.data[col.id]
     let sum = 0, count = 0, min = Infinity, max = -Infinity
@@ -370,7 +392,7 @@ function tableMarkup(
   const columns = all.slice(0, tier.cols)
   const total = rowsOf(sheet)
   const rids = firstRids(sheet, tier.rows)
-  const computed = computeFormulas(sheet)
+  const computed = computeFormulas(doc, sheet)
 
   // +EDGE for the collapsed outer border: measured at 914px the table's own
   // scrollWidth was 915, so the scale was computed from a width one pixel

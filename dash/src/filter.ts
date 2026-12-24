@@ -390,9 +390,25 @@ export function buildOrder(
   }
 
   const tests: Array<(row: number) => boolean> = []
+  // "All but these" is one `notEquals` per value left out (pivotfields.ts), so a
+  // column can carry dozens. Keyed once and tested together, like the checkbox
+  // list. A date is the exception: `9:05` and `09:05` are equal and have two
+  // keys, so anything that could be one is still compared.
+  const without = new Map<string, Set<string>>()
   for (const f of filters) {
     if (needsWholeColumn(f.pred)) continue
     const vals = column(f.col)
+    if (f.pred.op === 'notEquals'
+      && !(typeof f.pred.v === 'string' && /^\s*\d/.test(f.pred.v) && asNumber(f.pred.v) === null)) {
+      let keys = without.get(f.col)
+      if (!keys) {
+        const set = keys = new Set<string>()
+        without.set(f.col, set)
+        tests.push((row) => !set.has(matchKey(vals[row])))
+      }
+      keys.add(matchKey(f.pred.v))
+      continue
+    }
     if (f.pred.op === 'isOneOf') {
       // pre-keyed once: the checkbox list can hold a thousand entries, and
       // rescanning it per row is a thousand string builds per row
