@@ -34,7 +34,7 @@
 import './redlineview.css';
 import { registerPanel, type FeatureContext } from './features.ts';
 import { describe, type Change, type ChangeSet } from './redline.ts';
-import { accept, isDone, now, oneBlock, openSession, reject, stateOf, type Session } from './redlinelive.ts';
+import { accept, edits, isDone, now, oneBlock, openSession, reject, type Session } from './redlinelive.ts';
 import { uid } from './model.ts';
 import { t } from './i18n.ts';
 
@@ -138,10 +138,11 @@ function decide(ctx: FeatureContext, s: Session, changes: Change[], yes: boolean
   const was = now(s, doc()), todo = changes.filter(c => !isDone(s, c, doc(), was));
   let left = todo.length;
   if (yes) left = accept(s, todo, doc());
-  else if (todo.some(c => stateOf(s, c, doc(), was) === 'open')) {
+  else if (!edits(s, todo, doc(), was)) left = reject(s, todo, doc());   // nothing for ⌘Z to take back
+  else {
     // Words and formatting in one paragraph are a step of that paragraph, as
     // typing is: undoing it leaves alone what others wrote elsewhere since.
-    const id = oneBlock(s, todo);
+    const id = oneBlock(s, todo, doc(), was);
     ctx.store.commit(d => { left = reject(s, todo, d); }, { scope: id === null ? 'doc' : { block: id } });
     ctx.refresh();
   }

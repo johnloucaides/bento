@@ -22,7 +22,8 @@
 // The rule for the panel: a change that nobody decided is shown as decided only
 // when the document really says there what `base` said.
 //
-// A cell of a table goes with its row or its column (redlinetable.ts).
+// A cell of a table goes with its row or its column (redlinetable.ts), unless
+// another cell there was accepted: no decision reverses another.
 //
 // DOM-free; scripts/test-type-redline-live.ts drives it.
 
@@ -32,7 +33,7 @@ import { normalize } from './mark-ranges.ts';
 import { ATOM_KEYS } from './blocksplice.ts';
 import { commentsOnEdit } from './comments.ts';
 import { redline, tokenize, type Change, type ChangeSet } from './redline.ts';
-import { Tables, contents, gridOf, setHead, tableOf, tablesHold } from './redlinetable.ts';
+import { NOTHING, Tables, contents, gridOf, setHead, tableOf, tablesHold } from './redlinetable.ts';
 import { share } from './undosnap.ts';
 
 export interface Session {
@@ -43,12 +44,21 @@ export interface Session {
   notes: Record<string, string>;
   set: ChangeSet;
   accepted: Set<string>;
+  /** the blocks whose coming or going was accepted */
+  settled: Set<string>;
   /** for `isDone`: what each rejection left in its block, and whether it was undone */
-  rejected: Map<string, { text?: string; undone: boolean }>;
-  /** tables whose header row was turned on or off: what it was in the snapshot, and when the review started */
-  heads: Array<{ table: string; was: boolean; seen: boolean }>;
+  rejected: Map<string, { left?: string; undone: boolean }>;
+  /**
+   * Tables whose header row was turned on or off: what it was in the snapshot,
+   * and when the review started. The review does not list that, so it goes back
+   * when the changes in `by` have all been rejected: those in the table or, if
+   * it has none, all there are.
+   */
+  heads: Array<{ table: string; was: boolean; seen: boolean; by: Change[] }>;
   cells?: Map<string, Block>;
   order?: Map<string, number>;
+  /** cells that rejecting emptied, because their row or column stays: what is in them */
+  emptied: Map<string, string>;
   /** the empty cells that rejecting put in a table */
   made: Set<string>;
   /** for each paragraph, how its words now line up with those seen and with the snapshot's */
@@ -64,19 +74,22 @@ const CHANGED: Reading = { state: 'changed' };
 
 export function openSession(doc: TypeDoc, base: Block[], author: string): Session {
   const seen = share(doc.body), from = share(base);
+  const set = redline({ docId: doc.docId, body: from }, { docId: doc.docId, body: seen }, { author });
   const heads: Session['heads'] = [];
   for (const table of new Set(seen.map(tableOf))) {
     const a = table && gridOf(from, table), b = table && gridOf(seen, table);
-    if (a && b && a.head !== b.head) heads.push({ table, was: a.head, seen: b.head });
+    if (!a || !b || a.head === b.head) continue;
+    const ids = new Set([...from, ...seen].filter(x => tableOf(x) === table).map(x => x.id)), mine = (l: string[]) => l.filter(id => ids.has(id)).join();
+    const by = set.changes.filter(c => (c.kind === 'reorder' ? mine(c.from) !== mine(c.to) : ids.has(c.blockId)));
+    heads.push({ table, was: a.head, seen: b.head, by: by.length ? by : set.changes });
   }
   return { docId: doc.docId, base: from, seen, notes: { ...doc.footnotes },
-           set: redline({ docId: doc.docId, body: from }, { docId: doc.docId, body: seen }, { author }),
-           accepted: new Set(), rejected: new Map(), heads, made: new Set(), lined: new Map() };
+           set, accepted: new Set(), settled: new Set(), rejected: new Map(), heads, emptied: new Map(), made: new Set(), lined: new Map() };
 }
 
 /** The document as it is at one moment, looked up once for all the changes. */
 export interface Now { doc: TypeDoc; byId: Map<string, Block>; tables: Tables }
-export const now = (s: Session, doc: TypeDoc): Now => ({ doc, byId: new Map(doc.body.map(b => [b.id, b])), tables: new Tables(s.base, doc.body, s.made) });
+export const now = (s: Session, doc: TypeDoc): Now => ({ doc, byId: new Map(doc.body.map(b => [b.id, b])), tables: new Tables(s.base, doc.body, s.made, s.settled) });
 
 export const stateOf = (s: Session, c: Change, doc: TypeDoc, at = now(s, doc)): State => read(s, c, at).state;
 
@@ -89,15 +102,33 @@ export function isDone(s: Session, c: Change, doc: TypeDoc, at = now(s, doc)): b
   if (s.accepted.has(c.id)) return true;
   const state = stateOf(s, c, doc, at), r = s.rejected.get(c.id);
   if (!r) return state === 'back';
-  const left = state === 'back' || (c.kind === 'text' && r.text === at.byId.get(c.blockId)?.text);
+  const left = state === 'back' || (r.left !== undefined && r.left === leftBy(c, at));
   if (left || state === 'open') r.undone = !left;
   return !r.undone;
 }
 
-/** The one paragraph that rejecting these changes stays inside; null when it may reach further. */
-export function oneBlock(s: Session, changes: readonly Change[]): string | null {
+/** What there is now where a rejection does not take the block away. */
+function leftBy(c: Change, at: Now): string | undefined {
+  const live = c.kind === 'text' || c.kind === 'block-ins' ? at.byId.get(c.blockId) : undefined;
+  return live && (c.kind === 'text' ? live.text : contents(live));
+}
+
+/** The one paragraph that rejecting these changes stays inside; null when it reaches further. */
+export function oneBlock(s: Session, changes: readonly Change[], doc: TypeDoc, at = now(s, doc)): string | null {
   const ids = new Set(changes.map(c => (c.kind === 'text' || c.kind === 'format' ? c.blockId : null)));
-  return ids.size === 1 && !s.heads.length ? [...ids][0] : null;
+  return ids.size === 1 && !headsBack(s, changes, at, true).length ? [...ids][0] : null;
+}
+
+/** Would rejecting these change the document? Not when a cell that is to be emptied is empty. */
+export const edits = (s: Session, changes: readonly Change[], doc: TypeDoc, at = now(s, doc)): boolean =>
+  changes.some(c => read(s, c, at).reject) || headsBack(s, changes, at, true).length > 0;
+
+/** The tables whose header row goes back with these changes: when they have been rejected, or (`ahead`) when they will be. */
+function headsBack(s: Session, changes: readonly Change[], at: Now, ahead = false): Session['heads'] {
+  if (!s.heads.length) return [];
+  const these = new Set(changes.map(c => c.id));
+  return s.heads.filter(({ table, seen, by }) => by.some(c => these.has(c.id)) && gridOf(at.doc.body, table)?.head === seen
+    && by.every(c => !s.accepted.has(c.id) && (ahead && these.has(c.id) ? stateOf(s, c, at.doc, at) !== 'changed' : isDone(s, c, at.doc, at))));
 }
 
 /**
@@ -107,7 +138,13 @@ export function oneBlock(s: Session, changes: readonly Change[]): string | null 
 export function accept(s: Session, changes: readonly Change[], doc: TypeDoc): number {
   const at = now(s, doc);
   let left = 0;
-  for (const c of changes) if (stateOf(s, c, doc, at) === 'changed') left++; else s.accepted.add(c.id);
+  for (const c of changes) {
+    const state = stateOf(s, c, doc, at);
+    if (state === 'changed') left++;
+    if (state !== 'open') continue;                      // `back`: there is nothing left to accept
+    s.accepted.add(c.id);
+    if (c.kind === 'block-ins' || c.kind === 'block-del') s.settled.add(c.blockId);
+  }
   return left;
 }
 
@@ -120,6 +157,7 @@ export function accept(s: Session, changes: readonly Change[], doc: TypeDoc): nu
 const ORDER: Record<Change['kind'], number> = { text: 0, format: 0, 'block-ins': 1, reorder: 2, 'block-del': 3 };
 export function reject(s: Session, changes: readonly Change[], d: TypeDoc): number {
   let left = 0, at = now(s, d);
+  const inside = oneBlock(s, changes, d, at) !== null;   // the caller's undo step may be that block alone
   for (const c of [...changes].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])) {
     const r = read(s, c, at);
     if (r.state === 'changed') { left++; continue; }
@@ -129,27 +167,16 @@ export function reject(s: Session, changes: readonly Change[], d: TypeDoc): numb
       else {                                             // one block: no need to look everything up again
         const b = find(d.body, c.blockId);
         if (b) at.byId.set(b.id, b); else at.byId.delete(c.blockId);
-        at.tables = new Tables(s.base, d.body, s.made);
+        at.tables = new Tables(s.base, d.body, s.made, s.settled);
       }
     }
     // `back` too: a cell that went with the row that an earlier one took out
-    s.rejected.set(c.id, { undone: false, text: c.kind === 'text' ? at.byId.get(c.blockId)?.text : undefined });
+    s.rejected.set(c.id, { undone: false, left: leftBy(c, at) });
   }
-  heads(s, changes, d, at);
+  if (!inside) for (const { table, was } of headsBack(s, changes, at)) setHead(d.body, table, was);
   // a document is never without a paragraph to type in
   if (!d.body.length) d.body.push({ id: uid(), kind: 'para', text: '' });
   return left;
-}
-
-/** The review does not list a header row turned on or off, so it goes back with the last change in its table, or in the document. */
-function heads(s: Session, changes: readonly Change[], d: TypeDoc, at: Now): void {
-  for (const { table, was, seen } of s.heads) {
-    if (gridOf(d.body, table)?.head !== seen) continue;
-    const mine = (c: Change) => (c.kind === 'reorder' ? c.to.some(id => tableOf(at.byId.get(id)) === table)
-      : tableOf(at.byId.get(c.blockId) ?? find(s.seen, c.blockId) ?? find(s.base, c.blockId)) === table);
-    const back = (c: Change) => !s.accepted.has(c.id) && isDone(s, c, d, at);
-    if (s.set.changes.every(c => !mine(c) || back(c)) && (changes.some(mine) || s.set.changes.every(c => s.accepted.has(c.id) || back(c)))) setHead(d.body, table, was);
-  }
 }
 
 const find = (body: readonly Block[], id: string): Block | undefined => body.find(b => b.id === id);
@@ -171,14 +198,17 @@ function read(s: Session, c: Change, at: Now): Reading {
     if (table && table === tableOf(c.block)) {
       const edit = at.tables.takeOut(table, c.blockId, b => {
         const seen = seenCell(s, b.id);
-        return seen ? contents(seen) === contents(b) && !noteEdited(s, b.notes, doc) : null;
+        if (!seen) return null;
+        return (contents(seen) === contents(b) || s.emptied.get(b.id) === contents(b)) && !noteEdited(s, b.notes, doc);
       });
-      return edit ? { state: 'open', reject: d => {
+      if (!edit) return CHANGED;
+      return edit === NOTHING ? { state: 'open' } : { state: 'open', reject: d => {
         const was = [...d.body];
         edit(d.body);
-        const here = new Set(d.body.map(b => b.id));
-        for (const b of was) if (!here.has(b.id)) commentsOnEdit(d, b.id, b.text, '');
-      } } : CHANGED;
+        const here = new Map(d.body.map(b => [b.id, b.text]));
+        for (const b of was) if (here.get(b.id) !== b.text) commentsOnEdit(d, b.id, b.text, here.get(b.id) ?? '');
+        if (here.has(live.id)) s.emptied.set(live.id, contents(find(d.body, live.id)!));
+      } };
     }
     if (share(live, c.block) !== c.block || noteEdited(s, c.block.notes, doc)) return CHANGED;
     return { state: 'open', reject: d => {

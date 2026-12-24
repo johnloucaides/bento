@@ -17,13 +17,14 @@
 //      and the document before the rejection reads as open again (undo);
 //   5. a table keeps full rows and columns, whatever is decided and in whatever
 //      order, and nothing is put back in the middle of one;
+//      and no decision reverses another that was accepted;
 //   6. a change that nobody decided is never shown as decided unless what the
 //      snapshot had there is there.
 // The random parts for 5 and 6 are checked against a model of their own: rows
 // and columns with names, and words that each occur once.
 import { register } from 'node:module';
 register('./lib/ts-resolve-hooks.mjs', import.meta.url);
-const { openSession, reject, accept, isDone, stateOf } = await import('../type/src/redlinelive.ts');
+const { openSession, reject, accept, isDone, stateOf, oneBlock } = await import('../type/src/redlinelive.ts');
 const { emptyDoc, spliceText } = await import('../type/src/model.ts');
 const { normalize } = await import('../type/src/mark-ranges.ts');
 import type { Block, TypeDoc } from '../type/src/model.ts';
@@ -231,6 +232,60 @@ H('tables');
   const was = JSON.stringify(r.d);
   ok(r.no(...r.s.set.changes) === 3 && JSON.stringify(r.d) === was, 'a new column with something written in it since is refused whole', drawn(r.d.body));
 
+  // one cell of a row accepted, the other rejected
+  const milk = (d: TypeDoc) => { setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'); type(d, 'n1', 0, 'Milk ', 2); type(d, 'n2', 0, '4 ', 2); at(d, 'n2').marks = [{ t: 'b', from: 0, to: 1 }]; at(d, 'n2').notes = [{ id: 'f', at: 1 }]; d.footnotes.f = 'four'; };
+  const yes = (r: ReturnType<typeof review>, ...c: Change[]) => accept(r.s, c, r.d);
+  r = review(base, milk);
+  yes(r, r.of('block-ins', 'n1')); r.no(r.of('block-ins', 'n2'));
+  ok(drawn(r.d.body) === 'a1* b1*/a2 b2/a3 b3/Milk  -' && !at(r.d, 'n2').marks && !at(r.d, 'n2').notes, 'a rejected cell beside an accepted one is emptied, and the row stays', drawn(r.d.body));
+  ok(r.s.set.changes.every(c => isDone(r.s, c, r.d)), 'both are decided');
+  type(r.d, 'n2', 0, 'new');
+  ok(isDone(r.s, r.of('block-ins', 'n2'), r.d), 'and stay so when something is written there');
+  r = review(base, milk);
+  r.no(r.of('block-ins', 'n2'));
+  ok(drawn(r.d.body) === 'a1* b1*/a2 b2/a3 b3' && !r.s.accepted.size, 'rejected first, the row goes, and nothing says that the other was accepted', drawn(r.d.body));
+  ok(yes(r, r.of('block-ins', 'n1')) === 0 && !r.s.accepted.size, 'nor can it be accepted then');
+  r = review(base, milk);
+  yes(r, r.of('block-ins', 'n1'));
+  const full = copy(r.d);
+  r.no(r.of('block-ins', 'n2'));
+  ok(isDone(r.s, r.of('block-ins', 'n2'), r.d) && !isDone(r.s, r.of('block-ins', 'n2'), full), 'undone, the emptied cell is to be decided again');
+  r = review(base, d => { setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'); at(d, 'n2').text = ''; });
+  yes(r, r.of('block-ins', 'n1')); r.no(r.of('block-ins', 'n2'));
+  ok(drawn(r.d.body).endsWith('/n1 -') && isDone(r.s, r.of('block-ins', 'n2'), r.d), 'an empty cell beside an accepted one can be rejected too');
+  r = review(base, d => setTable(d, 'a1 b1/a3 b3'));
+  yes(r, r.of('block-del', 'a2')); r.no(r.of('block-del', 'b2'));
+  ok(drawn(r.d.body) === 'a1* b1*/- b2/a3 b3', 'a deleted cell comes back without the one beside it whose deletion was accepted', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1/a2/a3'));
+  yes(r, r.of('block-del', 'b1'), r.of('block-del', 'b3')); r.no(r.of('block-del', 'b2'));
+  ok(drawn(r.d.body) === 'a1* -*/a2 b2/a3 -', 'in a column too', drawn(r.d.body));
+  r = review(base, d => setTable(d, 'a1 b1/a3 b3'));
+  r.no(r.of('block-del', 'b2'));
+  ok(drawn(r.d.body) === 'a1* b1*/a2 b2/a3 b3' && !r.s.accepted.size, 'rejected first, the row comes back whole', drawn(r.d.body));
+
+  // the header row
+  const off = (d: TypeDoc) => { for (const c of d.body) if (c.cell) delete c.cell.head; };
+  const headed = (d: TypeDoc) => !!at(d, 'a1').cell!.head;
+  r = review(base, d => { off(d); type(d, 'p', 1, ' more'); type(d, 'q', 1, ' more'); });
+  ok(oneBlock(r.s, [r.of('text', 'p')], r.d) === 'p', 'a Reject that leaves the header row alone is a step of its own paragraph');
+  yes(r, r.of('text', 'p'));
+  ok(oneBlock(r.s, [r.of('text', 'q')], r.d) === 'q', 'also as the last one, when another was accepted');
+  r.no(r.of('text', 'q'));
+  ok(!headed(r.d) && !r.s.set.changes.some(c => !isDone(r.s, c, r.d)), 'and with one accepted, a header row nobody decided on stays as it is');
+  r = review(base, d => { off(d); type(d, 'p', 1, ' more'); type(d, 'q', 1, ' more'); });
+  r.no(r.of('text', 'p'));
+  ok(!headed(r.d) && oneBlock(r.s, [r.of('text', 'q')], r.d) === null, 'it goes back with the last of all, and that is a step of the document');
+  r.no(r.of('text', 'q'));
+  ok(JSON.stringify(r.d.body) === JSON.stringify(base), 'when all have been rejected');
+  r = review(base, d => { off(d); type(d, 'a2', 2, ' more'); type(d, 'b2', 2, ' more'); type(d, 'q', 1, ' more'); });
+  yes(r, r.of('text', 'a2')); r.no(r.of('text', 'b2'), r.of('text', 'q'));
+  ok(!headed(r.d), 'one accepted in the table: its header row stays as it is');
+  r = review(base, d => { off(d); type(d, 'a2', 2, ' more'); type(d, 'q', 1, ' more'); });
+  r.no(r.of('text', 'q'));
+  ok(!headed(r.d), 'a Reject elsewhere does not turn it back');
+  r.no(r.of('text', 'a2'));
+  ok(headed(r.d), 'that of the last change in the table does');
+
   // what is put back beside a table or a list
   r = review(base, d => { d.body.splice(7, 1); setTable(d, 'a1 b1/a2 b2/a3 b3/n1 n2'); });
   r.no(r.of('block-del', 'q'));
@@ -359,7 +414,7 @@ H('tables at random');
   const read = (body: Block[]): { rows: string[]; cols: string[] } | null => {
     const cells = body.filter(b => b.cell), cols = cells[0]?.cell!.cols ?? 1, at = body.indexOf(cells[0]);
     if (cells.some((c, i) => body[at + i] !== c || c.cell!.cols !== cols || !!c.cell!.head !== (!!cells[0].cell!.head && i < cols)) || cells.length % cols) return null;
-    const grid = Array.from({ length: cells.length / cols }, (_, r) => cells.slice(r * cols, (r + 1) * cols).map(c => (c.text ? c.id.split('|') : null)));
+    const grid = Array.from({ length: cells.length / cols }, (_, r) => cells.slice(r * cols, (r + 1) * cols).map(c => (c.text && c.id.includes('|') ? c.id.split('|') : null)));
     const same = (l: Array<string | undefined>) => { const s = new Set(l.filter(x => x !== undefined)); return s.size <= 1 ? [...s][0] ?? '?' : null; };
     const rows = grid.map(l => same(l.map(c => c?.[0]))), cs = Array.from({ length: cells.length ? cols : 0 }, (_, c) => same(grid.map(l => l[c]?.[1])));
     return rows.includes(null) || cs.includes(null) ? null : { rows: rows as string[], cols: cs as string[] };
@@ -420,6 +475,48 @@ H('tables at random');
       if ([...m.typed].some(k => { const [a, b] = k.split('|'); return m.rows.includes(a) && m.cols.includes(b) && !m.none.has(k) && !d.body.some(x => x.id === k && x.text.endsWith('TYPED')); })) { wrong++; break; }
     }
   }
+  // accepts and rejects, at random
+  let kept = 0, back = 0, cut = 0, claimed = 0, not = 0, stuck = 0, k = 0, reopened = 0;
+  for (let run = 0; run < runs; run++) {
+    const m0: M = { rows: Array.from({ length: 1 + rnd(4) }, () => `r${name++}`), cols: Array.from({ length: 1 + rnd(3) }, () => `c${name++}`), typed: new Set(), none: new Set() };
+    const m1 = cp(m0);
+    for (let i = 1 + rnd(4); i--;) change(m1, false);
+    const base = doc(m0, true, 0), d = docOf(doc(m1, rnd(4) > 0, rnd(4))), later = rnd(3) === 0, s = openSession(d, copy(base), 'me');
+    if (rnd(2)) for (const b of s.seen) if (b.cell && !base.some(x => x.id === b.id) && !rnd(3)) { b.text = ''; at(d, b.id).text = ''; }
+    const yes = new Map<string, string>(), no = new Set<Change>(), typed = new Map<string, string>(), had = new Set(base.map(b => b.id));
+    for (const c of [...s.set.changes].sort(() => rnd(3) - 1)) {
+      if (!('blockId' in c)) continue;
+      k++;
+      if (later && !rnd(3)) { const b = d.body[rnd(d.body.length)]; if (!yes.has(b.id)) { b.text += ' TYPED'; typed.set(b.id, b.text); } }
+      const live = () => d.body.find(b => b.id === c.blockId), was = live(), done = isDone(s, c, d);
+      if (done !== (c.kind === 'block-ins' ? !was : !!was)) claimed++;
+      if (done) continue;
+      if (rnd(2)) { if (accept(s, [c], d) === 0) yes.set(c.blockId, JSON.stringify({ ...was, cell: 0 })); else if (!later) stuck++; }
+      else {
+        const prev = copy(d), left = reject(s, [c], d);
+        if (left) { if (!later) stuck++; if (JSON.stringify(prev) !== JSON.stringify(d)) not++; }
+        else {
+          no.add(c);
+          if (JSON.stringify(prev) !== JSON.stringify(d)) { if (isDone(s, c, prev)) reopened++; isDone(s, c, d); }
+          for (const [id, text] of typed) if (!d.body.some(b => b.id === id && b.text === text)) not++;
+        }
+      }
+      for (const x of s.set.changes) {
+        if (!('blockId' in x)) continue;
+        const b = d.body.find(b => b.id === x.blockId), ins = x.kind === 'block-ins', ok = yes.get(x.blockId);
+        if (ok !== undefined && ins && JSON.stringify({ ...b, cell: 0 }) !== ok) kept++;
+        if (ok !== undefined && !ins && b) back++;
+        if (no.has(x) && (!isDone(s, x, d) || (ins ? !!b?.text && !typed.has(b.id) : !b))) not++;
+        if (ok === undefined && !no.has(x) && isDone(s, x, d) !== (ins ? !b : !!b)) { claimed++; }
+      }
+      for (const b of m1.rows.flatMap(r => m1.cols.map(c => `${r}|${c}`))) if (had.has(b) && !d.body.some(x => x.id === b)) kept++;
+      if (!read(d.body)) { cut++; break; }
+    }
+  }
+  ok(kept === 0 && back === 0, `accepted and rejected at random, no accepted cell goes, and no accepted deletion comes back (${k} decisions, ${kept} and ${back} did)`);
+  ok(cut === 0, `the table is full after each (${cut} were not)`);
+  ok(claimed === 0, `nothing is shown as decided that nobody decided (${claimed} were)`);
+  ok(not === 0 && stuck === 0 && reopened === 0, `a rejected cell is gone or empty, or back, until that is undone, and with nothing written since none is refused (${not}, ${reopened} and ${stuck} were not)`);
   ok(notSame === 0, `rejecting everything, at once or cell by cell, gives the snapshot's table (${runs} tables, ${notSame} wrong)`);
   ok(broken === 0, `the table is full after every decision (${n} decisions, ${broken} left it broken)`);
   ok(wrong === 0 && refused > 0, `and has the rows and columns that the model has, with what was typed since (${refused} refused, ${wrong} differ)`);

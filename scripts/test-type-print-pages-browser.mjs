@@ -20,7 +20,9 @@
 //   2. a page holds its own blocks and one on each side, and no more;
 //   3. a report full of photos, and a long document, print, without a copy of
 //      the document for each page (60 pages here; the old code ended the tab at 400);
-//   4. when it cannot be done the person is told, and no frame is left behind.
+//   4. pages are placed when their pictures have loaded, and one that never
+//      loads does not keep the rest from being printed;
+//   5. when it cannot be done the person is told, and no frame is left behind.
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,9 +74,9 @@ const printedPlaces = (p) => p.evaluate((places) => [...document.querySelectorAl
   return { h, on: Object.fromEntries(on.map(([id, ...at]) => [id, at])), beside: all.length - on.length }
 }), `(${PLACES})`)
 
-async function open(doc) {
+async function open(doc, { never } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-  await ctx.route(/^https?:/, (r) => r.abort())
+  await ctx.route(/^https?:/, (r) => { if (r.request().url() === never) (open.asked ??= []).push(never); else r.abort() })
   await ctx.addInitScript(() => { window.__prints = 0; window.print = () => { window.__prints++ }
     // the whole flow, as it was when the pages were made from it
     const remove = Element.prototype.remove
@@ -85,7 +87,7 @@ async function open(doc) {
   await p.goto(SHELL)
   await p.waitForFunction(() => window.bento?.doc)
   await p.evaluate((j) => window.bento.loadDoc(j), JSON.stringify(doc))
-  await p.waitForFunction(() => [...document.querySelectorAll('#paper img')].every((i) => i.complete))
+  if (!never) await p.waitForFunction(() => [...document.querySelectorAll('#paper img')].every((i) => i.complete))
   await p.waitForTimeout(500)
   return p
 }
@@ -95,9 +97,9 @@ const find = async (p, look, timeout) => {
   return null
 }
 /** Press print, and wait for the dialog that would open: the frame as HTML. */
-const print = async (p) => {
+const print = async (p, timeout = 30000) => {
   await p.keyboard.press('ControlOrMeta+p')
-  return find(p, () => [...document.querySelectorAll('iframe')].find((f) => f.contentWindow.__prints)?.contentDocument.documentElement.outerHTML ?? null, 30000)
+  return find(p, () => [...document.querySelectorAll('iframe')].find((f) => f.contentWindow.__prints)?.contentDocument.documentElement.outerHTML ?? null, timeout)
 }
 const told = (p) => find(p, () => [...document.body.children].some((e) => e.style.opacity === '1' && /could not be printed/.test(e.textContent)), 8000)
 
@@ -215,7 +217,46 @@ try {
     await p.context().close()
   }
 
-  console.log('\n3. a failure is told\n')
+  console.log('\n3. pictures that take their time\n')
+  {
+    const body = Array.from({ length: 60 }, (_, i) => (i % 4 === 2 ? { id: `im${i}`, kind: 'image', text: '', image: { w: 0.3 + (i % 3) / 10, src: svg(300, 100 + i * 3, 'teal') } } : { id: `p${i}`, kind: 'para', text: prose(60) }))
+    const p = await open({ format: 'bento/type', version: 1, docId: 'print-late', title: 'Late', body })
+    const places = async () => {
+      if (!await print(p)) return null
+      await p.waitForTimeout(500)
+      const at = await p.evaluate((places) => { const f = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow.__prints), d = f.contentDocument
+        const all = [...d.querySelectorAll('.t-page')].map((s) => { const h = s.querySelector('.t-flow').getBoundingClientRect().height; return (0, eval)(places)(s).filter(([, top, , tall]) => top + tall > 0.5 && top < h - 0.5) })
+        f.remove(); return { at: all, held: Math.max(...[...d.querySelectorAll('.t-page')].map((s) => s.querySelectorAll('.t-body [data-id]').length)) } }, `(${PLACES})`)
+      return at
+    }
+    const { at: want, held } = await places() ?? {}
+    await p.evaluate(() => { const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get
+      window.__late = 0
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { get() { const w = d.call(this)
+        if (w && !w.__slow) { w.__slow = true; const clone = w.Node.prototype.cloneNode
+          w.Node.prototype.cloneNode = function (deep) { const n = clone.call(this, deep)
+            for (const i of n.querySelectorAll?.('img') ?? []) { const src = i.src; window.__late++; i.src = 'data:image/svg+xml,'; i.removeAttribute('src'); const at = Object.getOwnPropertyDescriptor(w.HTMLImageElement.prototype, 'complete').get; Object.defineProperty(i, 'complete', { configurable: true, get() { return !!this.getAttribute('src') && at.call(this) } }); setTimeout(() => { i.src = src }, 200) }
+            return n } }
+        return w } }) })
+    const { at: got, held: now } = await places() ?? {}, late = await p.evaluate(() => window.__late)
+    const off = (want ?? []).flatMap((pg, i) => pg.filter(([id, top], k) => got?.[i]?.[k]?.[0] !== id || Math.abs(got[i][k][1] - top) > 0.6).map(([id]) => `page ${i + 1} ${id}`))
+    ok(want?.length > 5 && got?.length === want.length && late > 10 && !off.length, `${late} pictures that load after the pages were made: every block at its place all the same (${off.length} wrong${off.length ? ': ' + off.slice(0, 4).join('; ') : ''})`)
+    ok(now === held && now < 20, `and no page was given the whole document to make up for it (${now} blocks at most, ${held} when they load at once)`)
+    await p.context().close()
+  }
+  {
+    const never = 'https://pictures.test/never.png'
+    const p = await open({ format: 'bento/type', version: 1, docId: 'print-never', title: 'Never', body: [{ id: 'a', kind: 'para', text: 'Before.' }, { id: 'i', kind: 'image', text: '', image: { src: never, alt: 'A missing picture' } },
+      { id: 'j', kind: 'image', text: '', image: { src: svg(300, 100, 'teal') } }, { id: 'z', kind: 'para', text: 'After.' }] }, { never })
+    const from = Date.now(), html = await print(p, 16000), took = Date.now() - from
+    ok(open.asked?.length > 0, 'a picture whose server never answers')
+    ok(!!html && /Before\./.test(html) && /After\./.test(html) && html.includes('A missing picture') && html.includes('teal'), `the rest is printed (${html ? `after ${(took / 1000).toFixed(1)} s` : 'no dialog'})`)
+    await p.waitForTimeout(1500)
+    ok(await p.evaluate(() => document.querySelectorAll('iframe').length) === 0, 'and no frame is left behind')
+    await p.context().close()
+  }
+
+  console.log('\n4. a failure is told\n')
   for (const [what, brk] of [
     ['the frame cannot be written', () => { Document.prototype.write = () => { throw new RangeError('Invalid string length') } }],
     ['the pages cannot be filled', () => { HTMLIFrameElement.prototype.__p = 1; const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get

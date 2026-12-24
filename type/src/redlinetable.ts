@@ -23,6 +23,8 @@ type Cell = Block | null;                                   // null: the last ro
 type Lines = Cell[][];
 interface Grid { at: number; count: number; rows: Lines; cols: number; head: boolean }
 type Edit = (body: Block[]) => void;
+/** The edit of a cell that has to be empty, and is. */
+export const NOTHING: Edit = () => {};
 
 /** The table as render.ts draws it: `cols` is what most cells say. Null when it is not there, or is in pieces. */
 export function gridOf(body: readonly Block[], table: string): Grid | null {
@@ -72,8 +74,15 @@ export class Tables {
   readonly #base: readonly Block[];
   readonly #body: readonly Block[];
   readonly #made: Set<string>;
-  /** `made` collects the empty cells that are put in where a row and a column meet that never met before */
-  constructor(base: readonly Block[], body: readonly Block[], made: Set<string>) { this.#base = base; this.#body = body; this.#made = made; }
+  readonly #accepted: ReadonlySet<string>;
+  /**
+   * `made` collects the empty cells that are put in where nothing of the
+   * snapshot goes; `accepted` are the cells whose coming or going was accepted,
+   * which no other decision takes out or brings back.
+   */
+  constructor(base: readonly Block[], body: readonly Block[], made: Set<string>, accepted: ReadonlySet<string>) {
+    this.#base = base; this.#body = body; this.#made = made; this.#accepted = accepted;
+  }
 
   #blank(): Block { const b = blank(); this.#made.add(b.id); return b; }
 
@@ -101,7 +110,8 @@ export class Tables {
   }
 
   /**
-   * Take out the row or the column that the new cell `id` came in. Null when
+   * Take out the row or the column that the new cell `id` came in; or, when it
+   * holds another cell that was accepted, only what is in this one. Null when
    * neither can go: it holds cells of the snapshot, or something written since
    * (`same` says whether a cell is as it was seen; null if it was not there).
    */
@@ -110,11 +120,17 @@ export class Tables {
     if (!live || !p) return null;
     const [r, c] = p;
     const can = (key: string, line: () => Cell[]): boolean => {
-      if (!goes.has(key)) goes.set(key, line().every(b => !b || (!old.has(b.id) && (same(b) ?? empty(b)))));
+      if (!goes.has(key)) goes.set(key, line().every(b => !b || (!old.has(b.id) && !this.#accepted.has(b.id) && (same(b) ?? empty(b)))));
       return goes.get(key)!;
     };
     const row = can(`r${r}`, () => live.rows[r]);
-    if (!row && !can(`c${c}`, () => live.rows.map(l => l[c]))) return null;
+    if (!row && !can(`c${c}`, () => live.rows.map(l => l[c]))) {
+      const stays = (l: Cell[]) => l.every(b => !b || !old.has(b.id)) && l.some(b => b && this.#accepted.has(b.id));
+      const cell = live.rows[r][c]!;
+      if (!same(cell) || !(stays(live.rows[r]) || stays(live.rows.map(l => l[c])))) return null;
+      if (empty(cell)) return NOTHING;
+      return body => { body[body.findIndex(b => b.id === id)] = { ...blank(), id, cell: cell.cell }; };
+    }
     return body => this.#write(body, table, row ? { ...live, rows: live.rows.filter((_, i) => i !== r) }
       : { ...live, cols: live.cols - 1, rows: live.rows.map(l => l.filter((_, i) => i !== c)) });
   }
@@ -129,7 +145,7 @@ export class Tables {
     if (!base || (!live && this.#body.some(b => tableOf(b) === table))) return null;
     const r = base.rows.findIndex(l => l.some(b => b?.id === id)), c = base.rows[r].findIndex(b => b?.id === id);
     const here = new Set(this.#body.filter(b => old.has(b.id)).map(b => b.id));
-    const back = (x: Cell): Cell => (x && here.has(x.id) ? this.#blank() : x && share(x));
+    const back = (x: Cell): Cell => (x && (here.has(x.id) || this.#accepted.has(x.id)) ? this.#blank() : x && share(x));
     if (!live) return body => this.#write(body, table, { ...base, at: where(), count: 0, rows: [base.rows[r].map(back)] });
 
     const lr = rows.indexOf(r), lc = cols.indexOf(c);

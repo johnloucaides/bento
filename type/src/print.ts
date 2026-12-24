@@ -286,9 +286,10 @@ const MOST_COPIED = 50_000;
 /**
  * Fill the page boxes of a print document from its one laid-out flow, and take
  * the flow away. Two layouts in all, however many pages there are: one of the
- * flow, and one of the copies, which are then moved to where they belong.
+ * flow, and one of the copies, which are then moved to where they belong: that
+ * is the function returned, to be called when the copies' pictures have loaded.
  */
-function fillPages(d: Document): void {
+function fillPages(d: Document): () => void {
   const source = d.querySelector<HTMLElement>('.t-source')!, flow = source.querySelector<HTMLElement>('.t-body')!;
   const zero = source.querySelector('.t-flow')!.getBoundingClientRect().top;
   const place = (el: Element) => { const r = el.getBoundingClientRect(); return { top: r.top - zero, bottom: r.bottom - zero }; };
@@ -351,25 +352,27 @@ function fillPages(d: Document): void {
     copy(all, pg.box.firstElementChild!);
   }
 
-  const moves = pages.map(pg => {
-    if (!pg.a) return null;
-    const top = pg.box.getBoundingClientRect().top;
-    const by = leaves[pg.first].top - pg.start - (pg.a.getBoundingClientRect().top - top);
-    const off = leaves[pg.last].top - pg.start - (pg.z!.getBoundingClientRect().top - top) - by;
-    return { by, whole: Math.abs(off) > 0.5 };
-  });
-  pages.forEach((pg, i) => {
-    const m = moves[i], body = pg.box.firstElementChild as HTMLElement;
-    if (!m) return;
-    if (m.whole) {
-      // The copies are not laid out as they were in the document: something here
-      // depends on more than its neighbours. This page gets the whole of it.
-      count(leaves.at(-1)!.bottom);
-      body.innerHTML = flow.innerHTML;
-      body.style.top = `${-pg.start}px`;
-    } else body.style.top = `${m.by + Math.sign(m.by) / 256}px`;   // layout cuts to 1/64 px, and the number is written rounded
-  });
-  source.remove();
+  return () => {
+    const moves = pages.map(pg => {
+      if (!pg.a) return null;
+      const top = pg.box.getBoundingClientRect().top;
+      const by = leaves[pg.first].top - pg.start - (pg.a.getBoundingClientRect().top - top);
+      const off = leaves[pg.last].top - pg.start - (pg.z!.getBoundingClientRect().top - top) - by;
+      return { by, whole: Math.abs(off) > 0.5 };
+    });
+    pages.forEach((pg, i) => {
+      const m = moves[i], body = pg.box.firstElementChild as HTMLElement;
+      if (!m) return;
+      if (m.whole) {
+        // The copies are not laid out as they were in the document: something here
+        // depends on more than its neighbours. This page gets the whole of it.
+        count(leaves.at(-1)!.bottom);
+        body.innerHTML = flow.innerHTML;
+        body.style.top = `${-pg.start}px`;
+      } else body.style.top = `${m.by + Math.sign(m.by) / 256}px`;   // layout cuts to 1/64 px, and the number is written rounded
+    });
+    source.remove();
+  };
 }
 
 /** Contents can run over many pages: keep the entries this one shows, with a gap as high as those before them. */
@@ -387,9 +390,24 @@ function trimContents(block: HTMLElement, rows: Array<{ top: number; bottom: num
   }
 }
 
-/** Resolves when every picture has loaded or failed to. */
-const pictures = (d: Document): Promise<unknown> => Promise.all(Array.from(d.images, im => im.complete ? null
-  : new Promise(done => { im.addEventListener('load', done); im.addEventListener('error', done); })));
+/** How long to wait, in ms, for pictures from elsewhere that do not come. */
+const PATIENCE = 10_000;
+
+/**
+ * Resolves when every picture has loaded or failed to, or at the time `by`.
+ * One that has not come by then is given up, so that neither its copies nor
+ * the print dialog go on waiting for it: its description is printed.
+ */
+async function pictures(d: Document, by: number): Promise<void> {
+  let timer = 0;
+  await Promise.race([
+    Promise.all(Array.from(d.images, im => im.complete ? null
+      : new Promise(done => { im.addEventListener('load', done); im.addEventListener('error', done); }))),
+    new Promise(done => { timer = window.setTimeout(done, Math.max(500, by - Date.now())); }),
+  ]);
+  clearTimeout(timer);
+  for (const im of Array.from(d.images)) if (!im.complete) im.removeAttribute('src');
+}
 
 /**
  * Open the print dialog on the paginated document.
@@ -425,30 +443,32 @@ export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions
         if (s) { im.setAttribute('width', String(s.w)); im.setAttribute('height', String(s.h)); }
         return !!s;
       });
-      fillPages(d);
+      fillPages(d)();
       if (sized.length) for (const im of d.images) { im.removeAttribute('width'); im.removeAttribute('height'); }
       const out = `<!doctype html>\n${d.documentElement.outerHTML}`;
       frame.remove();
       return out;
     }
     const go = async () => {
+      const by = Date.now() + PATIENCE;
+      await pictures(d, by);
       // Optical margin alignment, in the printed document — not in
       // buildPrintDocument, which stays a pure string function. The pass runs
       // on the one flow, and the pages are copied from it. The offsets are
       // relative positioning, so the page windows still frame exactly the lines
       // the editor's pagination chose.
       if (opticalOn(doc)) applyOptical(d.querySelector<HTMLElement>('.t-body')!, true);
-      fillPages(d);
-      await pictures(d);
+      const place = fillPages(d);
+      await pictures(d, by);
+      place();
       win.focus();
       win.print();
       // leave it a moment: removing the frame during print cancels the job in
       // some engines
       setTimeout(() => frame.remove(), 1000);
     };
-    const later = () => setTimeout(() => void go().catch(fail), 60);
-    if (d.readyState === 'complete') later();
-    else win.addEventListener('load', later);
+    // not on the frame's load event: one picture that never comes would hold it back for ever
+    setTimeout(() => void go().catch(fail), 60);
   } catch (e) { fail(e); }
   return '';
 }

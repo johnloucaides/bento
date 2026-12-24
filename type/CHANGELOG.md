@@ -21,7 +21,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   typed since was lost. Each decision now touches only its own change. If that
   part has been edited since, it stays as it is and type says so. ⌘Z takes back
   a Reject. In a table, a new or deleted cell goes with its whole row or column,
-  so the table keeps its shape.
+  so the table keeps its shape. If another cell there was accepted, the row or
+  column stays and only the rejected cell is emptied.
 - **Undo no longer fills the memory.** Each step kept its own copy of the
   document, so a document with many photos could crash after a few dozen edits.
   Steps now share what did not change, and the oldest go once the history takes
@@ -29,7 +30,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 - **Long documents and photo reports print.** Every page carried a copy of the
   whole document: about 400 pages ended the tab, and photos stopped printing
   with no message. A page now holds only what is on it. If a document cannot be
-  printed, type tells you why.
+  printed, type tells you why. A picture that does not load within ten seconds
+  no longer keeps the rest from printing.
 
 ## [0.1.1] — 2026-12-24
 

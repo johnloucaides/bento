@@ -105,6 +105,56 @@ try {
     await p.done()
   })
 
+  await part('one cell', async () => {
+    const cell = (id, head) => ({ id, kind: 'cell', text: id, cell: { table: 't', cols: 2, ...(head ? { head: true } : {}) } })
+    const rows = (p) => p.evaluate(() => [...document.querySelectorAll('#paper tr')].map((r) => [...r.cells].map((c) => c.textContent)))
+    for (const first of ['Accept', 'Reject']) {
+      const p = await open({ body: [P('a', 'Shopping'), cell('Item', true), cell('Price', true), cell('Tea'), cell('2'), P('z', 'end')] })
+      await press1(p, 'snap')
+      await p.evaluate(() => window.__mk.select(3, 1))
+      await p.waitForFunction(() => { const b = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Add row' && b.offsetParent); b?.click(); return !!b })
+      await type(p, 5, 0, 'Milk'); await type(p, 6, 0, '4')
+      await press1(p, 'review')
+      if (first === 'Accept') {
+        await button(p, 'Accept', 0); await button(p, 'Reject', 1)
+        eq(await rows(p), [['Item', 'Price'], ['Tea', '2'], ['Milk', '']], 'Accept “Milk”, Reject “4”: the row stays, with “Milk” in it')
+        ok(/All changes resolved/.test(await said(p)), `"${await said(p)}"`)
+        await press(p, `${MOD}+z`)
+        eq([(await rows(p))[2], (await cards(p)).map((c) => c[1])], [['Milk', '4'], [true, false]], 'undone, “4” is there to be decided again')
+      } else {
+        await button(p, 'Reject', 1)
+        eq(await rows(p), [['Item', 'Price'], ['Tea', '2']], 'Reject “4” first: the row goes')
+        await press(p, `${MOD}+z`)
+        eq([(await rows(p))[2], (await cards(p)).map((c) => c[1])], [['Milk', '4'], [false, false]], 'undone, both are there to be decided: “Milk” was never accepted')
+      }
+      await p.done()
+    }
+  })
+
+  await part('header row', async () => {
+    const cell = (id, head) => ({ id, kind: 'cell', text: id, cell: { table: 't', cols: 2, ...(head ? { head: true } : {}) } })
+    const a = await open({ body: [P('a', 'Fees'), cell('a1', true), cell('b1', true), cell('a2'), cell('b2'), P('y', 'Notes'), P('z', 'end')] })
+    const heads = (p) => p.evaluate(() => document.querySelectorAll('#paper th').length)
+    await press1(a, 'snap')
+    await a.evaluate(() => window.__mk.select(1, 1))
+    await a.waitForFunction(() => { const l = [...document.querySelectorAll('.t-row')].find((r) => /Header row/.test(r.textContent)); l?.querySelector('input').click(); return !!l })
+    await type(a, 0, 4, ' due'); await type(a, 5, 5, ' below')
+    await press1(a, 'review')
+    const b = await tab(a), settle = async (from, to) => {
+      await from.evaluate(() => window.bento.sync.flush())
+      for (const by = Date.now() + 5000; Date.now() < by; await to.waitForTimeout(20)) if (JSON.stringify(await texts(from)) === JSON.stringify(await texts(to))) return
+    }
+    await a.bringToFront()
+    await button(a, 'Reject', 0); await settle(a, b)
+    await type(b, 6, 0, 'The '); await settle(b, a)
+    await press(a, `${MOD}+z`); await settle(a, b)
+    const want = ['Fees due', 'a1', 'b1', 'a2', 'b2', 'Notes below', 'The end']
+    eq([await texts(a), await texts(b)], [want, want], "with the header row turned off, undoing a Reject still leaves another person's words")
+    await button(a, 'Accept', 0); await button(a, 'Reject', 1)
+    eq([await texts(a), await heads(a)], [['Fees due', 'a1', 'b1', 'a2', 'b2', 'Notes', 'The end'], 0], 'and one Accept and one Reject elsewhere leave the header row off')
+    await a.done()
+  })
+
   await part('together', async () => {
     const a = await reviewed(), b = await tab(a)
     const settle = async (from, to) => {
