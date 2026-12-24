@@ -23,7 +23,8 @@ import { trailRecover } from './trail.ts'
 import { revisionsRecover } from './history.ts'
 
 type Listener = () => void
-type Event = 'doc' | 'page' | 'tree' | 'selection' | 'dirty'
+/** 'remote': somebody else changed the document. */
+type Event = 'doc' | 'page' | 'tree' | 'selection' | 'dirty' | 'remote'
 
 /** Idle that closes a run. Autosave debounces longer, so no snapshot lands mid-run. */
 const RUN_IDLE_MS = 600
@@ -144,8 +145,11 @@ export const rulesFor = (direction: RestoreDirection): RestoreRules =>
  * pointing at it). Version restore and Replace from JSON carry their own pool,
  * so there `assets` follows like any content — and the step that undoes one
  * holds the pool it replaced (`Entry.pool`) and puts it back (`withHeld`).
+ *
+ * `blobs`, where a shared picture's bytes are on the sync server, goes with
+ * the pool: a checkpoint from before the upload must not take that back.
  */
-const UNDO_RULES: RestoreRules = { ...RESTORE_RULES, keepLive: { assets: 'live' } }
+const UNDO_RULES: RestoreRules = { ...RESTORE_RULES, keepLive: { assets: 'live', blobs: 'live' } }
 validateRestoreRules(UNDO_RULES)
 
 /** The whole-doc times a recover hook compares, as epoch ms on both sides
@@ -344,6 +348,18 @@ export class Store {
     this.reindex()
     this.emit('doc')
     if (opts.structure !== false) this.emit('tree')
+  }
+
+  /**
+   * A change the live session makes for itself (where a picture it uploaded
+   * is). Not a step to undo: undo took it back, the session made it again as a
+   * new step, and nothing before it could be reached any more.
+   */
+  record(mutate: () => void): void {
+    if (this.readOnly) return
+    mutate()
+    this.dirty = true
+    this.emit('doc')
   }
 
   /**

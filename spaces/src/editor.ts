@@ -54,7 +54,7 @@ import { saveRows, type DocHost } from './doccmds.ts'
 import { openGraphView } from './graph.ts'
 import { pageToDeck, type DeckNote, type DeckNoteCode } from './todeck.ts'
 import {
-  redecorateTags, readInline, matchTags, pagesWithTag, tagList, keysUnder, ancestorsOf,
+  redecorateTags, matchTags, pagesWithTag, tagList, keysUnder, ancestorsOf,
   type TagEntry,
 } from './tags.ts'
 import {
@@ -83,6 +83,7 @@ import {
   SEAT_SEL, seatsIn, lineBoxes, caretBox, onEdgeLine, stepSeat, tableStep, nearestByX,
   placeCaretAtX, caretToStart, caretToEndOf, atEndOf,
 } from './caret'
+import { hostHtml, mergeTyped, seatNow, sitAgain } from './livecaret.ts'
 import { indentTarget, canOutdent } from './nesting'
 import { blockFormatRow } from './blockbar'
 import {
@@ -339,7 +340,14 @@ export class Editor {
       removeTableCol: (id, at) => this.removeTableCol(id, at),
     })
     this.store.on('tree', () => this.paintTree())
+    this.main.addEventListener('compositionstart', () => { this.composing = true })
+    this.main.addEventListener('compositionend', () => {
+      this.composing = false
+      // after the input event it may still send
+      setTimeout(() => { if (this.heldHtml !== null && !this.composing) this.paintRemote() })
+    })
     this.store.on('page', () => { this.paintPage(); this.paintTree() })
+    this.store.on('remote', () => this.paintRemote())
     this.store.on('doc', () => { this.status(t('Edited')); this.syncHistoryButtons(); this.syncDirty(); this.syncDesign() })
     // A REMOTE change moves the unsaved dot without claiming you made it —
     // 'doc' paints "Edited", 'dirty' paints only the dot. See store.setDirty.
@@ -1370,8 +1378,51 @@ export class Editor {
     m.menu.addEventListener('mouseleave', end)
   }
 
+  /** An input method is writing in the page. */
+  private composing = false
+  /** What its element said when the document last had all of it, while a change
+   *  from somebody else waits to be drawn. */
+  private heldHtml: string | null = null
+
+  /**
+   * Somebody else changed the document: draw it, and leave whoever is typing
+   * here where they are. An input method loses the word it is writing when its
+   * element is touched, so until it is done nothing is drawn, and what it writes
+   * is merged into what the document says by then (`typed`).
+   */
+  private paintRemote(): void {
+    const seat = seatNow(this.main)
+    if (seat && this.composing) { this.heldHtml ??= seat.html; return }
+    this.heldHtml = null
+    const { scrollTop, scrollLeft } = this.main
+    // a caret taken away is not a caret that left: no blur, no end of the run
+    let host: HTMLElement | null = null
+    this.painting = true
+    try {
+      this.paintPage()
+      this.painting = true // paintPage ends with it off
+      host = seat && sitAgain(this.main, seat)
+    } finally { this.painting = false }
+    if (host && this.ghostFor && this.ghostFor === host.dataset.edit) this.ghost(this.ghostFor, host)
+    this.main.scrollTop = scrollTop
+    this.main.scrollLeft = scrollLeft
+    this.paintTree()
+  }
+
+  /** What `host` holds now, as the document should have it: `said` is what the
+   *  document has. Different from the host only while a change is held back. */
+  private typed(host: HTMLElement, said: string | undefined): string {
+    const html = hostHtml(host)
+    if (this.heldHtml === null) return html
+    const merged = mergeTyped(this.heldHtml, html, said ?? '')
+    this.heldHtml = html
+    return merged
+  }
+
   private paintPage(): void {
     const s = this.store
+    this.heldHtml = null
+    this.composing = false
     const page = s.page
     const design = this.syncDesign()
     // the baseline `syncFootnotes` compares against — set here so switching
@@ -2820,7 +2871,7 @@ export class Editor {
       const id = title.dataset.pageTitle!
       s.runEdit(`title:${id}`, () => {
         const p = s.index.page.get(id)
-        if (p) p.title = title.textContent ?? ''
+        if (p) p.title = this.heldHtml === null ? title.textContent ?? '' : textOf(this.typed(title, escText(p.title)))
       })
       this.paintTreeSoon()
     })
@@ -2835,14 +2886,16 @@ export class Editor {
       // that must never reach the model. It gets its own wiring.
       if (s.block(id)?.type === 'code') { this.wireCode(id, host); continue }
       host.dataset.ph = t('Type / for blocks, [[ to link a page')
+      let was: string | undefined // before the first key typed in it
       host.addEventListener('input', () => {
         if (this.painting) return
+        was ??= s.block(id)?.html
         delete host.dataset.empty
         s.runEdit(id, () => {
           const b = s.block(id)
           // readInline, NOT innerHTML: a render drew `#tag` chips into this
           // host and the model must never learn they happened (tags.ts).
-          if (b) b.html = readInline(host)
+          if (b) b.html = this.typed(host, b.html)
         })
         this.autoformat(id, host)
         this.ghost(id, host)
@@ -2852,7 +2905,12 @@ export class Editor {
         this.clearGhost()
         s.endRun()
         const b = s.block(id)
-        if (b && b.html !== undefined) {
+        // Only untidiness from HERE is tidied. Two people leaving a paragraph
+        // that came with a `<b>` both rewrote it, and the merge kept both: the
+        // words in it came twice.
+        const mine = was !== undefined && canonicalize(was) === was
+        was = undefined
+        if (b && b.html !== undefined && mine) {
           const clean = canonicalize(b.html)
           if (clean !== b.html) { b.html = clean; host.innerHTML = clean }
         }
@@ -2885,7 +2943,7 @@ export class Editor {
           if (this.painting) return
           s.runEdit(`fn:${label}`, () => {
             const table = (s.doc.footnotes ??= {})
-            table[label] = body.innerHTML
+            table[label] = this.typed(body, table[label])
           })
         })
         body.addEventListener('blur', () => {
@@ -3214,7 +3272,7 @@ export class Editor {
     let composing = false
     const sync = (paint: boolean): void => {
       const text = host.textContent ?? ''
-      s.runEdit(id, () => { const b = s.block(id); if (b) b.html = escText(text) })
+      s.runEdit(id, () => { const b = s.block(id); if (b) b.html = this.typed(host, b.html) })
       if (!paint) return
       const at = caretIndexIn(host)
       if (paintCode(host, text, s.block(id)?.lang) && at !== null) caretToOffset(host, at)
@@ -3571,7 +3629,7 @@ export class Editor {
           if (!b) return
           const t = tableOf(b)
           if (r >= t.h || c >= t.w) return
-          setCell(t, r, c, readInline(td))
+          setCell(t, r, c, this.typed(td, t.rows[r]?.[c]))
           writeTable(b, t)
         })
       })

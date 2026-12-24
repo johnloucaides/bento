@@ -161,10 +161,12 @@ function spacesHost(store: Store): SyncHost {
     // page-level structure (a new page, a delete) was repainting, because those
     // are the changes that happen to be flagged structural.
     //
-    // 'page' is the repaint: editor.ts binds it to paintPage + paintTree, and
-    // it carries no status text. 'tree' on top of it is what a structural
-    // change needs when the current page is not the one that moved.
-    changeEvents: ['page'],
+    // 'remote' is the repaint: editor.ts binds it to paintPage + paintTree, and
+    // it carries no status text. It is not 'page', which says that ANOTHER page
+    // is in view: this one is redrawn around whoever is typing in it. 'tree' on
+    // top of it is what a structural change needs when the current page is not
+    // the one that moved.
+    changeEvents: ['remote'],
     structureEvents: ['tree'],
     presenceEvents: ['page', 'selection'],
 

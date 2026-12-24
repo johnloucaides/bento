@@ -14,6 +14,19 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **Typing while somebody else is in the space loses nothing.** Each change from
+  another person drew the page again and took the caret away, so the rest of
+  what you were typing went nowhere: in text, code, titles, table cells and
+  footnotes, and in the fields of the side panel. The caret, the selection, an
+  open menu and the scroll position now stay, and a word being written with an
+  input method is finished first.
+- **Undo gets past a picture in a shared space.** After a large picture was
+  uploaded for the other people, Undo stopped there: no press reached the edits
+  before it, and Redo was lost.
+- **Bold and other marked words no longer appear twice** when two people click
+  out of the same paragraph at the same moment.
+- A table's plain-text copy, for apps without tables, arrives with its cells.
+
 - **A file too large to open is never replaced by the sample.** A file whose
   document is over about 536 MB cannot be read by the browser. It used to open
   as the built-in sample with no message, and saving then offered the sample

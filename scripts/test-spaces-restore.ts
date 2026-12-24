@@ -646,7 +646,7 @@ console.log('\n8. every entry point names its direction\n')
   ok(calls.length === 0, 'no app file calls replaceDoc directly (only restoregate.ts does)')
   ok(!/keepLiveIdentity|keepLiveHistory/.test(store + gate), 'no hand-rolled keep-live remains in store.ts or restoregate.ts')
   ok(/applyRestore\(this\.doc, JSON\.parse\(entry\.json\) as SpacesDoc, 'back', UNDO_RULES\)/.test(store), 'undo/redo: one applyRestore, \'back\', with the undo-only rules')
-  ok(/keepLive: \{ assets: 'live' \}/.test(store), '…whose only override is the assets pool')
+  ok(/keepLive: \{ assets: 'live', blobs: 'live' \}/.test(store), '…whose only override is the pools: pictures, and where they were uploaded')
   ok(/RECOVER_RULES: RestoreRules = \{\s*\.\.\.RESTORE_RULES,\s*wholeSnapshot: true,[\s\S]{0,800}?keepLiveWhenAbsent: \['trail'\],\s*\}/.test(store),
     'the recovery rules state wholeSnapshot: true and keepLiveWhenAbsent: [\'trail\'] in source')
   ok(/recover: \{ trail: trailRecover, revisions: revisionsRecover \}/.test(store), 'both recover hooks are bound in source')

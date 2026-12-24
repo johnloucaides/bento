@@ -86,6 +86,7 @@ export class PropsPanel {
     s.on('page', () => this.rebuild(true))
     s.on('selection', () => this.rebuild(true))
     s.on('doc', () => this.rebuild())
+    s.on('remote', () => this.rebuild())
     // Slides' rule: a rebuild must not rip the field out from under the person
     // typing in it, so a doc event lands when focus leaves instead.
     this.host.addEventListener('focusout', () => {
