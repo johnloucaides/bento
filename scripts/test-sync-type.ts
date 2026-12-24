@@ -405,7 +405,7 @@ console.log('\n=== two people type beside formulas ===');
   // and saved files (SyncStateJSON.wait). They are applied when the missing one comes,
   // in the middle of a merge or of opening a file, and the offsets of the winning list
   // are to be read against the text that leaves, not the one from before.
-  const packed = (x: Replica) => { const j = clone(x.state.toJSON()), w = x.state.waiting(); if (w.length) j.wait = clone(w); return j; };
+  const packed = (x: Replica) => { const j = clone(x.state.toJSON()), w = x.state.waiting?.(); if (w.length) j.wait = clone(w); return j; };
   const take = (x: Replica, y: Replica) => { x.state.mergeSnapshot(x.doc as never, clone(y.doc) as never, packed(y)); x.shadow = JSON.stringify(x.doc); };
   for (const way of ['the copy they wait in gets a snapshot', 'the snapshot brings them along']) {
     const [A, B, C, E] = ['alice', 'bob', 'carol', 'eve'].map(n => new Replica(n, mk()));
@@ -415,7 +415,7 @@ console.log('\n=== two people type beside formulas ===');
     for (const o of [b, a, rest]) if (o !== a) C.receive(o);
     E.receive(b); E.receive(a);
     A.receive(b);
-    ok(C.state.waiting().length > 0, '(an edit waits for the one before it)');
+    ok(C.state.waiting?.().length > 0, '(an edit waits for the one before it)');
     const last = way.startsWith('the copy') ? C : E;
     take(last, last === C ? E : C);
     ok(same(last.doc, A.doc) && JSON.stringify(formulas(last.doc)) === JSON.stringify(formulas(mk())),
@@ -436,7 +436,7 @@ console.log('\n=== two people type beside formulas ===');
       const a = type(A), b = type(B);
       A.receive(b); B.receive(a);
       for (const o of [...a, ...b]) if (r() < 0.4) late.push(o); else C.receive([o]);
-      if (C.state.waiting().length) waited++;
+      if (C.state.waiting?.().length) waited++;
       if (r() < 0.3) {                                 // carol's copy is saved and opened again
         const D = new Replica('carol', clone(C.doc));
         D.state = TypeSync.fromJSON('carol', packed(C)) as TypeSync; D.state.adopt(D.doc as never); D.shadow = JSON.stringify(D.doc); C = D;
