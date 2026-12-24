@@ -18941,3 +18941,15 @@ start over, which a page that somebody is typing in must not.
   of 45,000 cells takes a few hundred KB. Older dash versions read it as no history, which is what they got before. Over
   8 MB it is left out and marked (`{v:'left-out'}`), and dash says so at the save and at the next opening, because edits
   made offline in such a copy lose against the others'. Merging them is not promised.
+
+## 2026-12-24 — bento/dash: a column is read as the grid shows it, and "all but these" is saved as `notEquals`
+
+- **One map for every reader.** `shownColumns(doc, sheet)` (cellformula.ts) holds each dataset column that shows something
+  other than what it stores: formula columns, and columns with a formula or a corrected value in a cell. A column that is
+  not in it shows its stored data. Totals, filters, sorts, charts, pivots, tiles, Find, print, steps, SQL and the exports
+  take that map. Do not read `recalc(sheet)` for a readout: it knows nothing of cells.
+- **A total of its own column is circular.** `=SUM(Amount)` typed into Amount is `#CYCLE!`, like `=SUM(A1:A5)` in A3. It
+  used to add up the old numbers. Naming a formula column counts as reading every row of what that column reads.
+- **A pivot filter that leaves values out is several `notEquals` filters on one column.** A new op would be tidier, but
+  every released version drops an op it does not know, and would show a pivot without the filter and say nothing. They
+  all read `notEquals`; they show one "Custom" field per value.

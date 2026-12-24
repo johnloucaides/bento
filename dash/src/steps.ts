@@ -60,12 +60,13 @@
 // doubled total with a warning beside it.
 
 import type {
-  CellOverride, Column, ColumnData, ColumnType, DashDoc, Sheet, Step, TableSheet,
+  Column, ColumnData, ColumnType, DashDoc, Sheet, Step, TableSheet,
 } from './model.ts'
 import { readCell } from './store.ts'
+import { shownColumns } from './cellformula.ts'
 import { compare, isBlank } from './filter.ts'
 import { planSplit, type SplitSpec } from './tocolumns.ts'
-import { dependencies, evaluate, isErr, recalc, type Cell, type EvalCtx, type Vec } from './formula.ts'
+import { dependencies, evaluate, isErr, type Cell, type EvalCtx, type Vec } from './formula.ts'
 
 // --- what a step run reports --------------------------------------------------
 //
@@ -257,49 +258,19 @@ function matchKey(v: unknown): string {
 /**
  * Build a source from a table sheet.
  *
- * Formula columns come from `recalc`, computed once on first demand and in
- * dependency order — the alternative is a step reading a formula column's stale
- * values, which is the right shape and the wrong numbers.
- *
- * Cell OVERRIDES are applied. They are the hand corrections somebody made to
- * imported data, and a pipeline that ignored them would total the numbers the
- * author already said were wrong. Per-cell FORMULAS (`CellOverride.f`) are
- * cellformula.ts's and are not evaluated here; the stored `v` beside them is.
+ * Every column is read AS THE GRID SHOWS IT (`shownColumns`): formula columns
+ * computed, hand corrections applied, and formulas typed into cells evaluated —
+ * a pipeline that read past any of those would total numbers nobody can see.
+ * Computed once on first demand. `doc` is the workbook the sheet is in; without
+ * it a cell formula that names another sheet is `#REF!`.
  */
-export function sourceOf(sheet: TableSheet): Source {
+export function sourceOf(sheet: TableSheet, doc?: DashDoc): Source {
   const n = sheet.rids.reduce((a, [, c]) => a + c, 0)
   const byId = new Map<string, Column>()
   for (const c of sheet.columns) byId.set(c.id, c)
 
   const cache = new Map<string, Vec>()
-  let computed: Map<string, Vec> | null = null
-
-  /** rid → row position, built ONLY when there are overrides to place. At 10M
-   *  rows this map is expensive and almost always unnecessary. */
-  let ridRow: Map<number, number> | null = null
-  const rowOfRid = (rid: number): number => {
-    if (!ridRow) {
-      ridRow = new Map()
-      let i = 0
-      for (const [start, count] of sheet.rids) {
-        for (let k = 0; k < count; k++) ridRow.set(start + k, i++)
-      }
-    }
-    return ridRow.get(rid) ?? -1
-  }
-
-  const applyOverrides = (colId: string, out: Vec): void => {
-    const cells = sheet.cells
-    if (!cells) return
-    const prefix = `${colId}:`
-    for (const key of Object.keys(cells)) {
-      if (!key.startsWith(prefix)) continue
-      const o = cells[key] as CellOverride
-      if (!o || !('v' in o)) continue
-      const row = rowOfRid(Number(key.slice(prefix.length)))
-      if (row >= 0 && row < n) out[row] = o.v as Cell
-    }
-  }
+  let shown: Map<string, Vec> | null = null
 
   return {
     id: sheet.id,
@@ -311,24 +282,17 @@ export function sourceOf(sheet: TableSheet): Source {
       if (hit) return hit
       const col = byId.get(colId)
       if (!col) return undefined
-      let out: Vec
-      if (col.formula) {
-        if (!computed) computed = recalc(sheet, undefined).values
-        out = computed.get(colId) ?? new Array<Cell>(n).fill(null)
-      } else {
-        const d: ColumnData | undefined = sheet.data[colId]
-        // `pack` is an opaque archive encoding and `readCell` answers null for
-        // every row of one (store.ts:274). Running a pipeline through that
-        // gives one "(blank)" group holding the whole sheet and a grand total
-        // of nothing — a wrong answer with no symptom. rowcol.ts refuses packed
-        // columns for edits and pivot.ts for reads; this refuses them for steps.
-        if (d && d.enc === 'pack') {
-          throw new Error(`column "${col.name || colId}" is packed and cannot be stepped over — promote it to raw first`)
-        }
-        out = new Array<Cell>(n)
-        for (let i = 0; i < n; i++) out[i] = readCell(d, i) as Cell
+      const d: ColumnData | undefined = sheet.data[colId]
+      // `pack` is an opaque archive encoding and `readCell` answers null for
+      // every row of one (store.ts:274). Running a pipeline through that
+      // gives one "(blank)" group holding the whole sheet and a grand total
+      // of nothing — a wrong answer with no symptom. rowcol.ts refuses packed
+      // columns for edits and pivot.ts for reads; this refuses them for steps.
+      if (!col.formula && d && d.enc === 'pack') {
+        throw new Error(`column "${col.name || colId}" is packed and cannot be stepped over — promote it to raw first`)
       }
-      applyOverrides(colId, out)
+      shown ??= shownColumns(doc?.sheets.includes(sheet) ? doc : { sheets: [sheet], modified: doc?.modified }, sheet)
+      const out: Vec = shown.get(colId) ?? Array.from({ length: n }, (_, i) => readCell(d, i) as Cell)
       stats.sourceCells += n
       cache.set(colId, out)
       return out
@@ -1028,7 +992,7 @@ function stepJoin(
         { at, op: 'join', column: leftRef })],
     }
   }
-  const rsrc = sourceOf(other)
+  const rsrc = sourceOf(other, opts.doc)
   const rframe = frameOf(rsrc)
   const rightVals = rightRef ? values(rframe, rightRef) : undefined
   if (!rightVals) {
@@ -1182,7 +1146,7 @@ function stepUnion(
           { at, op: 'union' })],
       }
     }
-    parts.push({ frame: frameOf(sourceOf(other)), label: other.name || other.id })
+    parts.push({ frame: frameOf(sourceOf(other, opts.doc)), label: other.name || other.id })
   }
 
   // Which columns the result has, in this frame's order, then anything new.
@@ -1285,7 +1249,7 @@ function resolveSheet(ref: string, opts: RunOpts): TableSheet | undefined {
 export function runSteps(
   input: TableSheet | Frame, steps: readonly Step[], opts: RunOpts = {},
 ): StepResult {
-  let frame = isFrame(input) ? input : frameOf(sourceOf(input))
+  let frame = isFrame(input) ? input : frameOf(sourceOf(input, opts.doc))
   const issues: StepIssue[] = []
   let ran = 0
   let unresolved = false

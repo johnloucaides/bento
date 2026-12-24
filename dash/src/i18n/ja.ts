@@ -1008,6 +1008,7 @@ export const ja: Catalog = {
   "pivot table — a summary of another sheet": "ピボットテーブル — 別のシートの集計",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} には順序がないため、カテゴリ間を結ぶ線は存在しない傾向を描いてしまいます。棒で表示しています。",
   "{n} selected": "{n} 件を選択",
+  "All but {n}": "{n} 件を除くすべて",
   "{pattern}, from the column": "{pattern}(列の書式)",
   "＋ Add series": "＋ 系列を追加",
   "Press Esc to cancel.": "Esc キーで取り消します。",

@@ -1008,6 +1008,7 @@ export const zhHans: Catalog = {
   "pivot table — a summary of another sheet": "数据透视表——另一个工作表的汇总",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} 没有顺序,在其类别之间连线会画出并不存在的趋势。已绘制为柱状。",
   "{n} selected": "已选 {n} 项",
+  "All but {n}": "除 {n} 项外全部",
   "{pattern}, from the column": "{pattern},来自该列",
   "＋ Add series": "＋ 添加系列",
   "Press Esc to cancel.": "按 Esc 取消。",

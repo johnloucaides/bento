@@ -692,12 +692,13 @@ export function mountPanels(host: PanelsHost): Panels {
     })
   }
 
-  /** Every stored value of one column, lazily — `countViolations` stops early
+  /** Every value one column shows, lazily — `countViolations` stops early
    *  at its own cap and a materialised array would defeat that. */
   function* columnValues(sheet: TableSheet, col: Column): Generator<unknown> {
     const n = rowsOf(sheet)
     const data = sheet.data[col.id]
-    for (let i = 0; i < n; i++) yield readCell(data, i)
+    const comp = grid.shownFor(sheet).get(col.id)
+    for (let i = 0; i < n; i++) yield comp ? comp[i] : readCell(data, i)
   }
 
   /**

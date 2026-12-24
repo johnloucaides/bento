@@ -1008,6 +1008,7 @@ export const zhHant: Catalog = {
   "pivot table — a summary of another sheet": "樞紐分析表——另一個工作表的彙總",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} 沒有順序,在其類別之間連線會畫出並不存在的趨勢。已繪製為長條。",
   "{n} selected": "已選 {n} 項",
+  "All but {n}": "除 {n} 項外全部",
   "{pattern}, from the column": "{pattern},來自該欄",
   "＋ Add series": "＋ 新增數列",
   "Press Esc to cancel.": "按 Esc 取消。",

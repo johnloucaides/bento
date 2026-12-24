@@ -84,6 +84,7 @@ export const PACKED: Record<string, ReadonlyArray<string | 0>> = {
   "Add sheets from an .xlsx workbook": [".xlsx ブックからシートを追加","从 .xlsx 工作簿添加工作表","從 .xlsx 活頁簿新增工作表","Añadir hojas desde un libro .xlsx","Ajouter des feuilles depuis un classeur .xlsx","Blätter aus einer .xlsx-Arbeitsmappe hinzufügen","Aggiungi fogli da una cartella di lavoro .xlsx","Adicionar planilhas de uma pasta .xlsx"],
   "Align": ["配置","对齐","對齊","Alineación","Alignement","Ausrichtung","Allineamento","Alinhamento"],
   "All": ["すべて","全部","全部","Todo","Tout","Alle","Tutti","Tudo"],
+  "All but {n}": ["{n} 件を除くすべて","除 {n} 项外全部","除 {n} 項外全部","Todos menos {n}","Tout sauf {n}","Alle außer {n}","Tutti tranne {n}","Todos menos {n}"],
   "All sheets": ["すべてのシート","所有工作表","所有工作表","Todas las hojas","Toutes les feuilles","Alle Blätter","Tutti i fogli","Todas as planilhas"],
   "Allow empty": ["空を許可","允许为空","允許為空","Permitir vacío","Autoriser le vide","Leer zulassen","Consenti vuoto","Permitir vazio"],
   "Also open in another window on this computer — not shared online": ["このパソコンの別のウィンドウでも開いています — オンライン共有はしていません","本机的另一个窗口中也已打开 — 未在线共享","本機的另一個視窗中也已開啟 — 未線上分享","También abierto en otra ventana de este ordenador — no compartido en línea","Également ouvert dans une autre fenêtre de cet ordinateur — pas partagé en ligne","Auch in einem anderen Fenster auf diesem Computer geöffnet — nicht online geteilt","Aperto anche in un’altra finestra di questo computer — non condiviso online","Também aberto em outra janela deste computador — não compartilhado online"],

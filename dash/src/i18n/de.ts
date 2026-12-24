@@ -1008,6 +1008,7 @@ export const de: Catalog = {
   "pivot table — a summary of another sheet": "PivotTable – eine Zusammenfassung eines anderen Blatts",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} hat keine Reihenfolge, eine Linie zwischen seinen Kategorien würde also einen Trend zeichnen, den es nicht gibt. Als Balken gezeichnet.",
   "{n} selected": "{n} ausgewählt",
+  "All but {n}": "Alle außer {n}",
   "{pattern}, from the column": "{pattern}, aus der Spalte",
   "＋ Add series": "＋ Reihe hinzufügen",
   "Press Esc to cancel.": "Mit Esc abbrechen.",

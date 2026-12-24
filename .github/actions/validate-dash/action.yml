@@ -402,6 +402,12 @@ runs:
       shell: bento-step {0}
       run: node scripts/test-dash-csv-export.ts
 
+    - name: dash shown-values rig
+      # Totals, pivots, queries, Find and the exports read a dataset column as
+      # the grid shows it, with the formulas typed into its cells computed.
+      shell: bento-step {0}
+      run: node scripts/test-dash-shown-values.ts
+
     - name: dash i18n rig
       # A core catalog ships inside every saved workbook and cannot be patched
       # without a release, so drift has to fail here rather than in the field:

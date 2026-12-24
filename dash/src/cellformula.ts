@@ -57,7 +57,7 @@
 // rows together, and that is a wrong number that looks like a right one.
 
 import {
-  evaluate, isErr, recalc, spillError, syntaxProblem, vecShape, FormulaError,
+  dependencies, evaluate, isErr, recalc, rowLocal, spillError, syntaxProblem, vecShape, FormulaError,
   type Cell, type Shaped, type SyntaxProblem, type Vec,
 } from './formula.ts'
 import {
@@ -171,6 +171,13 @@ export interface SheetSource {
    * See structured.ts.
    */
   structured?(src: string, row: number): string
+  /**
+   * OPTIONAL. The dataset behind this source, with its column formulas as
+   * `recalc` left them. It is what lets a cell formula that NAMES a column, or
+   * reads a formula column, see the results of the cell formulas inside it —
+   * see COLUMNS THAT HOLD CELL FORMULAS below.
+   */
+  table?: { sheet: TableSheet; computed: () => Map<string, Vec> | undefined }
 }
 
 // --- what the `1` of `A1` counts --------------------------------------------
@@ -302,6 +309,13 @@ export interface CellRecalc {
    * the cell is output rather than input.
    */
   spills: Map<string, SpillClaim>
+  /**
+   * A dataset's columns as a reader sees them, by column id: every formula
+   * column, and every column in which some cell shows something other than the
+   * stored value. A column that is NOT here shows exactly what it stores.
+   * Built when asked for, over whole columns.
+   */
+  columns?: () => Map<string, Vec>
 }
 
 export interface SpillClaim {
@@ -870,6 +884,128 @@ export const SPILL_CELL_MAX = 100_000
 /** Iterations before a spill that resizes itself is called circular. */
 const SPILL_PASSES = 6
 
+// --- COLUMNS THAT HOLD CELL FORMULAS -----------------------------------------
+//
+// A cell formula leaves the old number in the column's data, so anything that
+// reads a whole COLUMN of a dataset has to put the results in. Two readers are
+// inside this graph, and both need their inputs settled first:
+//
+//   `=SUM(Amount)`   names the column: it waits for every cell formula in it
+//   `=C4`            where C is the formula column `Amount*2`: it waits for the
+//                    cell formula in Amount on row 4, if there is one
+//
+// The first goes through a HUB node, one per column, so a hundred formulas
+// naming a column of a thousand formulas are 1,100 edges and not 100,000. A
+// hub is never evaluated, it only orders. A formula that names its own column
+// is therefore an ordinary cycle and says #CYCLE!, exactly as `=SUM(A1:A5)`
+// typed into A3 always has.
+//
+// A formula column that looks down its columns (`Amount/SUM(Amount)`) cannot be
+// read one row at a time, so `=C4` waits for the hubs of the columns it reads.
+
+/** What the graph has to know about one dataset that holds cell values. */
+interface ColumnGraph {
+  /** column → the rows whose shown value is not the stored one */
+  touched: Map<number, Set<number>>
+  /** the touched cells that hold a corrected value and no formula */
+  fixed: Map<number, Array<[number, Cell]>>
+  /** the formula columns */
+  formulas: Map<number, {
+    /** name as written → the column it means */
+    reads: Map<string, number>
+    /** every column it depends on, however far back */
+    all: number[]
+    /** does any of those hold a touched cell? Then `recalc`'s answer is stale. */
+    fed: boolean
+    /** its own expression reads one row (see `rowLocal`) */
+    rowLocal: boolean
+    /** and so does every formula column behind it */
+    allLocal: boolean
+  }>
+  /** a name in a cell formula → the column, as `columnVectors` resolves it */
+  names: Map<string, number>
+  /** the names, in lower case, of the columns whose shown values are not what
+   *  `columnVectors` would hand over */
+  live: string[]
+}
+
+const columnNamed = (m: Map<string, number>, name: string): number | undefined =>
+  m.get(name) ?? m.get(name.toLowerCase())
+
+/** Null when no cell on the sheet shows anything but what its column says. */
+function columnGraph(sheet: TableSheet, at: Iterable<{ row: number; col: number }>): ColumnGraph | null {
+  const touched: ColumnGraph['touched'] = new Map()
+  const fixed: ColumnGraph['fixed'] = new Map()
+  const touch = (col: number, row: number): void => {
+    let s = touched.get(col)
+    if (!s) { s = new Set(); touched.set(col, s) }
+    s.add(row)
+  }
+  for (const f of at) touch(f.col, f.row)
+  const index = new Map(sheet.columns.map((c, i) => [c.id, i]))
+  for (const key in sheet.cells ?? {}) {
+    const over = sheet.cells![key]
+    if (!over || !('v' in over)) continue
+    const i = key.indexOf(':')
+    const col = index.get(key.slice(0, i))
+    // the grid paints a formula column over a corrected cell, not under it
+    if (col === undefined || sheet.columns[col].formula) continue
+    const row = rowOfRid(sheet, Number(key.slice(i + 1)))
+    if (row < 0 || touched.get(col)?.has(row)) continue
+    touch(col, row)
+    if (!fixed.has(col)) fixed.set(col, [])
+    fixed.get(col)!.push([row, over.v as Cell])
+  }
+  if (!touched.size) return null
+
+  const names = new Map<string, number>()
+  const inColumns = new Map<string, number>()
+  const put = (m: Map<string, number>, i: number): void => {
+    const c = sheet.columns[i]
+    for (const k of [c.id, c.name]) { m.set(k, i); m.set(k.toLowerCase(), i) }
+  }
+  // `recalc` binds stored columns first and formula columns over them, and
+  // `columnVectors` binds in sheet order. Kept apart so that two columns with
+  // one name mean the same thing here as they do there.
+  sheet.columns.forEach((_, i) => put(names, i))
+  sheet.columns.forEach((c, i) => { if (!c.formula) put(inColumns, i) })
+  sheet.columns.forEach((c, i) => { if (c.formula) put(inColumns, i) })
+
+  const formulas: ColumnGraph['formulas'] = new Map()
+  sheet.columns.forEach((c, i) => {
+    if (!c.formula) return
+    const reads = new Map<string, number>()
+    for (const name of dependencies(c.formula)) {
+      const to = columnNamed(inColumns, name)
+      if (to !== undefined) reads.set(name, to)
+    }
+    formulas.set(i, { reads, all: [], fed: false, rowLocal: rowLocal(c.formula), allLocal: false })
+  })
+  for (const f of formulas.values()) {
+    const all = new Set<number>()
+    const walk = (g: { reads: Map<string, number> }): void => {
+      for (const to of g.reads.values()) {
+        if (all.has(to)) continue
+        all.add(to)
+        const next = formulas.get(to)
+        if (next) walk(next)
+      }
+    }
+    walk(f)
+    f.all = [...all]
+  }
+  for (const f of formulas.values()) {
+    // A circular column is #CYCLE! on every row whatever its cells say, and
+    // `recalc` has already said so.
+    const circular = f.all.some((i) => formulas.get(i)?.all.includes(i))
+    f.fed = !circular && f.all.some((i) => touched.has(i))
+    f.allLocal = f.rowLocal && f.all.every((i) => formulas.get(i)?.rowLocal ?? true)
+  }
+  const live = new Set<string>()
+  for (const [name, i] of names) if (touched.has(i) || formulas.get(i)?.fed) live.add(name.toLowerCase())
+  return { touched, fixed, formulas, names, live: [...live] }
+}
+
 /**
  * Compute every formula cell in a WORKBOOK, in dependency order.
  *
@@ -916,6 +1052,19 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     }
   })
 
+  const graphs = new Map<number, ColumnGraph>()
+  const perSheet = new Map<number, Array<{ row: number; col: number }>>()
+  for (const f of formulas.values()) {
+    if (!sheets[f.at].table) continue
+    if (!perSheet.has(f.at)) perSheet.set(f.at, [])
+    perSheet.get(f.at)!.push(f)
+  }
+  sheets.forEach((s, i) => {
+    const g = s.table && columnGraph(s.table.sheet, perSheet.get(i) ?? [])
+    if (g) graphs.set(i, g)
+  })
+  const hub = (at: number, col: number): string => `${at}${NODE_SEP}column ${col}`
+
   /**
    * Is there something at this position that a spill must not write over?
    *
@@ -941,6 +1090,8 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     order: string[]
     cycles: string[]
     claims: Map<string, SpillClaim>
+    /** a dataset column as shown, once what it reads is settled */
+    column: (at: number, col: number) => Vec
   }
 
   const anySpill = sheets.some((s) => s.source.spill)
@@ -1014,27 +1165,92 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     // reader is ordered before the anchor and sees the stored (empty) cell.
     const needs = new Map<string, Set<string>>()
     const feeds = new Map<string, Set<string>>()
+    /** formula → the columns it NAMES that hold cell formulas, as it spelled them */
+    const named = new Map<string, Array<[string, number]>>()
+    const hubs = new Map<string, { at: number; col: number }>()
     for (const [k, f] of formulas) {
       const n = new Set<string>()
-      for (const ref of cellDeps(formulaBody(f.src), scopeOf(f.at))) {
-        const at = targetAt(ref, f.at)
-        if (at < 0) continue
-        const dk = node(at, ref.row, ref.col)
-        const owner = formulas.has(dk) ? dk : prior.get(dk)?.anchor
-        if (owner === undefined) continue
-        if (owner === k) {
-          // A self-reference is a cycle of one, and so is a formula reading its
-          // own spill. Neither can be an edge (Kahn would never dequeue it and
-          // it would look like an unrelated cycle), so it is recorded as a
-          // dependency on itself and caught by the drain below.
-          n.add(k)
-          continue
-        }
+      const waitFor = (owner: string): void => {
+        // A self-reference is a cycle of one, and so is a formula reading its
+        // own spill. Neither can be an edge (Kahn would never dequeue it and
+        // it would look like an unrelated cycle), so it is recorded as a
+        // dependency on itself and caught by the drain below.
         n.add(owner)
+        if (owner === k) return
         if (!feeds.has(owner)) feeds.set(owner, new Set())
         feeds.get(owner)!.add(k)
       }
+      const waitForColumn = (at: number, col: number): void => {
+        const h = hub(at, col)
+        hubs.set(h, { at, col })
+        waitFor(h)
+      }
+      const { expr, deps } = bindRefs(formulaBody(f.src), scopeOf(f.at))
+      for (const dep of deps) {
+        for (const ref of dep.cells) {
+          const at = targetAt(ref, f.at)
+          if (at < 0) continue
+          const dk = node(at, ref.row, ref.col)
+          const owner = formulas.has(dk) ? dk : prior.get(dk)?.anchor
+          if (owner !== undefined) { waitFor(owner); continue }
+          const g = graphs.get(at)
+          const c = g?.formulas.get(ref.col)
+          if (!g || !c?.fed) continue
+          if (c.allLocal && !c.all.some((i) => g.touched.get(i)?.has(ref.row))) continue
+          const seen = new Set<number>()
+          const walk = (col: number): void => {
+            const { reads, rowLocal: local } = g.formulas.get(col)!
+            for (const to of reads.values()) {
+              if (!local) { waitForColumn(at, to); continue }
+              if (seen.has(to)) continue
+              seen.add(to)
+              const ck = node(at, ref.row, to)
+              if (formulas.has(ck)) waitFor(ck)
+              else if (g.formulas.get(to)?.fed) walk(to)
+            }
+          }
+          walk(ref.col)
+        }
+      }
+      const g = graphs.get(f.at)
+      if (g) {
+        // The cheap test first: an imported sheet can hold a formula in every
+        // cell, and nearly all of them are pure addresses.
+        const low = expr.toLowerCase()
+        if (g.live.some((name) => low.includes(name))) {
+          for (const name of dependencies(expr)) {
+            const i = columnNamed(g.names, name)
+            if (i === undefined || !g.live.includes(name.toLowerCase())) continue
+            waitForColumn(f.at, i)
+            if (!named.has(k)) named.set(k, [])
+            named.get(k)!.push([name, i])
+          }
+        }
+      }
       needs.set(k, n)
+    }
+    // A Map's iterator also visits what is added on the way, so the hubs of the
+    // columns a hub reads are made here too.
+    for (const [h, { at, col }] of hubs) {
+      const g = graphs.get(at)!
+      const n = new Set<string>()
+      const waitFor = (owner: string): void => {
+        n.add(owner)
+        if (!feeds.has(owner)) feeds.set(owner, new Set())
+        feeds.get(owner)!.add(h)
+      }
+      for (const row of g.touched.get(col) ?? []) {
+        const ck = node(at, row, col)
+        if (formulas.has(ck)) waitFor(ck)
+      }
+      const c = g.formulas.get(col)
+      if (c?.fed) {
+        for (const to of c.reads.values()) {
+          hubs.set(hub(at, to), { at, col: to })
+          waitFor(hub(at, to))
+        }
+      }
+      needs.set(h, n)
     }
 
     const values = new Map<string, Cell>()
@@ -1084,8 +1300,70 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
         // that cannot fail is worse than no check, and this line's job is
         // redundancy.
         if (formulas.has(k)) return ERR_CYCLE()
-        return s.source.valueAt(r.row, r.col)
+        return graphs.has(at) ? tableValue(at, r.row, r.col) : s.source.valueAt(r.row, r.col)
       }
+    }
+
+    /** One cell of a dataset, its formula columns seeing the cells they read. */
+    const rowMemo = new Map<string, Cell>()
+    const tableValue = (at: number, row: number, col: number): Cell => {
+      const g = graphs.get(at)!
+      const k = node(at, row, col)
+      if (values.has(k)) return values.get(k)!
+      if (formulas.has(k)) return ERR_CYCLE()
+      const c = g.formulas.get(col)
+      if (!c?.fed) return sheets[at].source.valueAt(row, col)
+      if (!c.rowLocal) return unpatched(at, col)[row] ?? null
+      if (c.allLocal && !c.all.some((i) => g.touched.get(i)?.has(row))) return sheets[at].source.valueAt(row, col)
+      if (!rowMemo.has(k)) {
+        const cols = new Map<string, Vec>()
+        for (const [name, to] of c.reads) cols.set(name, [tableValue(at, row, to)])
+        rowMemo.set(k, evaluate(sheets[at].table!.sheet.columns[col].formula!, { cols, n: 1, now })[0] ?? null)
+      }
+      return rowMemo.get(k)!
+    }
+
+    /** One whole column of a dataset, as shown. */
+    const columnMemo = new Map<string, Vec>()
+    const column = (at: number, col: number): Vec => {
+      const h = hub(at, col)
+      if (!columnMemo.has(h)) columnMemo.set(h, patched(at, col, unpatched(at, col)))
+      return columnMemo.get(h)!
+    }
+    /** …before the cell formulas typed into this very column, which may still
+     *  be waiting: `=E2` typed into E1 needs what E's own formula says on row 2. */
+    const unpatchedMemo = new Map<string, Vec>()
+    const unpatched = (at: number, col: number): Vec => {
+      const h = hub(at, col)
+      const had = unpatchedMemo.get(h)
+      if (had) return had
+      const { sheet, computed } = sheets[at].table!
+      const def = sheet.columns[col]
+      const c = graphs.get(at)?.formulas.get(col)
+      let v: Vec
+      if (c?.fed) {
+        const cols = new Map<string, Vec>()
+        for (const [name, to] of c.reads) cols.set(name, column(at, to))
+        v = evaluate(def.formula!, { cols, n: sheets[at].source.rows, now })
+      } else {
+        v = (def.formula ? computed()?.get(def.id) : undefined)
+          ?? Array.from({ length: sheets[at].source.rows }, (_, i) => readCell(sheet.data[def.id], i) as Cell)
+      }
+      unpatchedMemo.set(h, v)
+      return v
+    }
+    const patched = (at: number, col: number, from: Vec): Vec => {
+      const g = graphs.get(at)
+      const touched = g?.touched.get(col)
+      if (!touched) return from
+      // a copy: `Net` as a formula hands back the very vector it was given
+      const v = from.slice()
+      for (const [row, x] of g!.fixed.get(col) ?? []) v[row] = x
+      for (const row of touched) {
+        const k = node(at, row, col)
+        if (formulas.has(k)) v[row] = values.has(k) ? values.get(k)! : ERR_CYCLE()
+      }
+      return v
     }
 
     // The column vectors a sheet's own formulas can name (`SUM(amount)`), built
@@ -1145,19 +1423,25 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
     const live = new Map<string, SpillClaim>()
     while (queue.length) {
       const k = queue.shift()!
-      const f = formulas.get(k)!
-      order.push(k)
-      const res = evalCellArray(f.src, readerOf(f.at), {
-        now, cols: vectorsOf(f.at), scope: scopeOf(f.at),
-      })
-      values.set(k, res.value)
-      if (res.cells && sheets[f.at]?.source.spill) {
-        const a: Attempt = {
-          k, at: f.at, row: f.row, col: f.col, rows: res.rows, cols: res.cols, cells: res.cells,
+      const f = formulas.get(k)
+      if (f) {
+        order.push(k)
+        let cols = vectorsOf(f.at)
+        const own = named.get(k)
+        if (own) {
+          cols = new Map(cols ?? [])
+          for (const [name, col] of own) cols.set(name, column(f.at, col))
         }
-        const why = blocked(a)
-        if (why) values.set(k, spillError(why))
-        else { attempts.push(a); write(a, live) }
+        const res = evalCellArray(f.src, readerOf(f.at), { now, cols, scope: scopeOf(f.at) })
+        values.set(k, res.value)
+        if (res.cells && sheets[f.at]?.source.spill) {
+          const a: Attempt = {
+            k, at: f.at, row: f.row, col: f.col, rows: res.rows, cols: res.cols, cells: res.cells,
+          }
+          const why = blocked(a)
+          if (why) values.set(k, spillError(why))
+          else { attempts.push(a); write(a, live) }
+        }
       }
       for (const d of feeds.get(k) ?? []) {
         const rem = (left.get(d) ?? 1) - 1
@@ -1214,7 +1498,7 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
       if (!settled.has(k)) { cycles.push(k); values.set(k, ERR_CYCLE()) }
     }
 
-    return { values, order, cycles, claims }
+    return { values, order, cycles, claims, column }
   }
 
   /** Do two passes agree about where every spill landed? */
@@ -1263,6 +1547,20 @@ export function recalcWorkbook(sheets: SheetSource[], now?: string): Map<string,
   const bucket = (id: string): CellRecalc | undefined =>
     out.get(keyed[Number(id.slice(0, id.indexOf(NODE_SEP)))])
   const cellOf = (id: string): string => id.slice(id.indexOf(NODE_SEP) + 1)
+  const { column } = pass
+  sheets.forEach((s, at) => {
+    const t = s.table?.sheet
+    const into = out.get(keyed[at])
+    if (!t || !into || into.columns) return
+    into.columns = () => {
+      const g = graphs.get(at)
+      const shown = new Map<string, Vec>()
+      t.columns.forEach((c, i) => {
+        if (c.formula || g?.touched.has(i)) shown.set(c.id, column(at, i))
+      })
+      return shown
+    }
+  })
   for (const [id, v] of pass.values) bucket(id)?.values.set(cellOf(id), v)
   for (const id of pass.order) bucket(id)?.order.push(cellOf(id))
   for (const id of pass.cycles) bucket(id)?.cycles.push(cellOf(id))
@@ -1362,6 +1660,31 @@ export function recalcSheetCells(
 ): CellRecalc {
   return recalcWorkbook(workbookSources(doc, own), doc.modified).get(sheetId)
     ?? { values: new Map(), cycles: [], order: [], spills: new Map() }
+}
+
+/** Does any cell of this dataset hold a formula or a corrected value of its own? */
+export function hasCellValues(sheet: TableSheet): boolean {
+  for (const k in sheet.cells ?? {}) {
+    const o = sheet.cells![k]
+    if (o && (typeof o.f === 'string' || 'v' in o)) return true
+  }
+  return false
+}
+
+/**
+ * THE ONE ANSWER to "what does this column show": a dataset's columns with
+ * formula columns computed and every cell formula's result in its place, by
+ * column id. A column that is not in the map shows what it stores (`readCell`).
+ *
+ * Totals, filters, sorts, charts, pivots, exports and Find all read columns
+ * through this shape, so handing them this map is what keeps every readout
+ * equal to the grid. `recalc` alone is not it: it knows nothing of cells.
+ */
+export function shownColumns(
+  doc: Parameters<typeof recalcSheetCells>[0], sheet: TableSheet,
+): Map<string, Vec> {
+  return (hasCellValues(sheet) ? recalcSheetCells(doc, sheet.id).columns?.() : undefined)
+    ?? (sheet.columns.some((c) => c.formula) ? recalc(sheet, doc.modified).values : new Map())
 }
 
 // --- the sheets themselves ---------------------------------------------------
@@ -1531,7 +1854,8 @@ export function tableCellSource(
       const col = columns[c]
       if (!col) return null
       const over = sheet.cells?.[`${col.id}:${ridAtRow(sheet, r)}`]
-      if (over && 'v' in over) return over.v as Cell
+      // a formula column is painted over a corrected cell, so it is read so too
+      if (over && 'v' in over && !col.formula) return over.v as Cell
       // Only a COMPUTED column pays for the resolution. A plain stored column
       // is read straight out of the dictionary, which is what keeps a reference
       // into an ordinary dataset free.
@@ -1670,6 +1994,7 @@ export function workbookSources(
         name: t.name,
         source: tableCellSource(t, comp),
         vectors: () => columnVectors(t, comp),
+        table: { sheet: t, computed: comp },
         structured: structuredOn(t.id),
         kind: 'dataset',
         names: namesFor(shadow),

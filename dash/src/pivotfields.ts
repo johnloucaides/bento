@@ -33,10 +33,11 @@ import './pivotfields.css'
 import type { Column, TableSheet } from './model.ts'
 import type { PanelKit } from './cellprops.ts'
 import {
-  AGG_FNS, isPivotSheet, readPivotSpec,
+  AGG_FNS, isPivotSheet, liveFilters, readPivotSpec,
   type AggFn, type PivotFilter, type PivotSheet, type PivotSpec, type PivotValue,
 } from './pivot.ts'
-import { distinctValues, matchKey, BLANK_KEY } from './filter.ts'
+import { buildOrder, distinctValues, matchKey, passes, BLANK_KEY, type Predicate } from './filter.ts'
+import { isErr } from './formula.ts'
 import { readCell } from './store.ts'
 import { listLabel, TYPE_LABEL } from './format.ts'
 import { t } from './i18n.ts'
@@ -207,17 +208,77 @@ export function setAgg(spec: PivotSpec, index: number, fn: AggFn): PivotSpec {
 }
 
 /**
+ * "Every value but these", WHILE THE SPEC IS BEING EDITED. Never stored.
+ *
+ * The file spells it as one `notEquals` filter per value left out — filters on
+ * one column are ANDed, and every published version reads `notEquals`, so an
+ * older dash opening the file shows the same numbers. A new op would have been
+ * tidier and would have been DROPPED by those versions (`liveFilters` ignores
+ * what it does not know), which is a pivot over rows its author left out, with
+ * nothing on screen to say so.
+ *
+ * `foldFilters` gathers them into one entry on the way into the editor, so a
+ * column is one chip however many values it leaves out, and `unfoldFilters`
+ * writes them back.
+ */
+export const ALL_BUT = 'allBut'
+
+const allBut = (f: PivotFilter): unknown[] | null => {
+  const p = f.pred as { op?: string; values?: unknown[] } | undefined
+  return p?.op === ALL_BUT ? p.values ?? [] : null
+}
+
+export function foldFilters(spec: PivotSpec): PivotSpec {
+  if (!spec.filters) return spec
+  const plain = (f: PivotFilter): boolean => {
+    const p = f?.pred as Record<string, unknown> | undefined
+    return p?.op === 'notEquals' && 'v' in p && Object.keys(p).length === 2
+  }
+  // a field a newer version put on the entry rides along, if they all agree
+  const rest = (f: PivotFilter): string => JSON.stringify({ ...f, pred: undefined })
+  const out: PivotFilter[] = []
+  for (const f of spec.filters) {
+    // Only a column whose EVERY entry is a plain "not this one": anything else
+    // was written by another hand, and is shown as it is.
+    if (!spec.filters.every((g) => g?.col !== f?.col || (plain(g) && rest(g) === rest(f)))) { out.push(f); continue }
+    const had = out.find((g) => g.col === f.col)
+    const v = (f.pred as { v: unknown }).v
+    if (had) allBut(had)!.push(v)
+    else out.push({ ...f, pred: { op: ALL_BUT, values: [v] } as unknown as PivotFilter['pred'] })
+  }
+  return { ...spec, filters: out }
+}
+
+export function unfoldFilters(spec: PivotSpec): PivotSpec {
+  if (!spec.filters?.some(allBut)) return spec
+  return {
+    ...spec,
+    filters: spec.filters.flatMap((f): PivotFilter[] => {
+      const out = allBut(f)
+      if (!out) return [f]
+      const { pred: _p, ...field } = f
+      return out.length ? out.map((v) => ({ ...field, pred: { op: 'notEquals', v } })) : [field as PivotFilter]
+    }),
+  }
+}
+
+/**
  * Set which values of a Filters-area column are admitted. `null` is "(All)":
  * the field stays in the area and filters nothing. A column not yet in the area
- * is added to it. `null` in `values` is the "(Blanks)" box.
+ * is added to it. `null` in `values` is the "(Blanks)" box. With `ALL_BUT` the
+ * values are the ones left OUT.
  */
-export function setFilterValues(spec: PivotSpec, col: string, values: unknown[] | null): PivotSpec {
+export function setFilterValues(
+  spec: PivotSpec, col: string, values: unknown[] | null, op: 'isOneOf' | typeof ALL_BUT = 'isOneOf',
+): PivotSpec {
   const s = filterCols(spec).includes(col) ? clone(spec) : addField(spec, col, 'filters')
   s.filters = (s.filters ?? []).map((f) => {
     if (f.col !== col) return f
     const next: PivotFilter = { ...f }
     if (values === null) delete next.pred
-    else next.pred = { op: 'isOneOf', values: [...values] }
+    // an error is stored as the code the list shows ("#DIV/0!"): the value
+    // itself is an object, and would come back from the file matching nothing
+    else next.pred = { op, values: values.map((v) => (isErr(v) ? String(v) : v)) } as PivotFilter['pred']
     return next
   })
   return s
@@ -302,12 +363,12 @@ export function buildPivotFields(o: PivotFieldsHost): void {
   const { host, kit } = o
   const read = readPivotSpec(o.sheet)
   if (!read || !isPivotSheet(o.sheet)) return
-  const spec: PivotSpec = read
+  const spec: PivotSpec = foldFilters(read)
   const src = o.source
   const colOf = (id: string): Column | undefined => src?.columns.find((c) => c.id === id)
   const nameOf = (id: string): string => colOf(id)?.name ?? id
   const ro = o.readOnly
-  const commit = (next: PivotSpec): void => { if (!ro && next !== spec) o.commit(next) }
+  const commit = (next: PivotSpec): void => { if (!ro && next !== spec) o.commit(unfoldFilters(next)) }
 
   kit.section(host, t('Pivot table'))
   kit.readonlyRow(host, t('Source'), src ? src.name : t('(missing sheet)'))
@@ -472,6 +533,7 @@ export function buildPivotFields(o: PivotFieldsHost): void {
       if (vals.length === 1) return vals[0] === null ? t('(Blanks)') : listLabel(vals[0], colOf(col))
       return t('{n} selected', { n: vals.length })
     }
+    if (p.op === ALL_BUT) return t('All but {n}', { n: p.values?.length ?? 0 })
     return t('Custom')
   }
 
@@ -483,12 +545,29 @@ export function buildPivotFields(o: PivotFieldsHost): void {
     const get = (_c: string, r: number): unknown => (comp ? comp[r] : readCell(src!.data[col], r))
     const all = distinctValues(get, col, n, FILTER_CAP)
     const p = f?.pred as { op?: string; values?: unknown[] } | undefined
-    const ticked = new Set<string>(p?.op === 'isOneOf' && Array.isArray(p.values)
-      ? p.values.map(matchKey)
-      : all.values.map(matchKey))
+    // WHICH SIDE IS BEING LISTED, and it is the whole of this function. "Only
+    // these" names what is kept, so a value nobody listed is left out; "all
+    // but these" names what is left out, so it is kept. The list stops at
+    // FILTER_CAP, and reading its boxes as "only these" when the reader started
+    // from (All) dropped every value past the cap on the first untick.
+    const except = !p || p.op === ALL_BUT || !liveFilters([f!]).length
+    const named = new Map<string, unknown>()
+    if (except) for (const v of p?.op === ALL_BUT ? p.values ?? [] : []) named.set(matchKey(v), v)
+    else {
+      // A condition somebody else wrote (`> 100`) is, once a box is touched, the
+      // list of the values it admits: all of them, not only the ones listed.
+      const kept = p.op === 'isOneOf' ? p.values ?? [...((p as { set?: Set<unknown> }).set ?? [])]
+        : distinctValues(get, col, n, Infinity, { rows: buildOrder(n, get, liveFilters([f!]), []) }).values
+      for (const v of kept) named.set(matchKey(v), v)
+    }
+    const gone: Predicate[] = except ? [...named.values()].map((v) => ({ op: 'notEquals', v })) : []
+    // through `passes`, so that a box says what the filter does to its rows
+    const isTicked = (v: unknown): boolean =>
+      except ? gone.every((g) => passes(v, g)) : named.has(matchKey(v))
     const allBox = document.createElement('input')
     allBox.type = 'checkbox'
-    allBox.checked = all.values.every((v) => ticked.has(matchKey(v)))
+    // a list that is cut short cannot vouch for the values it does not show
+    allBox.checked = except ? !named.size : !all.truncated && all.values.every(isTicked)
     allBox.disabled = ro
     const allRow = el('label', 'dpf-check-item dpf-check-all')
     allRow.append(allBox, el('span', '', t('(Select all)')))
@@ -499,16 +578,26 @@ export function buildPivotFields(o: PivotFieldsHost): void {
       const row = el('label', 'dpf-check-item')
       const cb = document.createElement('input')
       cb.type = 'checkbox'
-      cb.checked = ticked.has(k)
+      cb.checked = isTicked(v)
       cb.disabled = ro
       cb.dataset.k = k
       cb.addEventListener('change', () => {
-        if (cb.checked) ticked.add(k); else ticked.delete(k)
-        const keep = all.values.filter((x) => ticked.has(matchKey(x)))
+        // The first untick of a list that is ALL here is stored as "only the
+        // rest", as it always was. Everything else changes one value, on the
+        // side the filter already names.
+        if (except && (named.size || all.truncated)) {
+          if (cb.checked) { for (const [x, was] of named) if (!passes(v, { op: 'notEquals', v: was })) named.delete(x) }
+          else named.set(k, v)
+          commit(setFilterValues(spec, col, named.size ? [...named.values()] : null, ALL_BUT))
+          return
+        }
+        if (except) for (const x of all.values) named.set(matchKey(x), x)
+        if (cb.checked) named.set(k, v); else named.delete(k)
         // EVERYTHING TICKED IS "(All)", spelled by the absent predicate — not a
         // list of today's values, which would silently exclude every value a
         // later edit adds to the column.
-        commit(setFilterValues(spec, col, keep.length === all.values.length && !all.truncated ? null : keep))
+        commit(setFilterValues(spec, col,
+          !all.truncated && all.values.every((x) => named.has(matchKey(x))) ? null : [...named.values()]))
       })
       row.append(cb, el('span', '', k === BLANK_KEY ? t('(Blanks)') : listLabel(v, column)))
       box.append(row)

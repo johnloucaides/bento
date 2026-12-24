@@ -1021,6 +1021,7 @@ export const pt: Catalog = {
   "pivot table — a summary of another sheet": "tabela dinâmica — um resumo de outra folha",
   "{col} has no order, so a line between its categories would draw a trend that is not there. Drawn as bars.": "{col} não tem ordem, por isso uma linha entre as suas categorias desenharia uma tendência que não existe. Desenhado como barras.",
   "{n} selected": "{n} selecionados",
+  "All but {n}": "Todos menos {n}",
   "{pattern}, from the column": "{pattern}, da coluna",
   "＋ Add series": "＋ Adicionar série",
   "Press Esc to cancel.": "Pressione Esc para cancelar.",

@@ -609,7 +609,7 @@ export interface PresentOpts {
   /** where to start; clamped */
   from?: number
   /** the grid's freshly recalculated formula columns for a sheet, if it has any */
-  computed?: (sheetId: string) => Map<string, unknown[]> | undefined
+  computed?: (sheet: TableSheet) => Map<string, unknown[]> | undefined
 }
 
 export interface StoryPlayer {
@@ -700,7 +700,7 @@ export function presentStory(opts: PresentOpts): StoryPlayer | null {
 
   const settle3d = (sheet: TableSheet, step: StoryStep) => {
     teardown?.()
-    const computed = opts.computed?.(sheet.id)
+    const computed = opts.computed?.(sheet)
     // The 3D scene reads the whole sheet: `buildScene` takes columns, not an
     // order vector, so a step's filter cannot narrow it. Recorded under KNOWN
     // GAPS rather than faked by pre-filtering into a synthetic sheet, which
@@ -731,7 +731,7 @@ export function presentStory(opts: PresentOpts): StoryPlayer | null {
 
     if (step.viz) { settle3d(sheet, step); return }
 
-    const to = stepOption(sheet, step, opts.computed?.(sheet.id))
+    const to = stepOption(sheet, step, opts.computed?.(sheet))
     if (!to) {
       teardown?.(); teardown = null
       showing = null
@@ -855,7 +855,7 @@ export interface StorySource {
   chart: () => ChartBinding | null
   /** the 3D binding on screen, if any */
   viz?: () => Viz3dBinding | null
-  computed?: (sheetId: string) => Map<string, unknown[]> | undefined
+  computed?: (sheet: TableSheet) => Map<string, unknown[]> | undefined
 }
 
 /**

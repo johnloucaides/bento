@@ -117,7 +117,7 @@ import {
 import { buildChartEditor } from './chartedit.ts'
 import { readCell } from './store.ts'
 import { hiddenSet } from './rowcol.ts'
-import { FUNCTIONS, dependencies, recalc, formulaSyntax, type FormulaSyntaxProblem } from './formula.ts'
+import { FUNCTIONS, dependencies, formulaSyntax, type FormulaSyntaxProblem } from './formula.ts'
 import { functionPicker } from './fnpicker.ts'
 import { buildScene, defaultViz3d, mountViz3d, VIZ_TITLE, VIZ_KIND_LABEL, type Viz3dBinding, type Viz3dKind } from './viz3d.ts'
 
@@ -779,7 +779,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
         name: mintSheetName(store.doc, t('{name} copy').replace('{name}', sheet.name)),
         // A calculated column stores no values — without this the copy is a
         // column of blanks under a header that promises numbers.
-        computed: sheet.id === grid.showingId() ? grid.computed : undefined,
+        computed: grid.shownFor(sheet),
         header,
       })
       addSheet(sheet.id, r.sheet, r.findings)
@@ -1037,13 +1037,11 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     kindBtn.title = t('Edit this chart')
     teardown = renderChart(chartBody, sheet, binding,
       // the grid's freshly computed formula columns, so the chart shows the
-      // numbers on screen rather than the raw columns underneath them — but
-      // only while the grid is showing THIS sheet. `grid.computed` is keyed by
-      // column id and belongs to `grid.sheet`; handing it to another sheet's
-      // chart charts one sheet's formulas under another's column names.
-      sheet.id === shownId
-        ? (grid.computed as Map<string, unknown[]>)
-        : (recalc(sheet, store.doc.modified).values as Map<string, unknown[]>),
+      // numbers on screen rather than the raw columns underneath them. Asked
+      // for BY SHEET: `grid.computed` is keyed by column id and belongs to
+      // `grid.sheet`; handing it to another sheet's chart charts one sheet's
+      // formulas under another's column names.
+      grid.shownFor(sheet),
       {
         // THE VIEW VECTOR — the same one the footer totals read in grid.ts. A
         // sort permutes it and every total is unchanged; a filter shortens it
@@ -1258,9 +1256,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       // WHOSE numbers these are, whenever they are not the sheet on screen.
       (sheet.id === shownId ? '' : ` · ${sheet.name}`)
     kindBtn.textContent = t(VIZ_KIND_LABEL[viz.kind])
-    const scene = buildScene(sheet, viz, sheet.id === shownId
-      ? (grid.computed as Map<string, unknown[]>)
-      : (recalc(sheet, store.doc.modified).values as Map<string, unknown[]>),
+    const scene = buildScene(sheet, viz, grid.shownFor(sheet),
       // THE VIEW VECTOR — the same one the footer totals and the 2D chart read.
       // Its absence is why this plot ignored the filter completely.
       store.order[sheet.id] ?? null)
@@ -1336,13 +1332,6 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     const s = store.doc.sheets.find((x) => x.id === spec.from)
     return s && s.kind === 'table' ? s : null
   }
-  // `grid.computed` IS KEYED BY COLUMN ID AND BELONGS TO THE SHOWN SHEET — and
-  // under a pivot the grid is hidden on whatever sheet it was last on, which is
-  // only sometimes the source. Off the source, recompute the source's own.
-  const sourceComputed = (src: TableSheet): Map<string, unknown[]> =>
-    src.id === grid.showingId()
-      ? (grid.computed as Map<string, unknown[]>)
-      : (recalc(src, store.doc.modified).values as Map<string, unknown[]>)
   const drawPivot = (): void => {
     const ps = pivotSheet()
     if (!ps) return
@@ -1361,7 +1350,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       return
     }
     srcEl.textContent = t('from {sheet}', { sheet: src.name })
-    const computed = sourceComputed(src)
+    // by sheet: under a pivot the grid is hidden on whatever sheet it was last on
+    const computed = grid.shownFor(src)
     pivotDown = mountPivot(pivotBody, runPivot(src, spec, { computed }), { sheet: src, computed })
   }
   const pivotFields = {
@@ -1372,7 +1362,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       const src = pivotSource(readPivotSpec(ps)!)
       buildPivotFields({
         host, kit, sheet: ps, source: src,
-        computed: src ? sourceComputed(src) : undefined,
+        computed: src ? grid.shownFor(src) : undefined,
         readOnly: store.readOnly,
         // ONE PATCH PER EDIT, so a press of undo takes back exactly the field
         // that moved. `setSheet` replaces the sheet whole; its inverse is the
@@ -1460,13 +1450,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   app.querySelector('[data-act="export-xlsx"]')!.addEventListener('click', () => {
     // WORKBOOK-SCOPED: it writes every dataset in the file, so the sheet on
     // screen cannot make it unavailable. All it takes from the grid is the
-    // computed map, and only when the sheet on screen is the one that map
-    // belongs to — it used to reach for `grid.sheet.id` unconditionally and
-    // reject the whole export with an unhandled rejection on a spreadsheet tab.
-    const shown = shownSheet()
-    void saveXlsx(store, findingsEl, shown && shown.kind === 'table'
-      ? { id: shown.id, computed: grid.computed as Map<string, unknown[]> }
-      : null)
+    // values each dataset shows.
+    void saveXlsx(store, findingsEl, (s) => grid.shownFor(s))
   })
 
   app.querySelector('[data-act="pivot"]')!.addEventListener('click', () => {
@@ -1497,8 +1482,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
   // never dirties the file.
   const dashEl = app.querySelector<HTMLElement>('.dx-dash')!
   const dash = new Dashboard({ el: dashEl, store })
-  // a CALLBACK, not a snapshot: Grid.paint REPLACES grid.computed each paint
-  dash.computed = () => grid.computed as Map<string, unknown[]>
+  // a CALLBACK, not a snapshot: the grid derives a new map after every change
+  dash.computed = (sheet) => grid.shownFor(sheet)
   app.querySelector('[data-act="dashboard"]')!.addEventListener('click', () => {
     const show = dashEl.hidden
     // The dashboard takes the centre, so a pivot that had it gives it back.
@@ -1536,7 +1521,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     // Pipeline chart against Sheet 2 and play back a pairing nobody ever saw.
     chart: () => (chartSheetId === grid.showingId() ? binding : null),
     viz: () => viz,
-    computed: (id) => (id === grid.showingId() ? (grid.computed as Map<string, unknown[]>) : undefined),
+    computed: (sheet) => grid.shownFor(sheet),
   })
 
   // ESCAPE CLOSES THE STORY PANEL (review 4.8), as it closes every other
@@ -2174,17 +2159,6 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
     try { s = grid.sheet } catch { return }
     const vis = shownCols(s)
     const order = store.order[s.id]
-    // GUARDED ON THE SHEET HAVING A CELL FORMULA AT ALL, the same guard
-    // `canvasView` makes and for the same reason: `workbookSources` walks a
-    // dataset rows × columns, and a 100k-row sheet must not pay that to copy
-    // four cells.
-    const live = !!s.cells && Object.keys(s.cells).some((k) => isFormula(s.cells![k]?.f))
-    const results = live
-      ? recalcWorkbook(
-        workbookSources(store.doc, (tb) => (tb.id === grid.showingId() ? grid.computed : undefined)),
-        store.doc.modified,
-      ).get(s.id)?.values ?? new Map<string, unknown>()
-      : new Map<string, unknown>()
     const rows: ClipCell[][] = []
     for (let r = b.top; r <= b.bottom; r++) {
       const line: ClipCell[] = []
@@ -2196,11 +2170,8 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
         const ci = s.columns.findIndex((x) => x.id === col.id)
         const over = s.cells?.[`${col.id}:${rid}`]
         const f = typeof over?.f === 'string' && over.f !== '' ? over.f : undefined
-        const fv = f === undefined ? undefined : results.get(cellKey(dr, ci))
         const comp = grid.computed.get(col.id)
-        const v = fv !== undefined ? fv
-          : over && 'v' in over ? over.v
-            : comp ? comp[dr] : readCell(s.data[col.id], dr)
+        const v = comp ? comp[dr] : readCell(s.data[col.id], dr)
         const look = pickLook(over as Record<string, unknown> | undefined)
         line.push({ r: dr, c: ci, v, ...(f !== undefined ? { f } : {}), ...(look ? { look } : {}) })
       }
@@ -2442,7 +2413,7 @@ function boot(doc: DashDoc, repaired: number, frozen?: 'policy' | 'version', sav
       return
     }
     if (!sheet || !col) return
-    const out = planTableSplit(sheet, col.id, spec)
+    const out = planTableSplit(sheet, col.id, spec, { computed: grid.shownFor(sheet) })
     if (out.refusal || !out.patches.length) {
       showFindings(findingsEl, [{ message: t('Nothing was split.') }])
       return
@@ -3147,13 +3118,13 @@ async function pickXlsx(store: Store, host: HTMLElement, grid: Grid): Promise<vo
 }
 
 /**
- * Save as .xlsx. `grid.computed` carries the formula columns' VALUES, which are
- * never stored — without them a computed column exports empty, and the exporter
+ * Save as .xlsx. `shown` gives each dataset's formula VALUES, which are never
+ * stored — without them a computed column exports empty, and the exporter
  * says so in its findings rather than shipping blanks quietly.
  */
 async function saveXlsx(
   store: Store, host: HTMLElement,
-  shown: { id: string; computed: Map<string, unknown[]> } | null,
+  shown: (sheet: TableSheet) => Map<string, unknown[]>,
 ): Promise<void> {
   // WHAT IS NOT IN THE FILE HAS TO BE SAID. `exportXlsx` writes dataset sheets
   // and skips every other kind in silence, so a workbook of two datasets and a
@@ -3169,7 +3140,8 @@ async function saveXlsx(
   }
   const r = await exportXlsx(store.doc, {
     at: new Date(),
-    computed: shown ? { [shown.id]: shown.computed } : {},
+    computed: Object.fromEntries(store.doc.sheets
+      .filter((s): s is TableSheet => s.kind === 'table').map((s) => [s.id, shown(s)])),
   })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([r.bytes as BlobPart], {

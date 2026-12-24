@@ -235,11 +235,8 @@ export function anchorValue(
 ): string {
   if (r.state !== 'live' || r.kind !== 'cell' || !r.col || typeof r.row !== 'number') return ''
   const over = sheet.cells?.[`${r.col.id}:${r.rid}`]
+  // `computed` is what the grid shows, cell formulas included.
   const comp = computed?.get(r.col.id)
-  // The same precedence the grid paints with, minus the per-cell formula —
-  // which needs the whole evaluator, and a caption is not worth recalculating a
-  // sheet for. A commented formula cell shows its stored value or nothing,
-  // never a number this module invented.
   const v = comp ? comp[r.row]
     : over && 'v' in over ? over.v
       : readCell(sheet.data[r.col.id], r.row)

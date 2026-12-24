@@ -290,15 +290,15 @@ const expandRids = (s: TableSheet): number[] => {
  * Read one cell of a sheet, the way the reader sees it.
  *
  * OVERRIDES ARE HONOURED, and that is a fix rather than a flourish: a hand
- * correction (`sheet.cells`) is what the grid paints (grid.ts:398), so a
- * dashboard that read past it would put a number on a tile that disagrees with
- * the cell three inches away. chart.ts's own `colVals` reads the raw column —
- * but every tile here hands its columns to `optionFor` through this accessor
- * (see `deriveChart`), so the chart gets the corrections for free and the two
- * cannot diverge.
+ * correction (`sheet.cells`) is what the grid paints, so a dashboard that read
+ * past it would put a number on a tile that disagrees with the cell three
+ * inches away. chart.ts's own `colVals` reads the raw column — but every tile
+ * here hands its columns to `optionFor` through this accessor (see
+ * `deriveChart`), so the two cannot diverge.
  *
- * `computed` is the grid's freshly recalculated formula columns; passing it
- * means a tile can chart a column that is nowhere in the document.
+ * `computed` is `shownColumns` for THIS sheet. It already holds the corrections
+ * and the results of formulas typed into cells; without it a tile cannot see
+ * either formulas in cells or a formula column.
  *
  * The rid table is expanded ONCE per accessor and only when the sheet actually
  * has overrides — walking the run-length runs per cell would be O(runs) on
@@ -975,16 +975,15 @@ export class Dashboard {
    *  same tier as the grid's sort and the reduce-motion flag in slides. */
   selection: CrossSelection = []
   /**
-   * The grid's recalculated formula columns, so a tile can chart a column that
-   * is nowhere in the document.
+   * A dataset's columns as the grid shows them, so a tile can chart a column
+   * that is nowhere in the document, and agrees with the cells.
    *
-   * A CALLBACK, not a Map: `Grid.paint` REPLACES `grid.computed` on every
-   * recalculation rather than mutating it, so a field holding the map would
-   * hold last recalculation's copy — a tile quietly plotting a formula column
-   * as it was two edits ago, which is exactly the staleness deriving at render
-   * exists to prevent. Reading it through a function cannot go stale.
+   * BY SHEET: the map is keyed by column id, and a tile's sheet is often not
+   * the one the grid is on. A CALLBACK, not a Map: a new one is derived after
+   * every change, so a field holding it would be two edits old — exactly the
+   * staleness deriving at render exists to prevent.
    */
-  computed?: () => Map<string, unknown[]> | undefined
+  computed?: (sheet: TableSheet) => Map<string, unknown[]> | undefined
   onSelectionChange?: (sel: CrossSelection) => void
 
   constructor(opts: DashboardHost) {
@@ -1087,7 +1086,7 @@ export class Dashboard {
     const sheet = tableOf(doc, tile.bind?.sheet)
     // EVERY PAINT RE-DERIVES (rule 2): the filters, the rows and the numbers.
     const filters = selectionFilters(this.selection, tile)
-    const computed = this.computed?.()
+    const computed = sheet ? this.computed?.(sheet) : undefined
     const rows = sheet ? rowsForTile(sheet, sheetGet(sheet, computed), filters) : null
     const td = deriveTile(doc, tile, rows, computed)
 
@@ -1147,7 +1146,7 @@ export class Dashboard {
   private tableHtml(tile: DashTile, td: Extract<TileData, { kind: 'table' }>): string {
     const doc = this.store.doc
     const sheet = tableOf(doc, tile.bind?.sheet)!
-    const get = sheetGet(sheet, this.computed?.())
+    const get = sheetGet(sheet, this.computed?.(sheet))
     const by = td.by
     const on = pickedOn(this.selection, tile, by)
     const shown = td.rows.slice(0, TABLE_ROWS)
