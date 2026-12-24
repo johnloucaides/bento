@@ -525,4 +525,10 @@ export const ja: Catalog = {
   "This file could not be opened": "このファイルを開けませんでした",
   "Nothing has been changed. Close this tab rather than saving over it.": "何も変更されていません。上書き保存せずに、このタブを閉じてください。",
   "Save an untouched copy…": "元のままのコピーを保存…",
+  "This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.": "この部分はレビューを開いた後に編集されたため、そのままにしました。現在の状態を見るには、もう一度「変更をレビュー…」を選んでください。",
+  "{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.": "{n} か所はレビューを開いた後に編集されたため、そのままにしました。現在の状態を見るには、もう一度「変更をレビュー…」を選んでください。",
+  "All changes resolved": "すべての変更を処理しました",
+  "{done} of {total} resolved": "{total} 件中 {done} 件を処理しました",
+  "This document could not be printed: {reason}": "この文書を印刷できませんでした: {reason}",
+  "It is too large for this browser to lay out in pages.": "このブラウザーでページに配置するには大きすぎます。",
 }

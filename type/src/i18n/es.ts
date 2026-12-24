@@ -525,4 +525,10 @@ export const es: Catalog = {
   "This file could not be opened": "No se pudo abrir este archivo",
   "Nothing has been changed. Close this tab rather than saving over it.": "No se ha cambiado nada. Cierre esta pestaña en lugar de guardar encima del archivo.",
   "Save an untouched copy…": "Guardar una copia intacta…",
+  "This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.": "Esta parte se editó después de abrir la revisión, así que se dejó como está. Elige de nuevo «Revisar cambios…» para verla como está ahora.",
+  "{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.": "{n} partes se editaron después de abrir la revisión, así que se dejaron como están. Elige de nuevo «Revisar cambios…» para verlas como están ahora.",
+  "All changes resolved": "Todos los cambios resueltos",
+  "{done} of {total} resolved": "{done} de {total} resueltos",
+  "This document could not be printed: {reason}": "No se pudo imprimir este documento: {reason}",
+  "It is too large for this browser to lay out in pages.": "Es demasiado grande para que este navegador lo distribuya en páginas.",
 }

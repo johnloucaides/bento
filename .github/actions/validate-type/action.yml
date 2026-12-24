@@ -280,3 +280,17 @@ runs:
       # at a different number.
       shell: bento-step {0}
       run: node scripts/test-type-live.ts
+
+    - name: Type review decisions rig
+      # Accepting or rejecting one change must keep everything written since the
+      # review was opened. It put back the text of that moment. Random edits
+      # around random decisions, and a refusal where the change itself was edited.
+      shell: bento-step {0}
+      run: node scripts/test-type-redline-live.ts
+
+    - name: Type undo memory rig
+      # Two hundred steps each kept a copy of the document, pictures included.
+      # They share what did not change and are limited in bytes; the newest one
+      # stays however large, and undo gives back exactly what it did before.
+      shell: bento-step {0}
+      run: node scripts/test-type-undo-memory.ts

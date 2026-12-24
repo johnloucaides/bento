@@ -26,7 +26,7 @@ import { keepLiveHistory } from './docclass.ts';
 import { Editor } from './editor.ts';
 import { paginate, drawPages, type Metrics } from './paginate.ts';
 import { takeSnapshot, startReview } from './redlineview.ts';
-import { printDocument, buildPrintDocument } from './print.ts';
+import { printDocument } from './print.ts';
 import { sign as signDoc, verifyAll, sigId, latestSignature, newKey, newHistorySalt, exportPub, historyDisplay, type HistoryLine } from './canon.ts';
 
 // Tell the kernel who this app is — must precede any kernel module use
@@ -994,7 +994,7 @@ function toast(msg: string) {
   toastEl.textContent = msg;
   toastEl.style.opacity = '1';
   clearTimeout(toastT);
-  toastT = setTimeout(() => { toastEl!.style.opacity = '0'; }, 2200) as unknown as number;
+  toastT = setTimeout(() => { toastEl!.style.opacity = '0'; }, Math.max(2200, msg.length * 60)) as unknown as number;
 }
 
 // ─────────────────────────────────────────────────────────────── saving
@@ -1086,8 +1086,16 @@ addEventListener('beforeunload', (e) => { settle(); if (dirty) { e.preventDefaul
 // is a document that prints differently from the one on screen, which is the
 // exact failure the deterministic-pagination promise exists to prevent.
 function doPrint() {
-  repaginate();
-  printDocument(store.doc, metrics, { pageNumbers: true, bareFirstPage: false });
+  const failed = (e: unknown) => toast(t('This document could not be printed: {reason}', {
+    reason: (e as Error)?.name === 'RangeError' ? t('It is too large for this browser to lay out in pages.') : String((e as Error)?.message ?? e),
+  }));
+  try { repaginate(); } catch (e) { failed(e); return; }
+  printDocument(store.doc, metrics, { pageNumbers: true, bareFirstPage: false }, failed);
+}
+/** How large the picture in this block is, once the editor has loaded it. */
+function pictureSize(id: string): { w: number; h: number } | null {
+  const im = editor.host.querySelector<HTMLImageElement>(`[data-id="${CSS.escape(id)}"] img`);
+  return im?.naturalWidth ? { w: im.naturalWidth, h: im.naturalHeight } : null;
 }
 document.getElementById('print')!.addEventListener('click', doPrint);
 addEventListener('keydown', (e) => {
@@ -1140,7 +1148,7 @@ dirty = false; paintTitle();
   store, editor,
   save: (picker = false) => save(picker),
   print: () => doPrint(),
-  printHtml: () => { repaginate(); return buildPrintDocument(store.doc, metrics, { pageNumbers: true }); },
+  printHtml: () => { repaginate(); return printDocument(store.doc, metrics, { pageNumbers: true }, null, pictureSize); },
   paginate: () => { repaginate(); return metrics; },
   get pages() { return metrics.pages; },
   // PLATFORM §7: the AI round-trip surface. `loadDoc` is the scripted twin of

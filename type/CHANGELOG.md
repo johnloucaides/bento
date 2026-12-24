@@ -16,6 +16,22 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **Accept and Reject in "Review changes…" leave later work alone.** Pressing
+  either one put back the text from when the review was opened, and everything
+  typed since was lost. Each decision now touches only its own change. If that
+  part has been edited since, it stays as it is and type says so. ⌘Z takes back
+  a Reject. In a table, a new or deleted cell goes with its whole row or column,
+  so the table keeps its shape. If another cell there was accepted, the row or
+  column stays and only the rejected cell is emptied.
+- **Undo no longer fills the memory.** Each step kept its own copy of the
+  document, so a document with many photos could crash after a few dozen edits.
+  Steps now share what did not change, and the oldest go once the history takes
+  too much memory. The newest step can always be undone.
+- **Long documents and photo reports print.** Every page carried a copy of the
+  whole document: about 400 pages ended the tab, and photos stopped printing
+  with no message. A page now holds only what is on it. If a document cannot be
+  printed, type tells you why. A picture that does not load within ten seconds
+  no longer keeps the rest from printing.
 - **Large documents can be saved with a password.** One with 40 MB of pictures froze the
   window for more than 4 seconds, and one of 200 MB closed it. The window now
   keeps working during the save, which needs far less memory. The files are the

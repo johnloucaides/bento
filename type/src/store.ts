@@ -25,20 +25,29 @@ import { copyIsReceiveOnly } from './model.ts';
 import { pinsOf, repin, type Pins } from './comments.ts';
 import { FROM_LIVE, applyRestore, type RestoreDirection } from '../../kernel/src/docfields.ts';
 import { RESTORE_RULES } from './restorerules.ts';
+import { share, beyond } from './undosnap.ts';
 
 /** Where the caret was before an edit and after it, for undo and redo to put it back. */
 export interface Carets { before: CaretAt | null; after: CaretAt | null }
 interface CaretAt { id: string; at: number; left?: AtomCounts }
 
-type Snap = { carets?: Carets } & (
+/** `held`: the bytes this step keeps that the next newer one does not; absent until there is a newer one. */
+type Snap = { carets?: Carets; held?: number } & (
   | { kind: 'doc'; doc: TypeDoc }
   | { kind: 'block'; id: string; index: number; block: Block; pins: Pins });
 
 export type Scope = 'doc' | { block: string };
 type Listener = (doc: TypeDoc) => void;
 
-const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const LIMIT = 200;
+/**
+ * What the undo steps may hold together, in bytes, beside the document itself:
+ * steps share what they have in common (undosnap.ts), so this counts each
+ * picture that was replaced, not each step that has it. The newest step is
+ * always kept, whatever it weighs: a budget that could empty the stack would
+ * be an undo that stops working in the documents that need it most.
+ */
+const UNDO_BYTES = 384 * 1024 * 1024;
 
 /**
  * What undo and redo must NEVER move: the open file's identity and capability.
@@ -85,7 +94,9 @@ export class Store {
   /** the open coalescing run, so a burst of typing is ONE undo step */
   #run: string | null = null;
 
-  constructor(doc: TypeDoc) { this.#doc = doc; this.#relock(); }
+  readonly #undoBytes: number;
+
+  constructor(doc: TypeDoc, undoBytes = UNDO_BYTES) { this.#doc = doc; this.#undoBytes = undoBytes; this.#relock(); }
 
   /**
    * True while the document is a RECEIVE-ONLY copy (a view-only reader, or a
@@ -112,16 +123,42 @@ export class Store {
   #emit() { this.#relock(); for (const fn of this.#listeners) fn(this.#doc); }
 
   #snap(scope: Scope): Snap {
-    if (scope === 'doc') return { kind: 'doc', doc: clone(this.#doc) };
-    const index = this.#doc.body.findIndex(b => b.id === scope.block);
-    if (index < 0) return { kind: 'doc', doc: clone(this.#doc) };
-    return { kind: 'block', id: scope.block, index, block: clone(this.#doc.body[index]), pins: pinsOf(this.#doc, scope.block) };
+    const index = scope === 'doc' ? -1 : this.#doc.body.findIndex(b => b.id === scope.block);
+    if (scope === 'doc' || index < 0) return this.#whole(this.#newest()?.doc);
+    return { kind: 'block', id: scope.block, index, block: share(this.#doc.body[index]), pins: pinsOf(this.#doc, scope.block) };
+  }
+
+  /** The whole document as it is, sharing what it has in common with `near`. */
+  #whole(near?: TypeDoc): Snap { return { kind: 'doc', doc: share(this.#doc, near) }; }
+
+  /** The newest whole-document step. */
+  #newest(): (Snap & { kind: 'doc' }) | undefined {
+    for (let i = this.#undo.length - 1; i >= 0; i--) { const s = this.#undo[i]; if (s.kind === 'doc') return s; }
+    return undefined;
   }
 
   #push(s: Snap) {
     this.#undo.push(s);
     if (this.#undo.length > LIMIT) this.#undo.shift();
     this.#redo.length = 0;
+    this.#trim();
+  }
+
+  /**
+   * Drop the oldest steps while together they hold more than the budget. The
+   * newest whole-document step is not counted: it is the document as it was a
+   * moment ago, so nearly all of it is in the open document too.
+   */
+  #trim() {
+    let newer: TypeDoc | undefined, total = 0;
+    for (let i = this.#undo.length - 1; i >= 0; i--) {
+      const s = this.#undo[i];
+      if (s.held === undefined && s.kind === 'doc' && newer) s.held = beyond(s.doc, newer);
+      if (s.held === undefined && s.kind === 'block' && i < this.#undo.length - 1) s.held = beyond(s.block, this.block(s.id));
+      if (s.kind === 'doc') newer = s.doc;
+      total += s.held ?? 0;
+    }
+    while (total > this.#undoBytes && this.#undo.length > 1) total -= this.#undo.shift()!.held ?? 0;
   }
 
   /**
@@ -177,14 +214,14 @@ export class Store {
    * See restorerules.ts. A paste is not a restore — it uses replace().
    */
   restore(doc: TypeDoc, direction: RestoreDirection): void {
-    this.#push({ kind: 'doc', doc: clone(this.#doc) });
+    this.#push(this.#whole(this.#newest()?.doc));
     this.#run = null;
     this.#doc = applyRestore(this.#doc, doc, direction, RESTORE_RULES[direction]);
     this.#emit();
   }
 
   replace(doc: TypeDoc): void {
-    this.#push({ kind: 'doc', doc: clone(this.#doc) });
+    this.#push(this.#whole(this.#newest()?.doc));
     this.#run = null;
     this.#doc = doc;
     this.#emit();
@@ -192,11 +229,11 @@ export class Store {
 
   #apply(s: Snap): Snap {
     if (s.kind === 'doc') {
-      const inverse: Snap = { kind: 'doc', doc: clone(this.#doc) };
+      const inverse = this.#whole(s.doc);
       // Going BACK (undo or redo): content follows the snapshot, history stays
       // live, identity/mode/capability stay live (restorerules.ts). So undo
       // can never discard a revision, and comments undo like any edit.
-      this.#doc = applyRestore(this.#doc, s.doc, 'back', RESTORE_RULES.back);
+      this.#doc = applyRestore(this.#doc, share(s.doc), 'back', RESTORE_RULES.back);
       return inverse;
     }
     // A block snapshot restores that block in place. If the block is gone (a
@@ -205,13 +242,13 @@ export class Store {
     const at = this.#doc.body.findIndex(b => b.id === s.id);
     if (at >= 0) {
       const now = this.#doc.body[at];
-      const inverse: Snap = { kind: 'block', id: s.id, index: at, block: clone(now), pins: pinsOf(this.#doc, s.id, s.pins) };
+      const inverse: Snap = { kind: 'block', id: s.id, index: at, block: share(now), pins: pinsOf(this.#doc, s.id, s.pins) };
       this.#doc.body[at] = s.block;
       repin(this.#doc, s.id, now.text, s.block.text, s.pins);
       return inverse;
     }
     const index = Math.min(s.index, this.#doc.body.length);
-    const inverse: Snap = { kind: 'doc', doc: clone(this.#doc) };
+    const inverse = this.#whole(this.#newest()?.doc);
     this.#doc.body.splice(index, 0, s.block);
     repin(this.#doc, s.id, s.block.text, s.block.text, s.pins);
     return inverse;
@@ -225,6 +262,9 @@ export class Store {
     const s = this.#undo.pop();
     if (!s) return false;
     this.#redo.push({ ...this.#apply(s), carets: s.carets });
+    // counted against `s`, which has gone: count it again when the next step comes
+    const top = this.#newest();
+    if (top) delete top.held;
     this.#steppedTo = s.carets?.before ?? null;
     this.#run = null;
     this.#emit();

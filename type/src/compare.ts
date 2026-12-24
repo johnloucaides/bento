@@ -15,9 +15,8 @@
 //    saved file — the rule the theme and the locale already follow. Concretely:
 //    the panel offers no Accept/Reject here, because "reject" against a base
 //    that is somebody ELSE'S document means adopting their text wholesale,
-//    which is a merge and not a comparison. `showComparison` is passed
-//    `resolvable:false` for exactly that, and nothing in this file calls
-//    `store.commit`.
+//    which is a merge and not a comparison. `showComparison` opens no review
+//    session for exactly that, and nothing in this file calls `store.commit`.
 //
 // 2. THE DIRECTION IS SAID OUT LOUD, in the heading, naming both ends — never
 //    shortened to "7 changes". A redline nobody can orient is worse than none,
@@ -107,14 +106,12 @@ export async function compareWithFile(ctx: FeatureContext, file: File): Promise<
 
   const n = cmp.set.changes.length;
   showComparison(ctx, {
-    base: { docId: read.doc.docId, body: read.doc.body },
     set: cmp.set,
     heading: () => (n === 1
       ? t('1 change from “{file}” to this document')
       : t('{n} changes from “{file}” to this document').replace('{n}', String(n))
     ).replace('{file}', file.name),
     note: caveats(cmp, read.repaired),
-    resolvable: false,
   });
 }
 

@@ -525,4 +525,10 @@ export const zhHans: Catalog = {
   "This file could not be opened": "无法打开此文件",
   "Nothing has been changed. Close this tab rather than saving over it.": "未做任何更改。请关闭此标签页，不要覆盖保存。",
   "Save an untouched copy…": "另存副本，原文件不动…",
+  "This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.": "这部分在打开审阅后被编辑过，因此保持原样。请再次选择“审阅修订…”以查看其当前内容。",
+  "{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.": "有 {n} 处在打开审阅后被编辑过，因此保持原样。请再次选择“审阅修订…”以查看其当前内容。",
+  "All changes resolved": "所有更改均已处理",
+  "{done} of {total} resolved": "已处理 {done}/{total}",
+  "This document could not be printed: {reason}": "无法打印此文档：{reason}",
+  "It is too large for this browser to lay out in pages.": "文档太大，此浏览器无法将其排成页面。",
 }

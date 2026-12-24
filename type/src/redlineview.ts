@@ -6,9 +6,10 @@
 //
 // There are two bases now. A SNAPSHOT (`startReview`) is a revision of this
 // document, so the redline can be resolved — accept and reject mean something,
-// and `applyDecisions` commits. A COMPARISON (`showComparison`, driven by
-// compare.ts) is against another FILE, and is a VIEW only: see `resolvable`
-// below for why that is not the same feature with a flag.
+// each on its own change in the document as it is now (redlinelive.ts). A
+// COMPARISON (`showComparison`, driven by compare.ts) is against another FILE,
+// and is a VIEW only: see `heading` below for why that is not the same feature
+// with a flag.
 //
 // NOT review.ts. review.ts's tracked changes are live, per-edit, and always
 // current — driven by `ins`/`del` marks the document itself carries. This is
@@ -32,9 +33,10 @@
 
 import './redlineview.css';
 import { registerPanel, type FeatureContext } from './features.ts';
-import { redline, apply as applyRedline, describe, type Change, type ChangeSet } from './redline.ts';
-import type { Block } from './model.ts';
+import { describe, type Change, type ChangeSet } from './redline.ts';
+import { accept, edits, isDone, now, oneBlock, openSession, reject, type Session } from './redlinelive.ts';
 import { uid } from './model.ts';
+import { t } from './i18n.ts';
 
 const esc = (s: string) => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
 const el = (tag: string, cls?: string): HTMLElement => {
@@ -42,22 +44,19 @@ const el = (tag: string, cls?: string): HTMLElement => {
 };
 
 // Module state: the in-progress redline session. `null` until the reviewer
-// takes a Snapshot and runs Review — same lifecycle the old main.ts globals
-// (`currentSet`/`decided`) had, just no longer reachable from outside this file.
+// takes a Snapshot and runs Review.
 let currentSet: ChangeSet | null = null;
-let baseBody: Block[] | null = null;
+/** the review that `currentSet` is the list of; null for a comparison, which is only a view */
+let session: Session | null = null;
 let baseLabel = '';
-const decided = new Map<string, boolean>();
 
 /**
  * WHERE THE BASE CAME FROM, which decides whether the redline is RESOLVABLE.
  *
  * A snapshot redline is resolvable: the base is a revision of THIS document,
- * so "reject" means restore what this document said a moment ago, and the
- * accept/reject arithmetic in `applyDecisions` lands somewhere the author
- * meant to be. A comparison against ANOTHER FILE is not: rejecting there
- * would mean adopting a different document's text wholesale, and comparing is
- * a VIEW — the same rule the theme and the locale follow. So the buttons are
+ * so "reject" means restore what this document said a moment ago. A comparison
+ * against ANOTHER FILE is not: rejecting there would mean adopting a different
+ * document's text wholesale, and comparing is a VIEW — the same rule the theme and the locale follow. So the buttons are
  * not merely disabled in that mode, they are not offered, and `heading`/`note`
  * say what is on screen instead.
  *
@@ -67,11 +66,10 @@ const decided = new Map<string, boolean>();
  */
 let heading: (() => string) | null = null;
 let note: (() => string) | null = null;
-let resolvable = true;
 
 // Set on mount, so the two actions below (which don't themselves commit to the
-// store — computing a redline is a pure read) can still ask the panel to
-// repaint. Accept/Reject DO commit, and every panel's `update` is already
+// store — computing a redline is a pure read) and Accept can still ask the
+// panel to repaint. Reject DOES commit, and every panel's `update` is already
 // wired to `store.on` by main.ts's render loop, so those repaint for free —
 // this ref only covers the moment nothing in the store changed yet.
 let repaint: (() => void) | null = null;
@@ -95,15 +93,11 @@ export function takeSnapshot(ctx: FeatureContext): void {
 export function startReview(ctx: FeatureContext): void {
   if (!ctx.store.doc.revisions.length) { ctx.toast('Take a Snapshot first, then edit, then Review'); return; }
   const base = ctx.store.doc.revisions[ctx.store.doc.revisions.length - 1];
-  currentSet = redline({ docId: ctx.store.doc.docId, body: base.body },
-                       { docId: ctx.store.doc.docId, body: ctx.store.doc.body },
-                       { author: ctx.store.doc.meta?.author || 'you' });
-  decided.clear();
-  baseBody = base.body;
+  session = openSession(ctx.store.doc, base.body, ctx.store.doc.meta?.author || 'you');
+  currentSet = session.set;
   baseLabel = base.label;
   heading = null;
   note = null;
-  resolvable = true;
   ctx.showPanel('review');
   repaint?.();
 }
@@ -119,49 +113,50 @@ export function startReview(ctx: FeatureContext): void {
  * writes the sentence naming it, rather than this file guessing from a label.
  */
 export function showComparison(ctx: FeatureContext, o: {
-  base: { docId: string; body: Block[] };
   set: ChangeSet;
   /** the sentence naming the direction, e.g. “7 changes from “x.html” to this document” */
   heading: () => string;
   /** an optional caveat beneath it — a different docId, repairs made on read */
   note?: () => string;
-  /** may the reader accept/reject? FALSE for anything that is only a view */
-  resolvable?: boolean;
 }): void {
   currentSet = o.set;
-  baseBody = o.base.body;
+  session = null;                   // a view: there is nothing to accept or reject
   baseLabel = '';
-  decided.clear();
   heading = o.heading;
   note = o.note ?? null;
-  resolvable = o.resolvable ?? false;
   ctx.showPanel('review');
   repaint?.();
 }
 
 /**
- * Rebuild the live document from BASE plus the accepted changes.
- *
- * Rebuilding from the base rather than patching the live document is what
- * makes "reject" mean anything — the rejected text has to come back.
- * Undecided changes stay as the author left them, so nothing vanishes while
- * the reviewer is still deciding.
+ * Accept or reject these changes, each on its own, in the document as it is
+ * now. Accepting changes nothing in it: the change is already there. One that
+ * was edited since is left as it is, still undecided, and the person is told.
  */
-function applyDecisions(ctx: FeatureContext): void {
-  const accepted = new Set([...decided].filter(([, v]) => v).map(([k]) => k));
-  const undecided = currentSet!.changes.filter(c => !decided.has(c.id)).map(c => c.id);
-  const take = new Set([...accepted, ...undecided]);
-  try {
-    const next = applyRedline({ docId: ctx.store.doc.docId, body: baseBody! }, currentSet!, take);
-    ctx.store.commit(d => { d.body = next.body; });
+function decide(ctx: FeatureContext, s: Session, changes: Change[], yes: boolean): void {
+  const doc = () => ctx.store.doc;
+  const was = now(s, doc()), todo = changes.filter(c => !isDone(s, c, doc(), was));
+  let left = todo.length;
+  if (yes) left = accept(s, todo, doc());
+  else if (!edits(s, todo, doc(), was)) left = reject(s, todo, doc());   // nothing for ⌘Z to take back
+  else {
+    // Words and formatting in one paragraph are a step of that paragraph, as
+    // typing is: undoing it leaves alone what others wrote elsewhere since.
+    const id = oneBlock(s, todo, doc(), was);
+    ctx.store.commit(d => { left = reject(s, todo, d); }, { scope: id === null ? 'doc' : { block: id } });
     ctx.refresh();
-    ctx.toast(decided.size === currentSet!.changes.length
-      ? 'All changes resolved' : `${decided.size}/${currentSet!.changes.length} resolved`);
-  } catch (e) { ctx.toast(`Could not apply: ${(e as Error).message}`); }
+  }
+  repaint?.();
+  const is = now(s, doc()), total = s.set.changes.length, done = s.set.changes.filter(c => isDone(s, c, doc(), is)).length;
+  ctx.toast(left === 1 ? t('This part was edited after you opened the review, so it was left as it is. Choose “Review changes…” again to see it as it is now.')
+    : left ? t('{n} parts were edited after you opened the review, so they were left as they are. Choose “Review changes…” again to see them as they are now.', { n: left })
+    : done === total ? t('All changes resolved') : t('{done} of {total} resolved', { done, total }));
 }
 
 function paint(host: HTMLElement, ctx: FeatureContext): void {
   host.replaceChildren();
+  // another document was opened over the one under review
+  if (session && session.docId !== ctx.store.doc.docId) { session = null; currentSet = null; }
 
   if (!currentSet) {
     const hint = el('div', 't-hint');
@@ -189,8 +184,9 @@ function paint(host: HTMLElement, ctx: FeatureContext): void {
   // A view-only comparison stops here and shows the cards. Offering a disabled
   // Accept would read as "not yet", when the truth is that this base is not
   // something this document can be resolved against at all.
-  if (!resolvable) {
-    for (const c of currentSet.changes) host.appendChild(card(c));
+  const s = session;
+  if (!s) {
+    for (const c of currentSet.changes) host.appendChild(card(c, false));
     return;
   }
 
@@ -199,26 +195,22 @@ function paint(host: HTMLElement, ctx: FeatureContext): void {
     const b = el('button') as HTMLButtonElement;
     b.type = 'button';
     b.textContent = text; b.style.flex = '1';
-    b.addEventListener('click', () => {
-      for (const c of currentSet!.changes) decided.set(c.id, val);
-      applyDecisions(ctx);
-    });
+    b.disabled = ctx.store.locked;
+    b.addEventListener('click', () => decide(ctx, s, s.set.changes, val));
     bar.appendChild(b);
   }
   host.appendChild(bar);
 
+  const at = now(s, ctx.store.doc);
   for (const c of currentSet.changes) {
-    const box = card(c);
+    const done = isDone(s, c, ctx.store.doc, at), box = card(c, done);
     const btns = el('div', 'btns');
     for (const [text, val] of [['Accept', true], ['Reject', false]] as const) {
       const b = el('button') as HTMLButtonElement;
       b.type = 'button';
       b.textContent = text;
-      b.disabled = decided.has(c.id);
-      b.addEventListener('click', () => {
-        decided.set(c.id, val);
-        applyDecisions(ctx);
-      });
+      b.disabled = done || ctx.store.locked;
+      b.addEventListener('click', () => decide(ctx, s, [c], val));
       btns.appendChild(b);
     }
     box.appendChild(btns);
@@ -226,10 +218,10 @@ function paint(host: HTMLElement, ctx: FeatureContext): void {
   }
 }
 
-/** One change, as the reviewer reads it — with no decision attached to it yet. */
-function card(c: Change): HTMLElement {
+/** One change, as the reviewer reads it. */
+function card(c: Change, done: boolean): HTMLElement {
   const box = el('div', 't-card');
-  if (decided.has(c.id)) box.classList.add('done');
+  if (done) box.classList.add('done');
   const what = c.kind === 'text'
     ? `${c.removed ? `<del>${esc(c.removed)}</del>` : ''}${c.added ? `<ins>${esc(c.added)}</ins>` : ''}`
     : esc(describe(c));

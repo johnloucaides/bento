@@ -21,6 +21,14 @@
 // transparent to editing (arrow keys stall at the seam, backspace deletes two
 // characters). Nothing is edited here, so the objection does not apply, and the
 // pagination is the same computation the editor already ran.
+//
+// HOW A PAGE IS MADE. The whole document is laid out ONCE in the print frame.
+// Each page then gets copies of the blocks that show on it, whole, at the
+// height they had there, behind a window as tall as the page. Whole, because
+// slicing a paragraph would lay the pieces out again and break its lines
+// somewhere else; copies of only those blocks, because copying the whole
+// document into every page (as this did) made 441 MB of HTML from a 1.4 MB
+// document of 400 pages and ended the tab.
 
 import type { Block, TypeDoc } from './model.ts';
 import { safeFontFamily, readPage } from './model.ts';
@@ -81,11 +89,13 @@ body {
   break-after: page; page-break-after: always;
 }
 .t-page:last-child { break-after: auto; page-break-after: auto; }
-.t-flow { position: relative; }
-/* The flow is shifted UP by the page's start offset and clipped by the page
-   box. Every page therefore renders the SAME document with the same line
-   breaking, and shows its own window onto it — which is what makes the printed
-   pagination identical to the one the editor computed. */
+/* overflow, and on the whole flow too: without it the first block's margin is
+   outside the box, and every page is off by it */
+.t-flow { position: relative; overflow: hidden; }
+/* The body is moved so that its blocks are where they were in the whole
+   document, and the flow box clips it: a page shows its own window onto the
+   SAME layout, which is what makes the printed pagination identical to the one
+   the editor computed. */
 .t-body { position: relative; }
 h1 { font-size: 26px; line-height: 1.24; font-weight: 600; margin: 0 0 14px; hyphens: none; }
 h2 { font-size: 15.5px; font-weight: 600; margin: 24px 0 8px; hyphens: none; }
@@ -152,7 +162,7 @@ function tableHtml(rows: Block[][], head: boolean): string {
 }
 
 /**
- * The body, rendered once — every page shows a window onto this same flow.
+ * The body, rendered once — every page is copied from this same flow.
  *
  * Uses the SAME grouping as the editor (render.ts groupBlocks), so a list that
  * nests on screen nests identically on paper. Rebuilding the list structure
@@ -215,14 +225,10 @@ const cssText = (css: string): string => css.replace(/</g, '\\3c ');
 const cssNum = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
 /**
- * Build the printable document.
- *
- * Each page holds a copy of the whole flow, shifted up by that page's start
- * offset and clipped to the page box. That sounds wasteful and is the point:
- * every page lays the document out identically, so a line cannot break
- * differently on page 12 than the editor said it would. The alternative —
- * slicing the content per page — re-lays out each fragment and is exactly how
- * printed pagination drifts from what was on screen.
+ * The printable document before its pages are filled: the whole flow once
+ * (`.t-source`), then a page box for each computed page, with its running head,
+ * notes and number, and an empty window that says where it starts. `fillPages`
+ * does the rest, in a browser; this stays a pure string function.
  */
 export function buildPrintDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions = {}): string {
   const p = readPage(doc.page as never);    // numbers only (a synced page never passed parseDoc)
@@ -251,8 +257,8 @@ export function buildPrintDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOp
     // almost never exactly `contentH - reserved` from the page top. The last
     // page has no end, so it gets the nominal height and simply runs out.
     const windowH = isFinite(pg.end) ? pg.end - pg.start : contentH - pg.reserved;
-    const window = `<div class="t-flow" style="height:${windowH}px;overflow:hidden">` +
-      `<div class="t-body" style="margin-top:${-pg.start}px">${flow}</div></div>`;
+    const window = `<div class="t-flow" data-start="${pg.start}" style="height:${windowH}px;overflow:hidden">` +
+      `<div class="t-body"></div></div>`;
     return `<section class="t-page">` +
       (bare ? '' : `<div class="t-run head">${esc(head)}</div>`) +
       window + fnHtml +
@@ -265,8 +271,151 @@ export function buildPrintDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOp
 <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'">
 <title>${esc(doc.title)}</title>
 <style>${cssText(printCss(doc))}</style>
-</head><body>${pages}</body></html>`;
+</head><body><section class="t-page t-source"><div class="t-flow"><div class="t-body">${flow}</div></div></section>
+${pages}</body></html>`;
 }
+
+/** A block of the flow that is copied whole: the `i`th, the `n`th in its list, and where it is, px from the top of the flow. */
+interface Leaf { el: HTMLElement; i: number; top: number; bottom: number; n: number; rows?: Array<{ top: number; bottom: number }> }
+/** A list or a table, of which a page gets only the items it shows. `first` and `last` count leaves. */
+interface Group { el: Element; items: Array<Leaf | Group>; first: number; last: number }
+
+/** Copying this many pages' worth of blocks is more than a tab survives. One paragraph over 220 pages does it. */
+const MOST_COPIED = 50_000;
+
+/**
+ * Fill the page boxes of a print document from its one laid-out flow, and take
+ * the flow away. Two layouts in all, however many pages there are: one of the
+ * flow, and one of the copies, which are then moved to where they belong: that
+ * is the function returned, to be called when the copies' pictures have loaded.
+ */
+function fillPages(d: Document): () => void {
+  const source = d.querySelector<HTMLElement>('.t-source')!, flow = source.querySelector<HTMLElement>('.t-body')!;
+  const zero = source.querySelector('.t-flow')!.getBoundingClientRect().top;
+  const place = (el: Element) => { const r = el.getBoundingClientRect(); return { top: r.top - zero, bottom: r.bottom - zero }; };
+
+  const leaves: Leaf[] = [];
+  const read = (el: Element): Group => {
+    const g: Group = { el, items: [], first: leaves.length, last: 0 };
+    let n = 0;
+    for (const c of Array.from(el.children) as HTMLElement[]) {
+      if (/^(UL|OL|TABLE|THEAD|TBODY)$/.test(c.tagName)) { g.items.push(read(c)); continue; }
+      const leaf: Leaf = { el: c, i: leaves.length, ...place(c), n: ++n };
+      const toc = c.querySelector('.t-toc');
+      if (toc) leaf.rows = Array.from(toc.children, place);
+      leaves.push(leaf);
+      g.items.push(leaf);
+    }
+    g.last = leaves.length - 1;
+    return g;
+  };
+  const all = read(flow);
+
+  const most = MOST_COPIED * source.offsetHeight;
+  let copied = 0;
+  const count = (px: number) => { if ((copied += px) > most) throw new RangeError('too much to copy'); };
+  const pages = Array.from(d.querySelectorAll<HTMLElement>('.t-flow[data-start]'), box => {
+    const start = Math.trunc(Number(box.dataset.start) * 64) / 64, end = start + parseFloat(box.style.height);
+    delete box.dataset.start;
+    const on = leaves.filter(l => l.bottom > start && l.top < end);
+    // The blocks beside the page come too, out of sight: a paragraph is set
+    // differently after a paragraph, and a row's line belongs to the row above.
+    const first = on.length ? on[0].i : -1, last = on.length ? on.at(-1)!.i : -2;
+    const from = Math.max(0, first - 1), to = Math.min(leaves.length - 1, last + 1);
+    for (let i = from; on.length && i <= to; i++) count(leaves[i].bottom - leaves[i].top);
+    return { box, start, end, first, last, from, to, a: null as Element | null, z: null as Element | null };
+  });
+  for (const pg of pages) {
+    if (pg.first < 0) continue;
+    const { from, to } = pg;
+    const copy = (g: Group, into: Element) => {
+      let numbered = false;
+      for (const item of g.items) {
+        if ('items' in item) {
+          if (item.last < from || item.first > to || item.last < item.first) continue;
+          const c = item.el.cloneNode(false) as Element;
+          into.appendChild(c);
+          copy(item, c);
+          continue;
+        }
+        const i = item.i;
+        if (i < from || i > to) continue;
+        const c = item.el.cloneNode(true) as HTMLElement;
+        // a numbered list goes on from where it was
+        if (g.el.tagName === 'OL' && !numbered) { numbered = true; if (item.n > 1) (c as HTMLLIElement).value = item.n; }
+        if (item.rows) trimContents(c, item.rows, pg.start, pg.end);
+        into.appendChild(c);
+        if (i === pg.first) pg.a = c;
+        if (i === pg.last) pg.z = c;
+      }
+    };
+    copy(all, pg.box.firstElementChild!);
+  }
+
+  return () => {
+    const moves = pages.map(pg => {
+      if (!pg.a) return null;
+      const top = pg.box.getBoundingClientRect().top;
+      const by = leaves[pg.first].top - pg.start - (pg.a.getBoundingClientRect().top - top);
+      const off = leaves[pg.last].top - pg.start - (pg.z!.getBoundingClientRect().top - top) - by;
+      return { by, whole: Math.abs(off) > 0.5 };
+    });
+    pages.forEach((pg, i) => {
+      const m = moves[i], body = pg.box.firstElementChild as HTMLElement;
+      if (!m) return;
+      if (m.whole) {
+        // The copies are not laid out as they were in the document: something here
+        // depends on more than its neighbours. This page gets the whole of it.
+        count(leaves.at(-1)!.bottom);
+        body.innerHTML = flow.innerHTML;
+        body.style.top = `${-pg.start}px`;
+      } else body.style.top = `${m.by + Math.sign(m.by) / 256}px`;   // layout cuts to 1/64 px, and the number is written rounded
+    });
+    source.remove();
+  };
+}
+
+/** Contents can run over many pages: keep the entries this one shows, with a gap as high as those before them. */
+function trimContents(block: HTMLElement, rows: Array<{ top: number; bottom: number }>, start: number, end: number): void {
+  const list = block.querySelector<HTMLElement>('.t-toc')!, items = Array.from(list.children);
+  const a = rows.findIndex(r => r.bottom > start && r.top < end);
+  if (a < 0) return;
+  let z = a;
+  while (z + 1 < rows.length && rows[z + 1].top < end) z++;
+  items.forEach((el, i) => { if (i < a || i > z + 1) el.remove(); });
+  if (a > 0) {
+    const gap = list.ownerDocument.createElement('span');
+    gap.style.cssText = `display:block;height:${rows[a].top - rows[0].top + 1 / 256}px`;
+    list.prepend(gap);
+  }
+}
+
+/** How long to wait, in ms, for pictures from elsewhere that do not come. */
+const PATIENCE = 10_000;
+
+/**
+ * Resolves when every picture has loaded or failed to. One from elsewhere that
+ * has not come at the time `by` is given up, so that neither its copies nor
+ * the print dialog go on waiting for it: its description is printed. One that is
+ * in the document always comes, however slow the machine.
+ */
+async function pictures(d: Document, by: number): Promise<void> {
+  let timer = 0;
+  const ended = (all: HTMLImageElement[]) => Promise.all(all.map(im => im.complete ? null
+    : new Promise(done => { im.addEventListener('load', done); im.addEventListener('error', done); })));
+  const all = Array.from(d.images), remote = all.filter(im => !/^(data|blob):/i.test(im.src));
+  const own = ended(all.filter(im => !remote.includes(im)));
+  await Promise.race([
+    ended(remote),
+    new Promise(done => { timer = window.setTimeout(done, Math.max(500, by - Date.now())); }),
+  ]);
+  clearTimeout(timer);
+  for (const im of remote) if (!im.complete) im.removeAttribute('src');
+  await own;
+}
+
+/** A dialog is on its way: asked for again, there would be two. */
+let preparing = false;
 
 /**
  * Open the print dialog on the paginated document.
@@ -276,38 +425,61 @@ export function buildPrintDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOp
  * the CURRENT document is not an option — the editor's DOM is one continuous
  * flow with decorations in an overlay, so it would print as one enormous page
  * with the notes in the margin.
+ *
+ * `failed` hears of anything that goes wrong, now or later: no dialog and no
+ * word is what a person used to get.
+ *
+ * With `sizeOf` nothing is printed: the filled document is returned as HTML (it
+ * is '' otherwise), at once. Pictures have not loaded by then, so it is asked how large each is.
  */
-export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions = {}): void {
-  const html = buildPrintDocument(doc, metrics, opts);
+export function printDocument(doc: TypeDoc, metrics: Metrics, opts: PrintOptions, failed: ((e: unknown) => void) | null,
+                              sizeOf?: (blockId: string) => { w: number; h: number } | null): string {
+  if (preparing && !sizeOf) return '';
   const frame = document.createElement('iframe');
-  frame.setAttribute('data-bento-transient', '');
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;opacity:0;border:0';
-  document.body.appendChild(frame);
-  const win = frame.contentWindow!;
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
-  const go = () => {
-    // Optical margin alignment, in the printed document — not in
-    // buildPrintDocument, which stays a pure string function. Every page here
-    // holds a COPY of the same flow at the same width, so the pass runs once on
-    // the first copy and the result is cloned into the others: identical input,
-    // identical output, and one pass instead of one per page. The offsets are
-    // relative positioning, so the page windows still frame exactly the lines
-    // the editor's pagination chose.
-    if (opticalOn(doc)) {
-      const bodies = Array.from(win.document.querySelectorAll<HTMLElement>('.t-body'));
-      if (bodies.length) {
-        applyOptical(bodies[0], true);
-        for (let i = 1; i < bodies.length; i++) bodies[i].innerHTML = bodies[0].innerHTML;
-      }
+  const fail = (e: unknown) => { if (!sizeOf) preparing = false; frame.remove(); if (!failed) throw e; console.error(e); failed(e); };
+  try {
+    const html = buildPrintDocument(doc, metrics, opts);
+    frame.setAttribute('data-bento-transient', '');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;opacity:0;border:0';
+    document.body.appendChild(frame);
+    const win = frame.contentWindow!, d = win.document;
+    d.open();
+    d.write(html);
+    d.close();
+    if (sizeOf) {
+      const sized = Array.from(d.images).filter(im => {
+        const s = im.naturalWidth ? null : sizeOf(im.closest<HTMLElement>('[data-id]')?.dataset.id ?? '');
+        if (s) { im.setAttribute('width', String(s.w)); im.setAttribute('height', String(s.h)); }
+        return !!s;
+      });
+      fillPages(d)();
+      if (sized.length) for (const im of d.images) { im.removeAttribute('width'); im.removeAttribute('height'); }
+      const out = `<!doctype html>\n${d.documentElement.outerHTML}`;
+      frame.remove();
+      return out;
     }
-    win.focus();
-    win.print();
-    // leave it a moment: removing the frame during print cancels the job in
-    // some engines
-    setTimeout(() => frame.remove(), 1000);
-  };
-  if (win.document.readyState === 'complete') setTimeout(go, 60);
-  else win.addEventListener('load', () => setTimeout(go, 60));
+    const go = async () => {
+      const by = Date.now() + PATIENCE;
+      await pictures(d, by);
+      // Optical margin alignment, in the printed document — not in
+      // buildPrintDocument, which stays a pure string function. The pass runs
+      // on the one flow, and the pages are copied from it. The offsets are
+      // relative positioning, so the page windows still frame exactly the lines
+      // the editor's pagination chose.
+      if (opticalOn(doc)) applyOptical(d.querySelector<HTMLElement>('.t-body')!, true);
+      const place = fillPages(d);
+      await pictures(d, by);
+      place();
+      preparing = false;
+      win.focus();
+      win.print();
+      // leave it a moment: removing the frame during print cancels the job in
+      // some engines
+      setTimeout(() => frame.remove(), 1000);
+    };
+    // not on the frame's load event: one picture that never comes would hold it back for ever
+    preparing = true;
+    setTimeout(() => void go().catch(fail), 60);
+  } catch (e) { fail(e); }
+  return '';
 }
