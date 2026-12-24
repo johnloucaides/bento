@@ -932,7 +932,7 @@ async function joined(parts: Iterable<string>): Promise<string> {
 
 export async function serializeDocInto(shell: Document, doc: KernelDoc, automatic = false): Promise<string> {
   return refuseTooLarge(async () => {
-    const sealed = await prepareSealedHtml(shell, doc)
+    const sealed = isBodySealed() ? await prepareSealedHtml(shell, doc) : null
     return sealed ? joined(sealed.parts()) : serializeBody(shell, await encodeDocBody(doc), doc)
   }, automatic)
 }
@@ -1027,7 +1027,7 @@ async function prepareSaveOutput(doc: KernelDoc, automatic = false): Promise<Htm
   if (!pristine) throw new Error('capturePristine() was not called at boot')
   const shell = pristine
   const prepared = (window as any).__bentoHost ? null
-    : await refuseTooLarge(async () => await prepareSealedHtml(shell, doc) ?? preparePlainHtmlInto(shell, doc), automatic)
+    : await refuseTooLarge(async () => isBodySealed() ? prepareSealedHtml(shell, doc) : preparePlainHtmlInto(shell, doc), automatic)
   return prepared ?? await serializeDocInto(shell, doc, automatic)
 }
 
@@ -1113,6 +1113,37 @@ function heldTask<T>(fn: () => Promise<T>): Promise<T> {
   heldChain = task.catch(() => {})
   return task
 }
+// --- older content never lands after newer -----------------------------------
+//
+// Making the file takes time, more for a large document, so a save started later
+// can be ready first. Each save therefore gets a number when it is asked for, and
+// what is on disk remembers its number: an earlier save that comes after a later one
+// to the same file does not write. The file then holds everything the earlier save
+// had to put there, so it is reported as done. The caller compares revisions before
+// it calls its document saved.
+
+let lastAsked = 0
+const landed: Array<{ handle: FsFileHandle; asked: number }> = []
+const sameFile = async (a: FsFileHandle, b: FsFileHandle): Promise<boolean> =>
+  a === b || (await (a as { isSameEntry?(b: unknown): Promise<boolean> }).isSameEntry?.(b).catch(() => false)) === true
+
+/** Write unless a save asked for later is in the file already. Only inside heldTask or writePicked. */
+async function writeInOrder(asked: number, handle: FsFileHandle, html: HtmlOutput, guard?: () => void): Promise<void> {
+  let last: typeof landed[number] | undefined
+  for (const x of landed) if (await sameFile(x.handle, handle)) { last = x; break }
+  if (last && last.asked > asked) return
+  await writeHandle(handle, html, guard)
+  if (last) last.asked = asked
+  else landed.push({ handle, asked })
+}
+
+/** Write to a file somebody picked. It waits for the open file's writes only when it
+ *  is that file: a copy elsewhere is the way out when the open file's drive hangs. */
+async function writePicked(handle: FsFileHandle, write: () => Promise<void>): Promise<void> {
+  if (fileHandle && await sameFile(fileHandle, handle)) return heldTask(write)
+  return write()
+}
+
 /** Point in-place writes at `handle`. A new handle starts with no conflict and,
  *  unless the file object it was just read from is given, no stamp yet. */
 function holdHandle(handle: FsFileHandle | null, file?: unknown): void {
@@ -1145,12 +1176,12 @@ async function verifyUnchanged(handle: FsFileHandle): Promise<void> {
   throw new FileChangedOnDiskError(handle.name)
 }
 /** Write `html` through the held handle, unless the file changed on disk. */
-function writeHeld(html: HtmlOutput, guard?: () => void): Promise<void> {
+function writeHeld(asked: number, html: HtmlOutput, guard?: () => void): Promise<void> {
   return heldTask(async () => {
     const handle = fileHandle
     if (!handle) throw new Error('no file handle')
     await verifyUnchanged(handle)
-    await writeHandle(handle, html, guard)
+    await writeInOrder(asked, handle, html, guard)
     const s = await readStamp(handle).catch(() => null)
     if (fileHandle === handle) diskStamp = s
   })
@@ -1523,6 +1554,7 @@ export async function reconnectHandle(doc: KernelDoc): Promise<FsFileHandle | nu
  * Firefox/Safari: download a copy.
  */
 export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<SaveResult> {
+  const asked = ++lastAsked
   // Reconnect a remembered handle BEFORE serializing: requestPermission() has to
   // fire inside the fresh save gesture, and serializeAuto can take ~a second.
   if (hasFsAccess() && !forcePicker && !fileHandle) {
@@ -1554,7 +1586,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       }
       if (!handle) return 'cancelled'
       guard?.()
-      await writeHandle(handle, html, guard)
+      await writePicked(handle, () => writeInOrder(asked, handle, html, guard))
       // "Save a copy…" keeps the open deck on the ORIGINAL (maintainer ruling,
       // 2026-10-15): the copy is written, but the editor's handle stays with the
       // original and the copy is NOT remembered as this doc's handle — so the
@@ -1567,7 +1599,7 @@ export async function saveFile(doc: KernelDoc, forcePicker = false): Promise<Sav
       return 'saved-as'
     }
     guard?.()
-    await writeHeld(html, guard)
+    await writeHeld(asked, html, guard)
     // idempotent, and the one place the ADOPTED-handle path (a dropped file) is
     // remembered too — it only matters once you have actually saved to it.
     void persistHandle(doc, fileHandle)
@@ -1697,13 +1729,14 @@ export const hasFileHandle = () => fileHandle !== null
 /** Silent file write-back of an already detached, app-prepared revision.
  * Unlike arbitrary updated HTML, this can use the native bounded writer. */
 export async function writeDocumentRevision(doc: KernelDoc): Promise<void> {
+  const asked = ++lastAsked
   const html = await prepareSaveOutput(doc, true)
-  await writeHeld(html, isPreparedHtml(html) ? html.guard : undefined)
+  await writeHeld(asked, html, isPreparedHtml(html) ? html.guard : undefined)
 }
 
 export async function writeUpdatedFile(html: string): Promise<void> {
   // Refused with FileChangedOnDiskError when another program changed the file.
-  await writeHeld(html)
+  await writeHeld(++lastAsked, html)
 }
 
 /**
@@ -1754,11 +1787,11 @@ async function writeHtmlOutputAs(
   // keys included). Only an explicit keepHandle retargets in-place saving.
   if (opts.keepHandle) {
     holdHandle(handle)
-    await heldTask(() => writeHandle(handle, html, guard))
+    await heldTask(() => writeInOrder(++lastAsked, handle, html, guard))
     await stampHeld()
     return true
   }
-  await writeHandle(handle, html, guard)
+  await writePicked(handle, () => writeHandle(handle, html, guard))
   return true
 }
 

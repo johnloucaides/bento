@@ -82,6 +82,84 @@ console.log('\nwhile it is being written')
   ok(same(await released(await p, 'horse'), JSON.parse(was)), 'an edit made meanwhile is not half in it')
 }
 
+// draw, mail and type hand saves over as they come, without a queue: the order is
+// kept in the kernel. A small document is ready before a large one asked for earlier.
+console.log('\ntwo saves on their way at once')
+{
+  const page = (): Record<string, unknown> => {
+    const block = { id: 'bento-doc', textContent: '', setAttribute() {}, remove() {} }
+    return {
+      title: '', head: { appendChild() {} }, body: { firstChild: null, insertBefore() {} },
+      documentElement: { get outerHTML() { return `<html><head></head><body><script type="application/bento+json" id="bento-doc">${block.textContent}</scr` + 'ipt></body></html>' } },
+      querySelectorAll: (q: string) => (q === 'script' ? [block] : []), querySelector: () => null, getElementById: (id: string) => (id === 'bento-doc' ? block : null),
+      createElement: () => ({ setAttribute() {}, remove() {} }), cloneNode: page,
+    }
+  }
+  g.document = page()
+  save.capturePristine()
+  const disk = { text: 'none', writes: 0, fail: 0 }
+  // two handles, one file: a picker gives a new one each time
+  const handle = () => ({
+    kind: 'file', name: 'x.bento.html', disk,
+    async isSameEntry(o: { disk?: unknown }) { return o.disk === disk },
+    async getFile() { return Object.assign(new Blob([disk.text]), { lastModified: disk.writes }) },
+    async createWritable() {
+      let got = ''
+      return { async write(b: Blob) { got += await b.text() }, async abort() {}, async close() { if (disk.fail) { disk.fail--; throw new Error('disk full') } disk.text = got; disk.writes++ } }
+    },
+  })
+  const picker = async () => handle()
+  g.showSaveFilePicker = picker
+  // the large one's encryption takes as long as the other save, whatever the machine
+  let hold: Promise<unknown> = Promise.resolve()
+  const encrypt = crypto.subtle.encrypt.bind(crypto.subtle)
+  crypto.subtle.encrypt = async (how, key, data) => { if (data.byteLength > 1e6) await hold; return encrypt(how, key, data) }
+  const large = { ...doc(12), title: 'older' }, small = { format: 'bento/slides', docId: 'sealed', title: 'newer', slides: [] }
+  const onDisk = async () => {
+    const at = disk.text.indexOf('id="bento-doc">') + 15
+    try { return (JSON.parse(await released(disk.text.slice(at, disk.text.indexOf('</scr' + 'ipt>', at)), 'horse')) as { title: string }).title } catch { return 'unreadable' }
+  }
+  const ways: Array<[string, (d: never) => Promise<unknown>]> = [['Save', (d) => save.saveFile(d)], ['an automatic save', (d) => save.writeDocumentRevision(d)], ['Save a copy to the same file', (d) => save.saveFile(d, true)]]
+  for (const [first, a] of ways) for (const [then, b] of ways.slice(0, 2)) {
+    save.adoptFileHandle(handle() as never)
+    let done = () => {}
+    hold = new Promise<void>((r) => { done = r })
+    const one = a(large as never)
+    await b(small as never)
+    const ahead = await onDisk() === 'newer'
+    done()
+    await one
+    const got = await onDisk()
+    ok(got === 'newer' && ahead, `${first}, then ${then}: the later one was ready first, and is what the file holds (${got})`)
+  }
+  save.adoptFileHandle(handle() as never)
+  disk.fail = 1
+  let done = () => {}
+  hold = new Promise<void>((r) => { done = r })
+  const one = save.saveFile(large as never)
+  const two = await save.saveFile(small as never).then(() => 'saved', (e: Error) => e.message)
+  done()
+  await one
+  ok(two === 'disk full' && await onDisk() === 'older', 'when the later one cannot be written, the earlier one still is')
+  const n = disk.writes
+  await save.saveFile(small as never); await save.saveFile(large as never)
+  ok(disk.writes === n + 2 && await onDisk() === 'older', 'one after the other, each is written')
+
+  let release = () => {}, reached = () => {}, copied = ''
+  const isStuck = new Promise<void>((r) => { reached = r })
+  const stuck = { ...handle(), async createWritable() { return { async write() {}, async abort() {}, close: () => new Promise<void>((r) => { release = r; reached() }) } } }
+  const elsewhere = { ...handle(), disk: null, async isSameEntry() { return false },
+    async createWritable() { let got = ''; return { async write(b: Blob) { got += await b.text() }, async abort() {}, async close() { copied = got } } } }
+  save.adoptFileHandle(stuck as never)
+  g.showSaveFilePicker = async () => elsewhere
+  const hung = save.saveFile(small as never)
+  await isStuck
+  const copy = await Promise.race([save.saveFile(small as never, true), new Promise((r) => setTimeout(() => r('waiting'), 3000))])
+  ok(copy === 'copied' && copied.includes('bento/enc'), `a copy elsewhere does not wait for an open file that hangs (${copy})`)
+  release()
+  await hung
+}
+
 save.setEncryptionPassword(null)
 console.log(`\n${checks - failures}/${checks} checks passed`)
 process.exit(failures ? 1 : 0)

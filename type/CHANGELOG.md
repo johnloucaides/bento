@@ -20,6 +20,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
   window for more than 4 seconds, and one of 200 MB closed it. The window now
   keeps working during the save, which needs far less memory. The files are the
   same as before, and older versions open them.
+- **What you type while the file is being saved is marked as not saved yet.** It was
+  shown as saved, and closing the window gave no warning.
 
 ## [0.1.1] — 2026-12-24
 

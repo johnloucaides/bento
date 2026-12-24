@@ -1003,7 +1003,8 @@ function toast(msg: string) {
 // kernel owns the splice, the File System Access path and the download
 // fallback, so the app only has to say when and with what.
 let dirty = false;
-const markDirty = () => { dirty = true; paintTitle(); };
+let edits = 0;
+const markDirty = () => { edits++; dirty = true; paintTitle(); };
 
 function paintTitle() {
   const name = currentFileName();
@@ -1050,6 +1051,7 @@ async function save(forcePicker = false) {
   // live document by a path parseDoc never saw (a peer's sync op). The
   // document's OWN collab is kept — it is this file's.
   stamping.now(); // without it a document saved before its first edit, or right after one, has no history
+  const held = edits;
   let result: Awaited<ReturnType<typeof saveFile>>;
   try { result = await saveFile(withoutEmbeddedCaps(store.doc), forcePicker); } catch (e) {
     if (e instanceof DocTooLargeError) return;   // said on screen; still unsaved
@@ -1059,7 +1061,9 @@ async function save(forcePicker = false) {
   // Clear the dot only for a save of THIS file. 'copied' ("Save a copy…") wrote a
   // DIFFERENT file, so the open document is still unsaved — keep dirty set (and
   // paintTitle then shows the unsaved state, not a false "Saved to …").
+  const typed = dirty && edits !== held; // while the file was being made, so not in it
   if (result === 'saved' || result === 'saved-as' || result === 'downloaded') dirty = false;
+  if (typed) dirty = true;
   paintTitle();
 }
 

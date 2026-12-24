@@ -18966,3 +18966,6 @@ start over, which a page that somebody is typing in must not.
 - A password set, changed or removed while the text is being made: it is made again under the one that counts now. Once
   writing has begun, the write is given up as before, and the file on disk stays.
 - Every path that needs one string (hosts, the workspace's password export) joins the pieces at the end.
+- **Saves keep their order in the kernel.** The pauses let a small save overtake a large one asked for earlier, and the
+  older file landed last. Each save is numbered when it is asked for, and one that comes after a later one to the same
+  file does not write. Draw, mail and type have no `SaveQueue`; a queue in each would have left the next app exposed.
