@@ -1,0 +1,82 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t devtmpfs devtmpfs /dev || true
+mount -t proc proc /proc || true
+mount -t sysfs sysfs /sys || true
+export TERM=xterm
+export PATH="$PATH:/opt/bento-lab/packages/bin"
+export LD_LIBRARY_PATH=/opt/bento-lab/packages/lib
+if [ -f /opt/bento-lab/packages/installed ]; then printf 'Installed offline packages:\n'; cat /opt/bento-lab/packages/installed; fi
+printf '\nOffline Linux lab. Type uname -s and id. Close the lab to reset.\n'
+cd /home/lab || exit 1
+# Supply the normal Git executable paths for SSH child sessions. Never replace
+# preexisting distro files. All installed paths remain inside the guest.
+if [ -x /opt/bento-lab/packages/bin/git ]; then
+  mkdir -p /usr/libexec/git-core
+  for name in git git-upload-pack git-receive-pack git-upload-archive git-daemon git-shell; do
+    ln -s "/opt/bento-lab/packages/bin/$name" "/usr/bin/$name" || exit 1
+    ln -s "/opt/bento-lab/packages/bin/$name" "/usr/libexec/git-core/$name" || exit 1
+  done
+  for lib in /opt/bento-lab/packages/lib/libz.so* /opt/bento-lab/packages/lib/libiconv.so*; do
+    [ -f "$lib" ] || continue
+    name="${lib##*/}"
+    [ -e "/usr/lib/$name" ] || ln -s "$lib" "/usr/lib/$name" || exit 1
+  done
+  export GIT_EXEC_PATH=/opt/bento-lab/packages/bin
+fi
+# No physical or virtual NIC driver is present. Only enable loopback for selected services.
+if grep -Eq '^(git|ssh)$' /opt/bento-lab/packages/installed 2>/dev/null; then
+  if ! /bin/busybox ifconfig lo 127.0.0.1 netmask 255.0.0.0 up; then
+    printf 'BENTO_SERVICE_FAILED: loopback unavailable\n'
+  else
+    /sbin/bento-drop /bin/sh <<'SERVICES'
+set -eu
+export HOME=/home/lab USER=lab LOGNAME=lab
+cd "$HOME"
+umask 077
+if grep -qx git /opt/bento-lab/packages/installed; then
+  mkdir -p "$HOME/repositories"
+  git config --global init.defaultBranch main
+  git config --global ssh.variant ssh
+  git config --global protocol.version 0
+  git init --bare --template= "$HOME/repositories/demo.git"
+  touch "$HOME/repositories/demo.git/git-daemon-export-ok"
+  git daemon --reuseaddr --listen=127.0.0.1 --port=9418 --disable=receive-pack --forbid-override=receive-pack --disable=upload-archive --forbid-override=upload-archive --base-path="$HOME/repositories" "$HOME/repositories" > "$HOME/git-daemon.log" 2>&1 &
+  echo $! > "$HOME/git-daemon.pid"
+fi
+if grep -qx ssh /opt/bento-lab/packages/installed; then
+  mkdir -p "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  dropbearkey -t ed25519 -f "$HOME/.ssh/lab_host" > "$HOME/.ssh/host.pubinfo" 2>&1
+  dropbearkey -t ed25519 -f "$HOME/.ssh/lab_client" > "$HOME/.ssh/client.pubinfo" 2>&1
+  # Extract the public key from the actual on-disk private key. Dropbear's
+  # known_hosts decoder consumes the rest of the line as base64; the
+  # user@hostname comment printed by dropbearkey must not be included.
+  dropbearkey -y -f "$HOME/.ssh/lab_host" > "$HOME/.ssh/host.pubinfo" 2>&1
+  dropbearkey -y -f "$HOME/.ssh/lab_client" > "$HOME/.ssh/client.pubinfo" 2>&1
+  awk '$1=="ssh-ed25519" && $2 ~ /^[A-Za-z0-9+\/=]+$/ {print $1, $2; n++} END {if(n!=1)exit 1}' "$HOME/.ssh/client.pubinfo" > "$HOME/.ssh/authorized_keys"
+  awk '$1=="ssh-ed25519" && $2 ~ /^[A-Za-z0-9+\/=]+$/ {print "127.0.0.1", $1, $2; n++} END {if(n!=1)exit 1}' "$HOME/.ssh/host.pubinfo" > "$HOME/.ssh/known_hosts"
+  chmod 600 "$HOME/.ssh/authorized_keys" "$HOME/.ssh/known_hosts"
+  dropbear -F -E -s -w -j -k -p 127.0.0.1:2222 -r "$HOME/.ssh/lab_host" -P "$HOME/.ssh/dropbear.pid" > "$HOME/dropbear.log" 2>&1 &
+  echo $! > "$HOME/ssh-service.pid"
+fi
+sleep 1
+if [ -f "$HOME/git-daemon.pid" ]; then kill -0 "$(cat "$HOME/git-daemon.pid")"; printf 'Git daemon: git://127.0.0.1:9418/demo.git (read only)\n'; fi
+if [ -f "$HOME/ssh-service.pid" ]; then kill -0 "$(cat "$HOME/ssh-service.pid")"; printf 'SSH: ssh -i ~/.ssh/lab_client -p 2222 lab@127.0.0.1\n'; fi
+SERVICES
+    [ "$?" -eq 0 ] || printf 'BENTO_SERVICE_FAILED: service initialization\n'
+  fi
+fi
+if [ -s /opt/bento-lab/first-use.sh ]; then
+  printf '\nRunning approved first-use script as lab (non-root).\n'
+  /sbin/bento-drop /bin/sh -c 'export HOME=/home/lab USER=lab LOGNAME=lab PATH="$PATH:/opt/bento-lab/bin"; cd /home/lab && /bin/sh /opt/bento-lab/first-use.sh'
+  setup_rc=$?
+  printf 'First-use script exit status: %s\n' "$setup_rc"
+  if [ "$setup_rc" -ne 0 ]; then printf 'BENTO_SETUP_FAILED\n'; fi
+fi
+while :; do
+  if command -v cttyhack >/dev/null 2>&1; then set -- setsid cttyhack; elif command -v setsid >/dev/null 2>&1; then set -- setsid; else set --; fi
+  "$@" /sbin/bento-drop /bin/sh -c 'export HOME=/home/lab USER=lab LOGNAME=lab PATH="$PATH:/opt/bento-lab/bin"; cd /home/lab && [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ] && printf "BENTO_SHELL_READY\n" && exec /bin/sh -i'
+  printf '\nShell exited. Starting a new shell; close the lab to reset all files.\n'
+  sleep 1
+done
