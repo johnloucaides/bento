@@ -150,6 +150,10 @@ jobs:
         # an app that will not save is named, closing asks first (password or
         # not), and whole documents cross as Blobs. On the shell built above.
         run: node scripts/test-spaces-workspace-save-browser.mjs --no-build
+      - name: Requirements Studio template in the workspace
+        # Blank portable template; independent analyses, parent save and
+        # fresh offline reopen through the existing kept-app bridge.
+        run: node scripts/test-requirements-studio-browser.mjs
       - name: A document synced through a server on this computer, in Chromium
         # Here because it needs the slides and dash shells. The built server
         # file, its page's "use this server" copy, and two windows opened as
