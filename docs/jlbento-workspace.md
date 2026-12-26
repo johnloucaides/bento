@@ -29,6 +29,20 @@ Switching pages keeps each opened app running, so nothing unsaved in it is
 lost by looking at another page. Closing the workspace closes them; it asks
 first while anything is unsaved.
 
+## Requirements Studio template
+
+The optional [Requirements Studio](../spaces/public-workspace/templates/Requirements-Studio.bento.html)
+is a reusable, blank, single-file Bento app; the workspace static site serves it
+at `/templates/Requirements-Studio.bento.html`. Download it and open directly
+offline, or choose **Import a Bento file…** in the workspace and select the
+file. Once imported, **New requirements** creates an independent analysis.
+A browser that has not trusted the embedded app asks **Run this app** first.
+
+The tool records Why/How links, necessity and sufficiency arguments, evidence,
+test results and implementation references. It does not establish independent
+verification or compliance. Project-specific requirements, evidence and results
+belong in users' saved analyses, not this blank source template.
+
 ## How it works
 
 - A page's document is `Page.app = { format, block }`: `format` is
