@@ -1,16 +1,16 @@
 # jlbento workspace
 
-One file that holds slides decks, dash workbooks and draw drawings alongside
+One file that holds slides decks, dash workbooks, draw drawings and requirements analyses alongside
 ordinary spaces pages, and opens each in its own app.
 
-It is bento/spaces with the single-file builds of slides, dash and draw
+It is bento/spaces with the single-file builds of slides, dash, draw and Requirements Studio
 bundled inside it (`spaces/src/workspace.ts`). Plain bento/spaces is unchanged
 and carries none of them.
 
 ## Using it
 
 - **＋ ▾ in the page list → Other apps**: *New deck*, *New workbook*,
-  *New drawing* make a page holding a blank document of that kind, titled like
+  *New drawing*, *New requirements* make a page holding a blank document of that kind, titled like
   the page.
 - **Import a Bento file…** takes a `.bento.html` deck, workbook or drawing and
   keeps its document as a page. It also takes a file from a Bento app the
@@ -31,12 +31,15 @@ first while anything is unsaved.
 
 ## Requirements Studio template
 
-The optional [Requirements Studio](../spaces/public-workspace/templates/Requirements-Studio.bento.html)
-is a reusable, blank, single-file Bento app; the workspace static site serves it
-at `/templates/Requirements-Studio.bento.html`. Download it and open directly
-offline, or choose **Import a Bento file…** in the workspace and select the
-file. Once imported, **New requirements** creates an independent analysis.
-A browser that has not trusted the embedded app asks **Run this app** first.
+The [Requirements Studio](../spaces/public-workspace/templates/Requirements-Studio.bento.html)
+is bundled alongside Deck, Workbook and Drawing. **New requirements** creates
+a blank, independent analysis with its own document ID, without an import or
+network connection. The same reusable blank template is served at
+`/templates/Requirements-Studio.bento.html` and can be downloaded and opened
+offline. Existing imported analyses retain their original app shell and trust
+prompt rather than being downgraded to the built-in version.
+Requirements analyses can save in an encrypted outer workspace, but standalone
+encrypted export is refused: the v1 standalone app cannot unlock that envelope.
 
 The tool records Why/How links, necessity and sufficiency arguments, evidence,
 test results and implementation references. It does not establish independent
@@ -46,7 +49,7 @@ belong in users' saved analyses, not this blank source template.
 ## How it works
 
 - A page's document is `Page.app = { format, block }`: `format` is
-  `bento/slides`, `bento/dash` or `bento/draw`, and `block` is the document
+  `bento/slides`, `bento/dash`, `bento/draw` or `bento/requirements`, and `block` is the document
   block (`#bento-doc`'s body) exactly as the app wrote it. The shell is never
   stored: it comes from the workspace build, so updating the workspace updates
   every app in it.

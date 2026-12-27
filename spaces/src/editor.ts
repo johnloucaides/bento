@@ -64,7 +64,7 @@ import { applyTemplate, journalTemplate } from './templates.ts'
 import {
   type TemplateHost, openTemplates, openNewPagePicker, savePageAsTemplate,
 } from './templateui.ts'
-import { canWriteInPlace, encodeDocBody, parseEnvelope } from '../../kernel/src/save.ts'
+import { canWriteInPlace, encodeDocBody, parseEnvelope, isBodySealed } from '../../kernel/src/save.ts'
 import { offlineEnabled } from '../../kernel/src/net.ts'
 import { withoutCaps } from '../../kernel/src/docfields.ts'
 import { startSharing } from '../../kernel/src/sync/online.ts'
@@ -1093,18 +1093,19 @@ export class Editor {
     acts.append(graphB, split)
     head.append(acts)
     this.sidebar.append(head)
-    // THE OTHER APPS, IN SIGHT. A workspace's decks, workbooks and drawings
+    // THE OTHER APPS, IN SIGHT. A workspace's decks, workbooks, drawings and requirements analyses
     // are what it is for, and behind ＋ ▾ nobody found them: the file looked
-    // like plain spaces. So the page list says so first, as three buttons (the
+    // like plain spaces. So the page list says so first, as buttons (the
     // same commands as the menu's Other apps rows, which stay).
     if (WORKSPACE && !this.store.readOnly) {
       const strip = el('div', 'sp-appstrip')
       strip.append(el('span', 'sp-side-title', t('Other apps')))
-      const row3 = el('div', 'sp-appstrip-row')
+      const appRows = el('div', 'sp-appstrip-row')
       const kinds: { label: string; icon: string; run(): void }[] = [
         { label: t('New deck'), icon: APP_ICON['bento/slides'], run: () => this.newAppPage('bento/slides') },
         { label: t('New workbook'), icon: APP_ICON['bento/dash'], run: () => this.newAppPage('bento/dash') },
         { label: t('New drawing'), icon: APP_ICON['bento/draw'], run: () => this.newAppPage('bento/draw') },
+        { label: t('New requirements'), icon: APP_ICON['bento/requirements'], run: () => this.newAppPage('bento/requirements') },
         // and one for each app this space keeps from an imported file
         ...this.keptApps().map((k) => ({ label: t('New {app}', { app: appWord(k.format) }), icon: KEPT_ICON, run: () => this.newAppPage(k.format, undefined, '', [], k.key) })),
       ]
@@ -1112,11 +1113,12 @@ export class Editor {
         const btn = el('button', 'sp-appnew') as HTMLButtonElement
         btn.type = 'button'
         btn.title = k.label
+        btn.setAttribute('aria-label', k.label)
         btn.append(el('span', 'sp-appnew-icon', k.icon), el('span', 'sp-appnew-label', k.label))
         btn.addEventListener('click', () => { this.closeDrawer(); k.run() })
-        row3.append(btn)
+        appRows.append(btn)
       }
-      strip.append(row3)
+      strip.append(appRows)
       this.sidebar.append(strip)
     }
 
@@ -6945,6 +6947,7 @@ export class Editor {
     row(m, { icon: APP_ICON['bento/slides'], label: t('New deck'), run: () => this.newAppPage('bento/slides') })
     row(m, { icon: APP_ICON['bento/dash'], label: t('New workbook'), run: () => this.newAppPage('bento/dash') })
     row(m, { icon: APP_ICON['bento/draw'], label: t('New drawing'), run: () => this.newAppPage('bento/draw') })
+    row(m, { icon: APP_ICON['bento/requirements'], label: t('New requirements'), run: () => this.newAppPage('bento/requirements') })
     for (const k of this.keptApps()) row(m, { icon: KEPT_ICON, label: t('New {app}', { app: appWord(k.format) }), run: () => this.newAppPage(k.format, undefined, '', [], k.key) })
     row(m, { icon: ICONS.page, label: t('Import a Bento file…'), desc: t('A deck, workbook, drawing or a file from another Bento app, kept in this space'), run: () => this.importAppFile() })
   }
@@ -6978,7 +6981,7 @@ export class Editor {
    */
   private newAppPage(format: string, title?: string, block?: string, langs: string[] = [], shell?: string, keep?: { format: string; html: string }): void {
     const name = title || (format === 'bento/slides' ? t('Untitled deck') : format === 'bento/dash' ? t('Untitled workbook')
-      : format === 'bento/draw' ? t('Untitled drawing') : t('Untitled {app}', { app: appWord(format) }))
+      : format === 'bento/draw' ? t('Untitled drawing') : format === 'bento/requirements' ? t('Untitled requirements analysis') : t('Untitled {app}', { app: appWord(format) }))
     // a kept app's new document is an empty block: the app starts its own
     const fresh = isAppFormat(format) ? blankBlock(format, name) : ''
     const page = newPage(name, { icon: isAppFormat(format) ? APP_ICON[format] : KEPT_ICON, blocks: [],
@@ -7110,7 +7113,7 @@ export class Editor {
         })
         wrap.append(gate)
         void appTrusted(app.shell!, kept).then((ok) => { if (ok) start() })
-      } else if (WORKSPACE && isAppFormat(app.format)) {
+      } else if (WORKSPACE && !app.shell && isAppFormat(app.format)) {
         mounted = mount()
       }
       if (mounted) wrap.append(mounted.frame)
@@ -7147,6 +7150,13 @@ export class Editor {
    * file was downloaded.
    */
   private async exportProtected(format: string, block: string, langs: readonly string[], name: string, kept?: string): Promise<boolean> {
+    // Requirements Studio v1 cannot unlock the workspace's standalone
+    // encryption envelope. Retain the analysis in the protected workspace;
+    // do not silently produce an unreadable export or export it as plaintext.
+    if (format === 'bento/requirements' && isBodySealed()) {
+      this.notice(t('Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.'))
+      return false
+    }
     let body = block
     if (!parseEnvelope(block)) {
       let doc: unknown

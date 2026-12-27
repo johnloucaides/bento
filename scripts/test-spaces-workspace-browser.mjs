@@ -95,12 +95,12 @@ try {
   ok(await page.title() === 'My workspace — jlbento workspace' &&
     (await page.locator('.sp-mark-word').innerText()).replace(/\s/g, '') === 'jlbento/workspace',
   'the tab and the header name the workspace, not spaces')
-  ok(await page.locator('.sp-appstrip .sp-appnew').count() === 3, 'the page list shows the three other apps as buttons')
+  ok(await page.locator('.sp-appstrip .sp-appnew').count() === 4, 'the page list shows four other apps as buttons')
   ok(await page.evaluate(() => {
     const d = window.bento.doc, home = d.pages.find((x) => x.id === d.home)
     const kids = d.pages.filter((x) => x.parent === d.home && x.app).map((x) => x.app.format).sort().join()
-    return home?.title === 'jlbento workspace' && kids === 'bento/dash,bento/draw,bento/slides'
-  }), 'a fresh workspace opens on a page about it, with a deck, a workbook and a drawing under it')
+    return home?.title === 'jlbento workspace' && kids === 'bento/dash,bento/draw,bento/requirements,bento/slides'
+  }), 'a fresh workspace opens on a page about it, with a deck, workbook, drawing and requirements analysis under it')
 
   // ---- 1 + 2: each kind, blank, then edited and saved inside its app --------
   await make('New drawing', 'Untitled drawing')

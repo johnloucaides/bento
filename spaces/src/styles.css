@@ -3205,7 +3205,7 @@ body.sp-canvas-dragging { user-select: none; cursor: grabbing; }
 /* ————— workspace: the other apps, at the top of the page list ————— */
 .sp-appstrip { padding: 0 6px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line, rgb(0 0 0 / .08)); }
 .sp-appstrip > .sp-side-title { display: block; margin-bottom: 6px; }
-.sp-appstrip-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.sp-appstrip-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .sp-appnew {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   padding: 7px 4px 6px; border: 1px solid var(--line, rgb(0 0 0 / .1)); border-radius: 8px;

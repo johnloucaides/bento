@@ -8,7 +8,7 @@ const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 
 // SINGLEFILE=1 → everything (JS, CSS, assets) inlined into one HTML file:
 // that file IS the Bento document format.
 // THE WORKSPACE FLAVOUR (WORKSPACE=1, `npm run build:workspace`). jlbento's
-// workspace is this app plus the single-file builds of slides, dash and draw,
+// workspace is this app plus the single-file builds of slides, dash, draw and Requirements Studio,
 // so a space can hold and open their documents (src/workspace.ts). They reach
 // the app as one build-time constant, __BENTO_WORKSPACE_BUNDLE__: null in the
 // plain spaces build, which carries none of their bytes, and in the workspace
@@ -39,13 +39,25 @@ async function workspaceBundle(): Promise<unknown> {
     format: 'bento/dash', title: '', sheets: [{ id: 'sheet-1', name: 'Sheet 1', kind: 'canvas', cells: {} }],
   }))
   if (!dashBlank.ok) throw new Error('workspace: a blank bento/dash workbook did not parse')
+  // Use the same reviewed blank template for standalone download and embedding.
+  const requirementsPath = './public-workspace/templates/Requirements-Studio.bento.html'
+  const requirementsSource = readFileSync(new URL(requirementsPath, import.meta.url), 'utf8')
+  const requirementsBlock = /<script type="application\/bento\+json" id="bento-doc">([\s\S]*?)<\/script>/.exec(requirementsSource)
+  const requirementsBlank = requirementsBlock && JSON.parse(requirementsBlock[1])
+  if (!requirementsBlank || requirementsBlank.format !== 'bento/requirements' ||
+      requirementsBlank.version !== 1 || requirementsBlank.requirements?.length !== 0 ||
+      requirementsBlank.links?.length !== 0 || requirementsBlank.testInventory?.entries?.length ||
+      requirementsBlank.scope || requirementsBlank.baseline) {
+    throw new Error('workspace: Requirements Studio source must be a blank v1 analysis')
+  }
   return {
-    blanks: { 'bento/slides': slides.newDoc(), 'bento/dash': dashBlank.doc, 'bento/draw': draw.emptyDoc('') },
+    blanks: { 'bento/slides': slides.newDoc(), 'bento/dash': dashBlank.doc, 'bento/draw': draw.emptyDoc(''), 'bento/requirements': requirementsBlank },
     bridge: read('../home/bridge.js'),
     shells: {
       'bento/slides': read('../slides/dist-single/Bento_Slides.bento.html'),
       'bento/dash': read('../dash/dist-single/Bento_Dash.bento.html'),
       'bento/draw': read('../draw/dist-single/Bento_Draw.bento.html'),
+      'bento/requirements': read(requirementsPath),
     },
   }
 }

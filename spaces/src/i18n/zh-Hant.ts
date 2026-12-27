@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const zh_Hant: Catalog = {
+  "New requirements": "新增需求",
+  "Untitled requirements analysis": "未命名的需求分析",
+  "Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.": "請將此需求分析保留在受保護的工作區中。不支援獨立加密匯出。",
   "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "此變更太大，無法即時共用。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
   "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同步伺服器無法接收這張圖片：圖片太大，或空間已用完。它已儲存在此副本中，但其他人看不到。之後的變更仍會送達他們。",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "此即時工作階段空間已滿，你的最新變更尚未送達協作者。它保留在你的副本中，工作階段重新連線時將再次傳送。",
