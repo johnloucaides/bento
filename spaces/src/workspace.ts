@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
 //
-// THE JLBENTO WORKSPACE: one space that holds and opens slides, dash and draw
+// THE JLBENTO WORKSPACE: one space that holds and opens slides, dash, draw and requirements
 // documents, in the same file.
 //
 // WHAT IT IS. A page may carry another app's document instead of blocks
@@ -59,7 +59,7 @@ export const WORKSPACE: Bundle | null = bundle && {
 export const CHANNEL: 'workspace' | 'spaces' = WORKSPACE ? 'workspace' : 'spaces'
 
 /** The documents a workspace page can hold, by their `format`. */
-export const APP_FORMATS = ['bento/slides', 'bento/dash', 'bento/draw'] as const
+export const APP_FORMATS = ['bento/slides', 'bento/dash', 'bento/draw', 'bento/requirements'] as const
 export type AppFormat = typeof APP_FORMATS[number]
 export const isAppFormat = (f: unknown): f is AppFormat => APP_FORMATS.includes(f as AppFormat)
 
@@ -67,7 +67,7 @@ export const isAppFormat = (f: unknown): f is AppFormat => APP_FORMATS.includes(
 export interface AppDoc { format: string; block: string }
 
 /** The default icon of each kind, used when the page has none of its own. */
-export const APP_ICON: Record<AppFormat, string> = { 'bento/slides': '🎞️', 'bento/dash': '📊', 'bento/draw': '✏️' }
+export const APP_ICON: Record<AppFormat, string> = { 'bento/slides': '🎞️', 'bento/dash': '📊', 'bento/draw': '✏️', 'bento/requirements': '🧩' }
 
 /**
  * A new, empty document of `format`, titled `title`, as a document block.
@@ -200,7 +200,10 @@ export function readBentoFile(html: string): { format: string; block: string; ti
   try { parsed = block ? JSON.parse(block) : null } catch { return { error: 'not-bento' } }
   const format = parsed?.format
   const title = typeof parsed?.title === 'string' ? parsed.title : ''
-  if (isAppFormat(format)) return { format, block: withoutCapabilities(block), title, langs: langsOf(html) }
+  // Existing Requirements analyses may carry a newer or customized studio
+  // (including the populated test inventory editions). Keep their own shell
+  // rather than silently downgrade it to the bundled blank template.
+  if (isAppFormat(format) && format !== 'bento/requirements') return { format, block: withoutCapabilities(block), title, langs: langsOf(html) }
   // AN APP THIS WORKSPACE DOES NOT BUNDLE comes with the file: the file is
   // its own app, kept once in the space (SpacesDoc.apps) and run like the
   // bundled ones. Never a space (that has its own import) and never a
@@ -405,7 +408,8 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
   frame.setAttribute('title', fileName)
   // Before the shell's first byte, so bridge.js is in place when the app
   // reads its capabilities at boot.
-  frame.srcdoc = file.replace(/<head>/i, (h) => h + shim(token, isAppFormat(format)))
+  const watch = kept === undefined && isAppFormat(format)
+  frame.srcdoc = file.replace(/<head>/i, (h) => h + shim(token, watch))
 
   // The first begin is the open document (bridge.js asks for it at launch);
   // every later one is a "save a copy", which becomes a download.
@@ -488,7 +492,7 @@ export function mountApp(format: string, fileName: string, hooks: FrameHooks, ke
     // hold work, so it is unsaved until it answers.
     const timer = setTimeout(() => {
       silent = true
-      if (!isAppFormat(format)) setHeld(true)
+      if (!watch) setHeld(true)
       done(!held)
     }, silent ? 1000 : ms + 500)
     asking.set(n, done)
@@ -523,9 +527,9 @@ export function workspaceStarter(doc: SpacesDoc): SpacesDoc {
     title: 'jlbento workspace',
     icon: 'compass',
     blocks: [
-      p('This file is a space that also holds <strong>decks</strong>, <strong>workbooks</strong> and <strong>drawings</strong>. Each one is a page here, and opening it runs its own app — bento/slides, bento/dash or bento/draw — inside this file.'),
+      p('This file is a space that also holds <strong>decks</strong>, <strong>workbooks</strong>, <strong>drawings</strong> and <strong>requirements analyses</strong>. Each one is a page here, and opening it runs its own app — bento/slides, bento/dash, bento/draw or bento/requirements — inside this file.'),
       block('h2', 'Try it'),
-      block('todo', 'Open <a href="#p/sd-ws-deck">A deck</a>, <a href="#p/sd-ws-workbook">A workbook</a> or <a href="#p/sd-ws-drawing">A drawing</a> and change something', { done: false }),
+      block('todo', 'Open <a href="#p/sd-ws-deck">A deck</a>, <a href="#p/sd-ws-workbook">A workbook</a>, <a href="#p/sd-ws-drawing">A drawing</a> or <a href="#p/sd-ws-requirements">A requirements analysis</a> and change something', { done: false }),
       block('todo', 'Make another with <strong>Other apps</strong> at the top of the page list', { done: false }),
       block('todo', 'Bring one in: ＋ ▾ in the page list → <strong>Import a Bento file…</strong>', { done: false }),
       block('todo', 'Save the workspace (<code>⌘S</code> out here): it saves the open apps too', { done: false }),
@@ -543,6 +547,7 @@ export function workspaceStarter(doc: SpacesDoc): SpacesDoc {
       app('sd-ws-deck', 'A deck', 'bento/slides'),
       app('sd-ws-workbook', 'A workbook', 'bento/dash'),
       app('sd-ws-drawing', 'A drawing', 'bento/draw'),
+      app('sd-ws-requirements', 'A requirements analysis', 'bento/requirements'),
       ...doc.pages,
     ],
   }

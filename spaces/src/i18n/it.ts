@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const it: Catalog = {
+  "New requirements": "Nuovi requisiti",
+  "Untitled requirements analysis": "Analisi dei requisiti senza titolo",
+  "Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.": "Conserva questa analisi dei requisiti nello spazio di lavoro protetto. L’esportazione autonoma cifrata non è supportata.",
   "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Questa modifica è troppo grande per essere condivisa dal vivo. È salvata in questa copia, ma gli altri non la vedranno. Le modifiche successive arrivano comunque.",
   "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Il server di sincronizzazione non può accettare questa immagine: è troppo grande o non c’è più spazio. È salvata in questa copia, ma gli altri non la vedranno. Le modifiche successive arrivano comunque.",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Questa sessione dal vivo è piena, quindi la tua ultima modifica non ha ancora raggiunto i collaboratori. Resta nella tua copia e verrà inviata di nuovo quando la sessione si riconnette.",

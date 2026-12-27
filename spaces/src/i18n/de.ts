@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const de: Catalog = {
+  "New requirements": "Neue Anforderungen",
+  "Untitled requirements analysis": "Unbenannte Anforderungsanalyse",
+  "Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.": "Behalten Sie diese Anforderungsanalyse im geschützten Arbeitsbereich. Ein verschlüsselter eigenständiger Export wird nicht unterstützt.",
   "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Diese Änderung ist zu groß, um live geteilt zu werden. Sie ist in dieser Kopie gespeichert, aber die anderen sehen sie nicht. Spätere Änderungen erreichen sie weiterhin.",
   "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "Der Sync-Server kann dieses Bild nicht annehmen: Es ist zu groß, oder es ist kein Platz mehr. Es ist in dieser Kopie gespeichert, aber die anderen sehen es nicht. Spätere Änderungen erreichen sie weiterhin.",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "Diese Live-Sitzung ist voll, daher hat deine letzte Änderung die Mitarbeitenden noch nicht erreicht. Sie bleibt in deiner Kopie und wird erneut gesendet, sobald die Sitzung wieder verbunden ist.",

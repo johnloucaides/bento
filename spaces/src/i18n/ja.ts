@@ -11,6 +11,9 @@
 import type { Catalog } from '../i18n'
 
 export const ja: Catalog = {
+  "New requirements": "新しい要求分析",
+  "Untitled requirements analysis": "無題の要求分析",
+  "Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.": "この要求分析は保護されたワークスペースに保持してください。暗号化された単独ファイルへの書き出しはサポートされていません。",
   "That change is too large to share live. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "この変更は大きすぎてライブ共有できません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
   "The sync server can’t take that picture: it is too large, or no space is left. It’s saved in this copy, but the others won’t see it. Later changes still reach them.": "同期サーバーはこの画像を受け取れません。大きすぎるか、空き容量がありません。このコピーには保存されていますが、ほかの人には表示されません。以降の変更は引き続き届きます。",
   "This live session is full, so your latest change hasn’t reached collaborators yet. It’s kept in your copy and will be sent again when the session reconnects.": "このライブセッションの容量がいっぱいのため、最新の変更はまだ共同編集者に届いていません。変更は自分のコピーに残り、セッションが再接続したときに再送信されます。",
