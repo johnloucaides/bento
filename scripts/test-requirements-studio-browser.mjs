@@ -60,7 +60,7 @@ try{
  await page.locator('.sp-apptitle:visible').press('Enter')
  // Create the second from the menu, without saving the first analysis manually.
  await page.getByRole('button',{name:'New… — page, journal, issue'}).click()
- await page.getByRole('menuitem',{name:'New requirements',exact:true}).click()
+ await page.getByRole('menuitem',{name:'New requirements'}).click()
  await slot(page).getByRole('button',{name:'Teaching example',exact:true}).waitFor()
  await page.locator('.sp-apptitle:visible').fill('Synthetic requirements two')
  await page.locator('.sp-apptitle:visible').press('Enter')
@@ -107,4 +107,24 @@ try{
  assert.equal(await page.evaluate(()=>window.bento.doc.docId),first)
  await c.close()
  console.log('PASS offline fresh-browser reopen, original kept trust gate and standalone export round trip')
+ // A protected outer file must not leak plaintext or offer an unreadable
+ // "standalone encrypted" requirements export.
+ c=await context();page=await c.newPage();await page.goto(pathToFileURL(f).href)
+ await page.locator('.sp-savemenu').click()
+ await page.getByText('Encrypt with password…',{exact:true}).click()
+ const pw=page.locator('input[type=password]')
+ await pw.nth(0).fill('synthetic-pass');await pw.nth(1).fill('synthetic-pass');await pw.nth(1).press('Enter')
+ await page.waitForFunction(()=>document.querySelectorAll('input[type=password]').length===0)
+ await page.getByText('Synthetic requirements one',{exact:true}).first().click()
+ await slot(page).getByRole('heading',{name:'Protect confidential documents',exact:true}).waitFor()
+ let downloads=0;page.on('download',()=>downloads++)
+ await page.getByRole('button',{name:'Save as standalone file',exact:true}).click()
+ await page.getByText('Keep this requirements analysis in the protected workspace. Standalone encrypted export is not supported.',{exact:true}).waitFor()
+ assert.equal(downloads,0)
+ const sealed=join(dir,'protected.bento.html');await saveDownload(page,'Save (⌘S)',sealed)
+ const sealedText=readFileSync(sealed,'utf8')
+ assert.equal(model(sealedText).format,'bento/enc')
+ assert.ok(!sealedText.includes('Protect confidential documents')&&!sealedText.includes('Synthetic requirements one'))
+ await c.close()
+ console.log('PASS protected outer save and safe refusal of standalone encrypted export')
 } finally {await browser.close();rmSync(dir,{recursive:true,force:true})}
