@@ -16,6 +16,8 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-30
+
 - **Accept and Reject in "Review changes…" leave later work alone.** Pressing
   either one put back the text from when the review was opened, and everything
   typed since was lost. Each decision now touches only its own change. If that

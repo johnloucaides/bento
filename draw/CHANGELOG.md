@@ -20,6 +20,8 @@ will say so here.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-30
+
 - **A file too large to open is never replaced by the sample.** A file whose
   document is over about 536 MB cannot be read by the browser. It used to open
   as the built-in sample with no message, and saving then offered the sample
