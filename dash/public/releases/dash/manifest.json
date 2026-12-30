@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-dash\",\"version\":\"0.3.2\",\"sha256\":\"85217a8279f03508d2d44c30e2232d2d7df5fa8ebfcac27fce1efe5f05c61fa6\",\"url\":\"https://jlbento-dash.onrender.com/releases/dash/Bento_Dash.bento.html\",\"notes\":\"You choose the sync server. Large changes and imported sheets reach everyone in a live session, and several ways to lose work are fixed.\",\"at\":\"2026-12-24T15:31:39.266Z\"}",
-  "sig": "TnIP+emiztA+9jZNyeXOWnadt9lozcKtCHJHNK3nXT4Fn7EA6mchsiVfQ4K0XiRpPrG7xSg1k6A3+81slGANBoBX7N2CiwPhbA/kHIGGRJmGfWC/522QsAGQRkTtVuJE"
+  "payload": "{\"app\":\"bento-dash\",\"version\":\"0.3.3\",\"sha256\":\"15f793998b0e8d0683e55cf08fd417f154cbfa9136bb588f7b149d95e94822b4\",\"url\":\"https://jlbento-dash.onrender.com/releases/dash/Bento_Dash.bento.html\",\"notes\":\"Totals, pivots and filters count formulas typed into cells, pivot filters leave out only what you untick, and large workbooks can be saved with a password.\",\"at\":\"2026-12-30T20:04:00.457Z\"}",
+  "sig": "A1x0J0qlje8itExNxBTZTzVRiwdnGzvs98F2AFkOe+U07lj00F9wOPCpIO8rnriD3d9yBJyJi4uVIYJE4JUeDowfZVtNYSZ+i0xwM0G/URMowaHnThaD94lZYI43Imkb"
 }

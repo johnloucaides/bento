@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-draw\",\"version\":\"0.1.1\",\"sha256\":\"52199364a5c2c52141614547291e8c2c02cf29d566180fbb92ed15c4da8613e5\",\"url\":\"https://jlbento-draw.onrender.com/releases/draw/Bento_Draw.bento.html\",\"at\":\"2026-12-20T07:06:23.021Z\"}",
-  "sig": "smCee10lQB3gut0sKG7SgV7htasDstByQurryp2nP4nWKHmBhwzlFcF5tm81YbFAsAOAJvUx0UXY6hAbifw3oqDqUWsQlUThyFUoRezONWA40PJ7QS6RcS7izTUM3nlB"
+  "payload": "{\"app\":\"bento-draw\",\"version\":\"0.1.2\",\"sha256\":\"f859e767aa19acc34c772a33b18ca3bd1c6544cd4252b77b5a41c13b51c6e666\",\"url\":\"https://jlbento-draw.onrender.com/releases/draw/Bento_Draw.bento.html\",\"notes\":\"Large drawings can be saved with a password, and a file too large to open is never replaced by the sample.\",\"at\":\"2026-12-30T20:04:09.463Z\"}",
+  "sig": "NO8gv4VI2Ks3wIhvXBoCJpX8covLvGMisY19RRnoBbwzOYuVBKx0i002lx6H/W9ap8vUdo8vvxOt/juuG+9Quz66A9+cJ7l3cQuMpZjbinrX+lGhlrlS37bz6rQYGPYk"
 }

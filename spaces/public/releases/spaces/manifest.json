@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.3\",\"sha256\":\"c85dc26b25c577eee4af447399dd3953201da28c7baa2559fbbaadb62fbfb534\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"notes\":\"You choose the sync server. Typing in a shared space, big tables, pastes and undo no longer lose what you wrote.\",\"at\":\"2026-12-24T15:31:46.704Z\"}",
-  "sig": "Vtdoduk9ZD5g7llPWQBMyIMjGxViwDMxr9HbUYrPhYu7m+oawSJxYDPcqNg8kpqWhvxuMwCc+kMAJevate5zKy5DxixcCIpnYXAIavq318E0XF3/j0z5anI363JnQQn/"
+  "payload": "{\"app\":\"bento-spaces\",\"version\":\"0.1.4\",\"sha256\":\"a128a2adf6262b5a49cc4b9288eb220a1f1a22b8c85164e92bbcf64da955b3b4\",\"url\":\"https://jlbento-spaces.onrender.com/releases/spaces/Bento_Spaces.bento.html\",\"notes\":\"Closing with unsaved work asks first, large spaces can be saved with a password, and Replace All no longer makes the file much larger.\",\"at\":\"2026-12-30T20:04:06.856Z\"}",
+  "sig": "kNSG/RoBI7UByVstL6NSG6GEh83mU1SdqqQk5ZU96kb0Tggnmu85BidUexeLef/FaxUNq8kP63yzg/e11S0CCBoWi8fVdyLu1nm8tHzYcHQ+F/O6GEhJxVXDtYSTNkka"
 }
