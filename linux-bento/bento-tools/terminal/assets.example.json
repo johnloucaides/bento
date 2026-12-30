@@ -1,0 +1,39 @@
+{
+  "notes": "Example manifest; replace every path/digest with independently reviewed local build artifacts. No placeholder digest is accepted.",
+  "v86Commit": "3d290f2fcdde31e41a70374fc87fc6ba19bc6849",
+  "esbuildSha256": "REPLACE",
+  "assets": {
+    "v86": {
+      "path": "libv86.js",
+      "sha256": "REPLACE"
+    },
+    "xterm": {
+      "path": "xterm.js",
+      "sha256": "REPLACE"
+    },
+    "css": {
+      "path": "xterm.css",
+      "sha256": "REPLACE"
+    },
+    "wasm": {
+      "path": "v86.wasm",
+      "sha256": "REPLACE"
+    },
+    "bios": {
+      "path": "seabios.bin",
+      "sha256": "REPLACE"
+    },
+    "vgaBios": {
+      "path": "vgabios.bin",
+      "sha256": "REPLACE"
+    },
+    "kernel": {
+      "path": "bzImage",
+      "sha256": "REPLACE"
+    },
+    "initrd": {
+      "path": "rootfs.cpio.gz",
+      "sha256": "REPLACE"
+    }
+  }
+}

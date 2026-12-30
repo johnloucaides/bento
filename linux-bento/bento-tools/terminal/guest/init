@@ -1,0 +1,20 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t devtmpfs devtmpfs /dev || true
+mount -t proc proc /proc || true
+mount -t sysfs sysfs /sys || true
+export TERM=xterm
+printf '\nOffline Linux lab. Type uname -s and id. Close the lab to reset.\n'
+cd /home/lab || exit 1
+if [ -s /opt/bento-lab/first-use.sh ]; then
+  printf '\nRunning approved first-use script as lab (non-root).\n'
+  su -s /bin/sh -c 'export PATH="$PATH:/opt/bento-lab/bin"; cd /home/lab && /bin/sh /opt/bento-lab/first-use.sh' lab
+  setup_rc=$?
+  printf 'First-use script exit status: %s\n' "$setup_rc"
+  if [ "$setup_rc" -ne 0 ]; then printf 'BENTO_SETUP_FAILED\n'; fi
+fi
+while :; do
+  setsid cttyhack su -s /bin/sh -c 'export PATH="$PATH:/opt/bento-lab/bin"; cd /home/lab && [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ] && printf "BENTO_SHELL_READY\n" && exec /bin/sh -i' lab
+  printf '\nShell exited. Starting a new shell; close the lab to reset all files.\n'
+  sleep 1
+done

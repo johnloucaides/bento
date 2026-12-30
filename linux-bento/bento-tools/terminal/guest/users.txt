@@ -1,0 +1,1 @@
+lab 1000 lab 1000 * /home/lab /bin/sh - Linux lab
