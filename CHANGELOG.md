@@ -11,6 +11,8 @@ pre-1.0.
 
 ## [Unreleased]
 
+## [1.3.5] — 2026-12-30
+
 - **⌘S while presenting no longer opens the speaker window.** Only S on its own does.
 - **Dropping a deck on the window no longer overwrites a file.** The deck that was open
   could end up in the dropped file, if it was being saved at that moment or if you

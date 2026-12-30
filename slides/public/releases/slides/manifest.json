@@ -1,4 +1,4 @@
 {
-  "payload": "{\"app\":\"bento-slides\",\"version\":\"1.3.4\",\"sha256\":\"3260ecc920dd5d0762ce42e95039df8820020ae0e6a3ca85aabbb4e66443ddc1\",\"url\":\"https://jlbento.onrender.com/releases/slides/Bento_Slides.bento.html\",\"notes\":\"You choose the sync server. Large changes reach everyone in a live session, and several ways to lose work are fixed.\",\"at\":\"2026-12-24T15:31:32.114Z\"}",
-  "sig": "ZyiiwLVFh8CSgrAVLhjLnY4+K0LVe3LNHp9i9sbwSLm8nLJMNFkdlZ1w+b0hIoSGvMp7tVZhXMet8lHWLbZv4MX/u2v6SaOz9E8PaHYLZZEE9j7IG26ivLQNjquZMcTo"
+  "payload": "{\"app\":\"bento-slides\",\"version\":\"1.3.5\",\"sha256\":\"d6cda255d0b3337c07eb2d13bde538971bd83d34b125935ef731622cbc49ce80\",\"url\":\"https://jlbento.onrender.com/releases/slides/Bento_Slides.bento.html\",\"notes\":\"Dropping a deck on the window no longer overwrites a file, large decks can be saved with a password, and Replace All no longer makes the file much larger.\",\"at\":\"2026-12-30T20:03:53.658Z\"}",
+  "sig": "KaZnuuvFwZTjFeX0g40wimhv0jYerOXHoCGSjW5YSOCveKo/GdcoOvYT35uCTuWBciISm2fnmEjlOBeUqMbFAr0rFz6PvyVeyhSZZqmVMltqlAFeHgn63QxjmnJOtpkC"
 }

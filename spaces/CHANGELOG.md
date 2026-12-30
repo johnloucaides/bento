@@ -14,8 +14,9 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
-- **jlbento workspace: New requirements.** Requirements Studio is bundled as a fourth app; create independent analyses offline without importing a template. Existing imported analyses retain their app shell.
+## [0.1.4] — 2026-12-30
 
+- **jlbento workspace: New requirements.** Requirements Studio is bundled as a fourth app; create independent analyses offline without importing a template. Existing imported analyses retain their app shell.
 - **Closing with unsaved work asks first.** It used to close without a word. In
   a space with a password, which keeps no recovery copy, that work was gone.
 - **jlbento workspace: Save includes what is still inside the open apps.** The

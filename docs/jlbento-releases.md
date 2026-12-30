@@ -18,8 +18,8 @@ from the key's curve, so both work.)
 | jlbento workspace | https://jlbento-workspace.onrender.com | `/releases/workspace/manifest.json` |
 
 The workspace (docs/jlbento-workspace.md) is released on its own:
-`node scripts/jlbento-release.mjs workspace` builds it with slides, dash and
-draw inside (so all four apps' `node_modules` must be installed), signs it at
+`node scripts/jlbento-release.mjs workspace` builds it with slides, dash,
+draw and Requirements Studio inside (so all four apps' `node_modules` must be installed), signs it at
 spaces' `package.json` version, and stages it in
 `spaces/public-workspace/releases/workspace/`, which only the workspace build
 serves. A spaces release never updates a workspace file, nor the reverse.

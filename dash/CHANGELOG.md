@@ -14,6 +14,8 @@ milestones.
 
 ## [Unreleased]
 
+## [0.3.3] — 2026-12-30
+
 - **Totals, pivots, dashboards and filters count formulas typed into cells.** A
   formula in a cell of a dataset showed its result, but everything that reads the
   whole column still used the number that was there before: the totals row, pivots,
