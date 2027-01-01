@@ -22,8 +22,11 @@ and carries none of them.
   dot counts work that is still inside a deck, workbook or drawing; an app that
   came with a file is asked only when the workspace is saved or closed. If an
   app does not save, the workspace says which one and stays unsaved.
-- **Save as standalone file** (top right of an app page) downloads the
-  document as its own `.bento.html`, which opens in that app on its own.
+- **Save as standalone file** downloads the document as its own
+  `.bento.html`, which opens in that app on its own. It is at the top right of
+  a deck, workbook or drawing. A page whose app came with a file shows that
+  app alone, with no row above it: the button is in the page's menu (⋯ in the
+  page list), and so is Rename.
 
 Switching pages keeps each opened app running, so nothing unsaved in it is
 lost by looking at another page. Closing the workspace closes them; it asks

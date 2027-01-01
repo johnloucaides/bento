@@ -5473,9 +5473,22 @@ export class Editor {
           // an app page's title is in the app layer, not in main
           const h = this.main.querySelector<HTMLElement>('[data-page-title]')
             ?? this.appLayer.querySelector<HTMLElement>(`[data-page-title="${CSS.escape(pageId)}"]`)
+          // an app that came with a file shows no title row (showApp): it
+          // comes out for the renaming, and goes again when that is done
+          const head = h?.closest<HTMLElement>('.sp-apphead.sp-quiet')
+          if (head && h!.isContentEditable) {
+            head.hidden = false
+            h!.addEventListener('blur', () => { head.hidden = true }, { once: true })
+          }
           if (h) { h.focus(); selectAll(h) }
         })
       } })
+
+      // the title row's export, here for the pages that show no title row
+      if (WORKSPACE && page.app?.shell) {
+        row(m, { icon: ICONS.save, label: t('Save as standalone file'), hint: t('Download this document as its own .bento.html file'),
+          run: () => { void this.exportAppPage(pageId) } })
+      }
 
       row(m, { icon: ICONS.plus, label: t('New page inside'), run: () => this.newPage(pageId) })
       // Moved here from ⋯ (DECISIONS 2026-09-26): it acts on ONE page, and the
@@ -7057,12 +7070,13 @@ export class Editor {
       const save = el('button', 'sp-btn', t('Save as standalone file'))
       save.type = 'button'
       save.title = t('Download this document as its own .bento.html file')
-      save.addEventListener('click', async () => {
-        await this.gatherApps(page.id)
-        const p = this.store.index.page.get(page.id)
-        if (p?.app) void this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title), this.keptFor(p.app))
-      })
-      head.append(title, save)
+      save.addEventListener('click', () => { void this.exportAppPage(page.id) })
+      head.append(title)
+      // An app that came with a file draws its own title and buttons, and this
+      // row above them only took height from it. Rename and the export are in
+      // the page's menu (openPageMenu).
+      if (app.shell) { head.classList.add('sp-quiet'); head.hidden = true }
+      else head.append(save)
       wrap.append(head)
       const id = page.id
       const kept = this.keptFor(app)
@@ -7137,6 +7151,13 @@ export class Editor {
     this.pruneApps()
     this.main.style.display = ''
     this.appLayer.style.display = 'none'
+  }
+
+  /** "Save as standalone file", with what the page's app has not saved yet. */
+  private async exportAppPage(pageId: string): Promise<void> {
+    await this.gatherApps(pageId)
+    const p = this.store.index.page.get(pageId)
+    if (p?.app) await this.exportProtected(p.app.format, p.app.block, p.app.langs ?? [], exportName(p.title), this.keptFor(p.app))
   }
 
   /**

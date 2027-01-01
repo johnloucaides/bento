@@ -246,7 +246,8 @@ try {
     .replace(/(<script type="application\/bento\+json" id="bento-doc">\s*\{)/, '$1"collab":{"v":2,"room":"r","ownerPriv":"SECRETMARK"},')
     .replace(/(<script type="application\/bento\+json" id="bento-doc">[\s\S]*?<\/script>)/, '$1<script type="application/bento+lang" id="bento-lang-xx">{"lang":"xx","strings":{"LANGMARK":"x"}}</script>'))
   await (await chooser).setFiles(withRoom)
-  await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app), null, { timeout: 10000 }).catch(() => {})
+  // (the starter's own app pages are there from the start: wait for the new one)
+  await fresh.waitForFunction(() => window.bento.doc.pages.some((x) => x.app && !x.id.startsWith('sd-ws-')), null, { timeout: 10000 }).catch(() => {})
   const imported = await fresh.evaluate(() => window.bento.doc.pages.filter((x) => x.app && !x.id.startsWith('sd-ws-')).map((x) => ({ title: x.title, format: x.app.format, mark: x.app.block.includes('DRAWMARK'), room: x.app.block.includes('SECRETMARK') || 'collab' in JSON.parse(x.app.block) })))
   ok(imported.length === 1 && imported[0].format === 'bento/draw' && imported[0].title === 'Untitled drawing' && imported[0].mark,
     'importing the file makes a drawing page with its content')
@@ -307,7 +308,27 @@ try {
       await bootedAs(typeFrame) === 'bento/type', 'New type makes a page in the same kept app, which starts on an empty document')
     const dl8 = fresh.waitForEvent('download')
     await fresh.getByText('KEPTMARK note', { exact: true }).first().click()
-    await fresh.locator('.sp-appwrap:visible').getByRole('button', { name: 'Save as standalone file' }).click()
+    // it draws its own title and buttons, so the workspace puts no row above it
+    const gap = await fresh.evaluate(() => { const v = (s) => [...document.querySelectorAll(s)].find((e) => e.getClientRects().length); return { head: !!v('.sp-apphead'), top: v('.sp-appframe').getBoundingClientRect().top - v('.sp-applayer').getBoundingClientRect().top } })
+    ok(!gap.head && gap.top === 0, 'a kept app starts at the top of its page, with no row above it')
+    const pageMenu = async (name, item) => {
+      const r = fresh.locator('.sp-side .sp-treelink').filter({ hasText: name }).first()
+      await r.hover(); await r.locator('.sp-rowmore').click()
+      await fresh.getByRole('menuitem', { name: item }).click()
+    }
+    await pageMenu('KEPTMARK note', 'Rename')
+    await fresh.waitForTimeout(200)
+    await fresh.keyboard.type('KEPTMARK renamed')
+    await fresh.keyboard.press('Enter')
+    await fresh.waitForTimeout(300)
+    ok(await fresh.evaluate(() => window.bento.doc.pages.some((x) => x.title === 'KEPTMARK renamed')) && await fresh.locator('.sp-apphead:visible').count() === 0,
+      'Rename in the page menu renames it, and the title row goes again')
+    await pageMenu('KEPTMARK renamed', 'Rename')
+    await fresh.waitForTimeout(200)
+    await fresh.keyboard.type('KEPTMARK note')
+    await fresh.keyboard.press('Enter')
+    await fresh.waitForTimeout(300)
+    await pageMenu('KEPTMARK note', /^Save as standalone file/)
     const typeOut = readFileSync(await (await dl8).path(), 'utf8')
     ok((typeOut.match(/id="bento-doc"/g) || []).length === 1 && /content="bento-type"/.test(typeOut) && typeOut.includes('TYPEMARK') && !typeOut.includes('PREVIEWMARK'),
       'its standalone file is that app with the document in it, and no preview of the file it was imported from')
