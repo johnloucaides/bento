@@ -14,6 +14,11 @@ Versions follow `0.MINOR.PATCH` while pre-1.0.
 
 ## [Unreleased]
 
+- **jlbento workspace: an app that came with a file has its page to itself.**
+  The row above it, with the page's title and Save as standalone file, is gone.
+  Both are in the page's menu (⋯ in the page list). Decks, workbooks, drawings
+  and requirements analyses keep the row.
+
 ## [0.1.4] — 2026-12-30
 
 - **jlbento workspace: New requirements.** Requirements Studio is bundled as a fourth app; create independent analyses offline without importing a template. Existing imported analyses retain their app shell.
